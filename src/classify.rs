@@ -275,6 +275,8 @@ struct Scanner<'a> {
     root_as_configured: PathBuf,
     root_device: u64,
     exceptions: GlobSet,
+    /// The exception patterns with `~` expanded, for [`Self::exception_below`].
+    exception_patterns: Vec<String>,
     bind_sources: Vec<PathBuf>,
     other_roots: Vec<PathBuf>,
     /// [`TOOL_STORAGE`] and [`Inputs::protected`], canonical when they
@@ -296,20 +298,20 @@ impl<'a> Scanner<'a> {
         };
         let root_device = fs::metadata(&root_path)?.dev();
         let mut exceptions = GlobSetBuilder::new();
+        let mut exception_patterns = Vec::new();
         for pattern in inputs
             .config
             .exceptions
             .iter()
             .flat_map(|p| exception_forms(p))
         {
-            let expanded = inputs.paths.expand(pattern);
-            let glob = GlobBuilder::new(&expanded.to_string_lossy())
-                .literal_separator(true)
-                .build();
+            let expanded = inputs.paths.expand(pattern).to_string_lossy().into_owned();
+            let glob = GlobBuilder::new(&expanded).literal_separator(true).build();
             // The config check refuses a pattern that is not a glob.
             if let Ok(glob) = glob {
                 exceptions.add(glob);
             }
+            exception_patterns.push(expanded);
         }
         let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         let other_roots = inputs
@@ -331,6 +333,7 @@ impl<'a> Scanner<'a> {
             root_as_configured,
             root_device,
             exceptions: exceptions.build().unwrap_or_else(|_| GlobSet::empty()),
+            exception_patterns,
             bind_sources: inputs.bind_sources.iter().map(|p| canonical(p)).collect(),
             other_roots,
             protected,
@@ -470,6 +473,11 @@ impl<'a> Scanner<'a> {
         if let Some(gitdir) = worktree.clone()
             && !self.inputs.unreadable_worktrees.contains(&item.path)
         {
+            if self.exception_below(&item.path).is_some() {
+                result.keep(&item, Reason::Exception);
+                result.append(nested);
+                return;
+            }
             result.worktrees.push(WorktreeCandidate {
                 item,
                 root: self.root_path.clone(),
@@ -569,6 +577,11 @@ impl<'a> Scanner<'a> {
             if self.inputs.unreadable_worktrees.contains(&worktree.path) {
                 continue;
             }
+            // `git worktree remove` would delete the excepted path.
+            if self.exception_below(&worktree.path).is_some() {
+                result.keep(&worktree, Reason::Exception);
+                continue;
+            }
             result.worktrees.push(WorktreeCandidate {
                 item: worktree,
                 root: self.root_path.clone(),
@@ -593,6 +606,10 @@ impl<'a> Scanner<'a> {
         }
         if let Some(reason) = self.keep_reason(dir, None, false) {
             result.keep(dir, reason);
+            return;
+        }
+        if self.exception_below(&dir.path).is_some() {
+            result.keep(dir, Reason::Exception);
             return;
         }
         let subject = Subject::from_item(dir);
@@ -765,6 +782,59 @@ impl<'a> Scanner<'a> {
             .any(|form| form.ancestors().any(|p| self.exceptions.is_match(p)))
     }
 
+    /// A path below `dir` that an exception matches, or `None`. A removal
+    /// of `dir` would delete that path. The search goes only where a pattern
+    /// can still match, does not follow symbolic links, and counts a
+    /// directory that cannot be read as a match.
+    fn exception_below(&self, dir: &Path) -> Option<PathBuf> {
+        let configured = dir
+            .strip_prefix(&self.root_path)
+            .ok()
+            .map(|relative| self.root_as_configured.join(relative));
+        let mut search_all = false;
+        for pattern in &self.exception_patterns {
+            for form in [Some(dir), configured.as_deref()].into_iter().flatten() {
+                match rest_below(pattern, form) {
+                    Below::No => {}
+                    Below::Fixed(rest) => {
+                        if let Some(found) = find_fixed(dir, &rest) {
+                            return Some(found);
+                        }
+                    }
+                    Below::Any => search_all = true,
+                }
+            }
+        }
+        if search_all { self.find_any(dir) } else { None }
+    }
+
+    /// A path below `dir` that an exception matches, for a pattern with
+    /// `**`. The search stays on the file system of `dir`.
+    fn find_any(&self, dir: &Path) -> Option<PathBuf> {
+        let device = fs::symlink_metadata(dir).ok()?.dev();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(listing) = fs::read_dir(&dir) else {
+                return Some(dir);
+            };
+            for entry in listing.filter_map(Result::ok) {
+                let path = entry.path();
+                if self.is_exception(&path) {
+                    return Some(path);
+                }
+                // The metadata of a directory entry does not follow a
+                // symbolic link.
+                if entry
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_dir() && meta.dev() == device)
+                {
+                    stack.push(path);
+                }
+            }
+        }
+        None
+    }
+
     /// How a person can remove the item at `path`. `unshare` is true for the
     /// temporary directories of Podman and Buildah, whose files can belong
     /// to a subuid. An item that is or holds a linked worktree has no
@@ -774,6 +844,15 @@ impl<'a> Scanner<'a> {
             Removal {
                 action: None,
                 hint: Some(LINKED_WORKTREE_HINT.to_owned()),
+            }
+        } else if let Some(excepted) = self.exception_below(path) {
+            Removal {
+                action: None,
+                hint: Some(format!(
+                    "an exception in the config keeps {}, thus harava does not remove the item \
+                     that holds it",
+                    self.inputs.paths.display(&excepted)
+                )),
             }
         } else {
             Removal {
@@ -812,6 +891,82 @@ impl<'a> Scanner<'a> {
             _ => ages.unknown,
         }
     }
+}
+
+/// Where an exception pattern can match below a path.
+enum Below<'p> {
+    /// Not below the path: the pattern does not match its start, or it
+    /// matches the path itself or a directory above it.
+    No,
+    /// These components below the path, with no `**`.
+    Fixed(Vec<&'p str>),
+    /// At any depth, because of a `**`.
+    Any,
+}
+
+/// Compares the components of `path` with the first components of the
+/// pattern, one by one.
+fn rest_below<'p>(pattern: &'p str, path: &Path) -> Below<'p> {
+    let mut parts = pattern.split('/').filter(|part| !part.is_empty());
+    let names = path.components().filter_map(|component| match component {
+        std::path::Component::Normal(name) => Some(name),
+        _ => None,
+    });
+    for name in names {
+        let Some(part) = parts.next() else {
+            return Below::No;
+        };
+        if part.contains("**") {
+            return Below::Any;
+        }
+        if !component_matches(part, name) {
+            return Below::No;
+        }
+    }
+    let rest: Vec<&str> = parts.collect();
+    if rest.is_empty() {
+        Below::No
+    } else if rest.iter().any(|part| part.contains("**")) {
+        Below::Any
+    } else {
+        Below::Fixed(rest)
+    }
+}
+
+/// True when one component of a pattern matches a file name. A part that
+/// is not a glob alone, for example a `{a/b,c}` that the split cut, can
+/// match.
+fn component_matches(part: &str, name: &std::ffi::OsStr) -> bool {
+    match GlobBuilder::new(part).literal_separator(true).build() {
+        Ok(glob) => glob.compile_matcher().is_match(Path::new(name)),
+        Err(_) => true,
+    }
+}
+
+/// The first path below `dir` whose components match `rest`. A directory
+/// that cannot be read counts as a match.
+fn find_fixed(dir: &Path, rest: &[&str]) -> Option<PathBuf> {
+    let (part, below) = rest.split_first()?;
+    let Ok(listing) = fs::read_dir(dir) else {
+        return Some(dir.to_owned());
+    };
+    for entry in listing.filter_map(Result::ok) {
+        if !component_matches(part, &entry.file_name()) {
+            continue;
+        }
+        let path = entry.path();
+        if below.is_empty() {
+            return Some(path);
+        }
+        // The file type of a directory entry does not follow a symbolic
+        // link.
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && let Some(found) = find_fixed(&path, below)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// The globs of one exception. A path has no `/` at the end, thus `X/` is

@@ -76,6 +76,11 @@ Exceptions:
 - `*` and `?` do not match `/`. Thus `~/tmp/*/fixtures` matches `~/tmp/myapp/fixtures`, but not `~/tmp/myapp/test/fixtures`. `**` matches any number of directory levels.
 - An exception also keeps all paths below the path that it matches. A `/` at the end has no effect, and `X/**` also matches `X` itself. Thus `~/tmp/data/` and `~/tmp/data/**` keep `~/tmp/data`.
 - harava compares the canonical path and the path in the form of the config. Thus an exception also works when a root is a symbolic link.
+- harava never removes a directory that holds a path that an exception matches, because the removal would delete that path. Thus `~/tmp/*/fixtures` also protects `~/tmp/myapp`, which holds `~/tmp/myapp/fixtures`:
+  - A directory with a proof (a temporary name or a signature) that holds an excepted path is kept with the reason `exception`.
+  - A linked worktree that holds an excepted path is kept: `git worktree remove` would delete the path. The build output in the worktree goes as usual.
+  - An item suggestion that holds an excepted path has no action, and its hint tells the path. A standing "remove" rule does not apply to it. The build output in the item goes as usual.
+  - A directory that harava cannot read counts as a directory with an excepted path, when a pattern can match below it.
 
 ### 2. Linked worktrees
 

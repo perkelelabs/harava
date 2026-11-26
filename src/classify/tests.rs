@@ -507,6 +507,83 @@ fn an_exception_keeps_matching_items_and_all_below_them() {
 }
 
 #[test]
+fn an_exception_below_an_item_stops_each_removal_that_holds_it() {
+    let mut f = fixture(Policy::All);
+    f.config.exceptions = vec![
+        "~/tmp/*/fixtures".to_owned(),
+        "~/tmp/**/keep-me.txt".to_owned(),
+    ];
+    // A temporary name and a signature are no proof for a directory that
+    // holds an excepted path.
+    f.file("tmpk2j4h1x9/fixtures/data.json", b"{}");
+    f.cargo_target("lib/target");
+    f.file("lib/target/debug/deep/keep-me.txt", b"x");
+    // The item suggestion has no action, also for a standing remove rule,
+    // but the build output beside the excepted path goes.
+    f.file("notes/fixtures/case.txt", b"x")
+        .cargo_target("notes/target");
+    standing_remove(&mut f, Class::Unknown, Reason::SmallUnknown);
+    f.file("tmpaaaaaaaa/x", b"x");
+    let scan = f.scan(30);
+    assert_eq!(
+        scan.automatic_paths(),
+        vec![f.path("notes/target"), f.path("tmpaaaaaaaa")]
+    );
+    assert_eq!(
+        scan.kept_reason(&f.path("tmpk2j4h1x9")),
+        Some(Reason::Exception)
+    );
+    assert_eq!(
+        scan.kept_reason(&f.path("lib/target")),
+        Some(Reason::Exception)
+    );
+    for item in ["notes", "lib"] {
+        let found = scan
+            .suggestions
+            .iter()
+            .find(|s| s.subject.path.as_deref() == Some(&f.path(item)))
+            .unwrap_or_else(|| panic!("{item} is a suggestion: {:#?}", scan.suggestions));
+        assert_eq!(found.action, None, "{item}");
+        assert!(
+            found.hint.as_deref().unwrap().contains("exception"),
+            "{item}"
+        );
+    }
+    let Verdict::Kept(kept) = f.recheck("tmpk2j4h1x9", 30) else {
+        panic!("the check before a removal keeps it too");
+    };
+    assert_eq!(kept.reason, Reason::Exception);
+}
+
+#[test]
+fn an_exception_below_a_worktree_keeps_the_worktree() {
+    for policy in [Policy::All, Policy::Worktrees] {
+        let mut f = fixture(policy);
+        f.config.exceptions = vec!["~/tmp/**/fixtures".to_owned()];
+        let worktree = if policy == Policy::All {
+            "feature-a"
+        } else {
+            "myapp/feature-a"
+        };
+        linked_worktree(&f, "myapp/main", worktree);
+        f.file(&format!("{worktree}/tests/fixtures/case.txt"), b"x")
+            .cargo_target(&format!("{worktree}/target"));
+        let scan = f.scan(30);
+        assert!(scan.worktrees.is_empty(), "{policy:?}");
+        assert_eq!(
+            scan.kept_reason(&f.path(worktree)),
+            Some(Reason::Exception),
+            "{policy:?}"
+        );
+        assert!(
+            scan.automatic_paths()
+                .contains(&f.path(&format!("{worktree}/target"))),
+            "{policy:?}"
+        );
+    }
+}
+
+#[test]
 fn an_exception_for_a_directory_also_keeps_the_directory_itself() {
     let mut f = fixture(Policy::All);
     f.config.exceptions = vec![
