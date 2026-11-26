@@ -387,8 +387,8 @@ impl Config {
     }
 }
 
-/// Tool storage that only its own tool removes. A root cannot be one
-/// of these or be in one.
+/// Tool storage that only its own tool removes. A root cannot be one of
+/// these, be in one, or contain one.
 const TOOL_STORAGE: [&str; 3] = [
     "~/.local/share/containers",
     "~/.cache/go-build",
@@ -406,20 +406,33 @@ fn validate_root(root: &Root, paths: &Paths) -> anyhow::Result<()> {
             root.path
         );
     }
-    for storage in TOOL_STORAGE {
-        if path.starts_with(paths.expand(storage)) {
-            bail!(
-                "root {:?} is in {storage}, which only its own tool cleans",
-                root.path
-            );
-        }
-    }
+    check_tool_storage(&path, &root.path, paths)?;
     if let Some(days) = root.build_output_age_days {
         ensure!(
             days >= 1,
             "root {:?}: build_output_age_days must be 1 or more",
             root.path
         );
+    }
+    Ok(())
+}
+
+/// Refuses a root path that is tool storage, is in it or contains it.
+/// Each storage path is compared as the config writes it and in its
+/// canonical form, so that a symbolic link to the home directory does not
+/// hide it. `shown` is the root in the message.
+pub fn check_tool_storage(path: &Path, shown: &str, paths: &Paths) -> anyhow::Result<()> {
+    for storage in TOOL_STORAGE {
+        let expanded = paths.expand(storage);
+        let canonical = fs::canonicalize(&expanded).unwrap_or_else(|_| expanded.clone());
+        for form in [&expanded, &canonical] {
+            if path.starts_with(form) {
+                bail!("root {shown:?} is in {storage}, which only its own tool cleans");
+            }
+            if form.starts_with(path) {
+                bail!("root {shown:?} contains {storage}, which only its own tool cleans");
+            }
+        }
     }
     Ok(())
 }
@@ -566,6 +579,9 @@ mod tests {
             "tmp",
             "~/.local/share/containers/storage",
             "~/.cache/go-build",
+            "~/.cache",
+            "~/.local",
+            "~/go",
         ] {
             let roots = format!(r#"[{{"path": "{path}", "policy": "suggest-only"}}]"#);
             assert!(
@@ -576,6 +592,26 @@ mod tests {
         let roots = r#"[{"path": "~/build", "policy": "build-output"}]"#;
         let changed = config.with_value("roots", roots, &paths).unwrap();
         assert_eq!(changed.roots[0].build_output_age_days(), 7);
+        let error = config
+            .with_value(
+                "roots",
+                r#"[{"path": "~/.cache", "policy": "all"}]"#,
+                &paths,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("contains ~/.cache/go-build"));
+    }
+
+    #[test]
+    fn tool_storage_is_found_through_a_symbolic_link() {
+        let dir = TempDir::new().unwrap();
+        let real = dir.path().join("real-home");
+        fs::create_dir_all(real.join(".cache/go-build")).unwrap();
+        std::os::unix::fs::symlink(&real, dir.path().join("home")).unwrap();
+        let paths = Paths::for_home(&dir.path().join("home"));
+        let error = check_tool_storage(&real.join(".cache"), "x", &paths).unwrap_err();
+        assert!(error.to_string().contains("contains"), "{error}");
+        check_tool_storage(&real.join("tmp"), "x", &paths).unwrap();
     }
 
     #[test]
