@@ -88,7 +88,7 @@ A proof is a temporary name, a content signature or a model download cache. A na
 
 - harava searches for signatures in the item and in the four directory levels below it. It does not search below a directory that has a signature.
 - A signature proves only the directory that has it, never its parent.
-- A directory with a `.git` entry never has a signature. Thus a `CACHEDIR.TAG` in a source directory cannot remove the source.
+- A directory that is a git repository never has a signature: it has a `.git` entry, or it is a bare repository (`HEAD`, `objects/` and `refs/`). A directory with such a repository directly in it also has no signature. Thus a `CACHEDIR.TAG` in a source directory cannot remove the source.
 - When a proof applies to the top-level item, harava removes the whole item. When a proof applies to a directory in the item, harava removes only that directory.
 - harava never removes the main repository of linked worktrees automatically, also when it has a temporary name. Its `.git` directory holds the commits of the worktrees. harava removes the build output in it as usual.
 
@@ -121,9 +121,9 @@ harava examines the signatures in this order. The first signature that matches a
 |---|---|---|---|
 | `node_modules` | Its name is `node_modules`, and it has `.package-lock.json`, `.modules.yaml` or `.yarn-integrity`. | `build_output` | build output age |
 | `python_venv` | It has `pyvenv.cfg` with a `home =` line, `bin/` or `Scripts/`, and `lib/` or `Lib/`. All its entries are in the venv layout (see below). | `build_output` | build output age |
-| `cargo_target` | It has `.rustc_info.json`, and `debug/` or `release/`. | `build_output` | build output age |
+| `cargo_target` | It has `.rustc_info.json`, and `debug/` or `release/`. It has no `Cargo.toml` and no `src/`. | `build_output` | build output age |
 | `go_build_cache` | It has a `README` with the text "cached build artifacts from the Go build command". | `build_output` | build output age |
-| `zig_cache` | It has only directories from `o/`, `h/`, `z/` and `tmp/`. It has `o/`, and `h/` or `z/`. | `build_output` | build output age |
+| `zig_cache` | It has only directories from `o/`, `h/`, `z/` and `tmp/`. It has `o/`, and `h/` or `z/`. `o/` has one or more entries, and each entry is a directory with a hash name of 32 characters. | `build_output` | build output age |
 | `package_cache` | A package download cache (see below). | `build_output` | `age_days.package_cache` (14 days) |
 | `hugging_face_cache` | Its name is `models--` and one or more characters, and it has `snapshots/`. | `model_cache` | `age_days.model_cache` (7 days) |
 | `hauler_store` | It has `oci-layout`, `index.json` and `blobs/`. Its parent directory has a `*.yaml` or `*.yml` file with `apiVersion: content.hauler.cattle.io` in the first 64 KiB. This manifest can fill the store again. | `model_cache` | `age_days.model_cache` (7 days) |
@@ -140,9 +140,9 @@ The package download caches:
 | Cargo registry | Its entries are only `index`, `cache`, `src`, `CACHEDIR.TAG` and `.package-cache`. It has `index/`, and `cache/` or `src/`. Each entry in `index/` is a directory whose name ends with `-` and 16 hex characters, for example `index.crates.io-6f17d22bba15001f`. |
 | Cargo git sources | Its entries are only `db`, `checkouts` and `CACHEDIR.TAG`. Each entry in `db/` is a directory whose name ends with `-` and 16 hex characters. |
 | npm | Its name is `_cacache`, and it has `index-v5/` and `content-v2/`. Only this directory is proven, not all of `~/.npm`. |
-| pip | Its entries are only `http`, `http-v2`, `wheels`, `selfcheck` and `selfcheck.json`. It has `http-v2/`, or `http/` with `wheels/` or `selfcheck/`. |
+| pip | Its entries are only `http`, `http-v2`, `wheels`, `selfcheck` and `selfcheck.json`. It has `http-v2/`, or `http/` with `wheels/` or `selfcheck/`. That HTTP cache directory has one or more entries, and each entry is a directory with a name of one hex character, for example `a/`. |
 | uv | It has a valid `CACHEDIR.TAG` and a bucket directory, for example `wheels-v5`. A bucket name is `archive`, `builds`, `built-wheels`, `environments`, `flat-index`, `git`, `interpreter`, `python`, `sdists`, `simple` or `wheels`, then `-v` and a number. |
-| Flatpak | A Flatpak installation: it has `repo/`, and `repo/` has the directory `objects/` and the file `config`. Its other entries are only `app`, `runtime`, `exports`, `appstream`, `db`, `.changed` and `.removed`. An installation with `overrides/` is not proven, because `overrides/` holds settings of the user. |
+| Flatpak | A Flatpak installation: it has `repo/`, and `repo/` is an OSTree repository. `repo/` has the directory `objects/` and the file `config` with a `repo_version=` line, and it has no `HEAD`. Thus a bare git repository with the name `repo` is not proven. Its other entries are only `app`, `runtime`, `exports`, `appstream`, `db`, `.changed` and `.removed`. An installation with `overrides/` is not proven, because `overrides/` holds settings of the user. |
 
 CMake output and Go output in `bin/` have no signature. A top-level item with a `CMakeCache.txt` file is a suggestion with the reason `no_signature`.
 

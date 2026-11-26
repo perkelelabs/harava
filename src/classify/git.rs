@@ -56,14 +56,35 @@ pub fn examine(dir: &DirVisit<'_>) -> Option<Repository> {
             remotes: remotes(&common_dir(&gitdir).join("config")),
         });
     }
-    let bare = dir.has("HEAD", EntryKind::File)
-        && dir.has("config", EntryKind::File)
-        && dir.has("objects", EntryKind::Dir)
-        && dir.has("refs", EntryKind::Dir);
-    bare.then(|| Repository {
+    is_bare_repository(dir).then(|| Repository {
         main_repository: has_entries(&dir.path.join("worktrees")),
         remotes: remotes(&dir.path.join("config")),
     })
+}
+
+/// True when the directory has a `.git` entry of any kind, or is a bare
+/// repository.
+pub fn is_repository(dir: &DirVisit<'_>) -> bool {
+    dir.entries.iter().any(|e| e.name == ".git") || is_bare_repository(dir)
+}
+
+/// [`is_repository`] for a directory that the walk did not list. It reads
+/// only the metadata of `.git`, `HEAD`, `objects` and `refs`, and does not
+/// follow symbolic links.
+pub fn is_repository_path(path: &Path) -> bool {
+    let kind = |name: &str| fs::symlink_metadata(path.join(name)).map(|m| m.file_type());
+    kind(".git").is_ok()
+        || (kind("HEAD").is_ok_and(|t| t.is_file())
+            && kind("objects").is_ok_and(|t| t.is_dir())
+            && kind("refs").is_ok_and(|t| t.is_dir()))
+}
+
+/// The layout that git needs for a bare repository: `HEAD`, `objects/` and
+/// `refs/`.
+fn is_bare_repository(dir: &DirVisit<'_>) -> bool {
+    dir.has("HEAD", EntryKind::File)
+        && dir.has("objects", EntryKind::Dir)
+        && dir.has("refs", EntryKind::Dir)
 }
 
 /// The common git directory of a linked worktree, from the `commondir`

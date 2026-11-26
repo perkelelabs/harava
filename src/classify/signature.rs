@@ -4,14 +4,16 @@
 //! below a root. The podman module uses it for volumes.
 //!
 //! A name alone is never a signature. A signature proves only the directory
-//! that has it, never its parent. A directory with a `.git` entry never has
-//! a signature, so that a tag in a source directory cannot remove the
-//! source.
+//! that has it, never its parent. A directory that is a git repository, or
+//! that has a git repository directly in it, never has a signature, so that
+//! a tag in a source directory cannot remove the source. The classifier
+//! also looks for repositories at lower levels (docs/rules.md).
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::git;
 use crate::config::{AgeLimits, VolumeClasses, VolumeMode};
 use crate::fsops::{DirVisit, Entry, EntryKind, read_head};
 use crate::model::{Class, Proof, Reason};
@@ -147,7 +149,7 @@ pub enum DirMatch {
 /// reads only small file heads with `fsops::read_head`, which refuses
 /// symbolic links.
 pub fn match_dir(dir: &DirVisit<'_>) -> Option<DirMatch> {
-    if dir.entries.iter().any(|e| e.name == ".git") {
+    if git::is_repository(dir) {
         return None;
     }
     let found = node_modules(dir)
@@ -159,6 +161,9 @@ pub fn match_dir(dir: &DirVisit<'_>) -> Option<DirMatch> {
         .or_else(|| hugging_face_cache(dir).map(DirMatch::Signature))
         .or_else(|| hauler_store(dir).map(DirMatch::Signature))
         .or_else(|| cachedir_tag(dir).map(DirMatch::Signature));
+    if matches!(found, Some(DirMatch::Signature(_))) && has_repository_child(dir) {
+        return None;
+    }
     found.or_else(|| {
         has_file(dir, "CMakeCache.txt").then_some(DirMatch::Hint {
             class: Class::BuildOutput,
@@ -197,6 +202,15 @@ pub fn match_path(path: &Path) -> io::Result<Option<DirMatch>> {
         depth: 0,
         entries: &entries,
     }))
+}
+
+/// True when a subdirectory is a git repository. The check reads only the
+/// metadata of a few names in each subdirectory.
+fn has_repository_child(dir: &DirVisit<'_>) -> bool {
+    dir.entries
+        .iter()
+        .filter(|e| e.kind == EntryKind::Dir)
+        .any(|e| git::is_repository_path(&dir.path.join(&e.name)))
 }
 
 fn has_file(dir: &DirVisit<'_>, name: &str) -> bool {
@@ -273,7 +287,8 @@ fn python_venv(dir: &DirVisit<'_>) -> Option<DirMatch> {
 }
 
 fn cargo_target(dir: &DirVisit<'_>) -> Option<Signature> {
-    if !has_file(dir, ".rustc_info.json") {
+    let source = has_file(dir, "Cargo.toml") || has_dir(dir, "src");
+    if source || !has_file(dir, ".rustc_info.json") {
         return None;
     }
     let profile = ["debug", "release"]
@@ -304,12 +319,24 @@ fn zig_cache(dir: &DirVisit<'_>) -> Option<Signature> {
         && only(dir, ZIG_LAYOUT)
         && has_dir(dir, "o")
         && (has_dir(dir, "h") || has_dir(dir, "z"));
-    layout.then(|| {
+    (layout && has_zig_outputs(&dir.path.join("o"))).then(|| {
         Signature::new(
             Reason::ZigCache,
             AgeClass::BuildOutput,
             format!("{} has only o/, h/, z/ and tmp/", shown(dir.path)),
         )
+    })
+}
+
+/// True when `o/` has outputs, and each entry is a directory with the
+/// 32-character hash name that Zig gives (hex, or URL-safe base64 in older
+/// versions).
+fn has_zig_outputs(outputs: &Path) -> bool {
+    children_all(outputs, |name| {
+        name.len() == 32
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     })
 }
 
@@ -349,6 +376,12 @@ fn cargo_git(dir: &DirVisit<'_>) -> Option<String> {
 /// True when the directory has subdirectories, and each entry is a
 /// directory with a name that ends in `-` and 16 hex characters.
 fn children_have_hash_names(path: &Path) -> bool {
+    children_all(path, has_hash_suffix)
+}
+
+/// True when the directory has subdirectories, and each entry is a
+/// directory whose name gives `true`.
+fn children_all(path: &Path, name_ok: impl Fn(&str) -> bool) -> bool {
     let Ok(listing) = fs::read_dir(path) else {
         return false;
     };
@@ -359,7 +392,7 @@ fn children_have_hash_names(path: &Path) -> bool {
         };
         let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
         let name = entry.file_name();
-        if !is_dir || !name.to_str().is_some_and(has_hash_suffix) {
+        if !is_dir || !name.to_str().is_some_and(&name_ok) {
             return false;
         }
         count += 1;
@@ -383,10 +416,19 @@ fn npm_cacache(dir: &DirVisit<'_>) -> Option<String> {
 }
 
 fn pip_cache(dir: &DirVisit<'_>) -> Option<String> {
-    let layout = only(dir, PIP_LAYOUT)
-        && (has_dir(dir, "http-v2")
-            || (has_dir(dir, "http") && (has_dir(dir, "wheels") || has_dir(dir, "selfcheck"))));
-    layout.then(|| format!("pip cache {}", shown(dir.path)))
+    let http = if has_dir(dir, "http-v2") {
+        "http-v2"
+    } else if has_dir(dir, "http") && (has_dir(dir, "wheels") || has_dir(dir, "selfcheck")) {
+        "http"
+    } else {
+        return None;
+    };
+    // The HTTP cache of pip puts each response below directories named by
+    // the first hex characters of its hash, for example `http-v2/a/b/c/d/e`.
+    let hashed = children_all(&dir.path.join(http), |name| {
+        name.len() == 1 && name.bytes().all(|b| b.is_ascii_hexdigit())
+    });
+    (only(dir, PIP_LAYOUT) && hashed).then(|| format!("pip cache {}", shown(dir.path)))
 }
 
 fn uv_cache(dir: &DirVisit<'_>) -> Option<String> {
@@ -405,15 +447,23 @@ fn is_uv_bucket(name: &str) -> bool {
     })
 }
 
-/// A Flatpak installation: `repo/` with `objects/` and `config`.
+/// A Flatpak installation: `repo/` is an OSTree repository, with `objects/`
+/// and a `config` that has `repo_version=`. A bare git repository also has
+/// `objects/` and `config`, but its `config` has no `repo_version`, and it
+/// has `HEAD`.
 fn flatpak(dir: &DirVisit<'_>) -> Option<String> {
     if !(has_dir(dir, "repo") && only(dir, FLATPAK_LAYOUT)) {
         return None;
     }
     let repo = dir.path.join("repo");
     let objects = fs::symlink_metadata(repo.join("objects")).is_ok_and(|m| m.is_dir());
-    let config = fs::symlink_metadata(repo.join("config")).is_ok_and(|m| m.is_file());
-    (objects && config).then(|| format!("Flatpak repository {}", shown(&repo.join("objects"))))
+    let head = fs::symlink_metadata(repo.join("HEAD")).is_ok();
+    let ostree = head_text(&repo.join("config"), 4096).is_some_and(|text| {
+        text.lines()
+            .any(|line| line.trim_start().starts_with("repo_version="))
+    });
+    (objects && ostree && !head)
+        .then(|| format!("Flatpak repository {}", shown(&repo.join("objects"))))
 }
 
 fn hugging_face_cache(dir: &DirVisit<'_>) -> Option<Signature> {
@@ -541,6 +591,35 @@ mod tests {
         assert_eq!(t.matched("project"), None);
     }
 
+    /// A bare git repository: what `git init --bare` makes.
+    fn bare_repository(t: &Tree, relative: &str) {
+        t.file(&format!("{relative}/HEAD"), b"ref: refs/heads/main\n")
+            .file(&format!("{relative}/config"), b"[core]\n\tbare = true\n")
+            .dir(&format!("{relative}/objects/pack"))
+            .dir(&format!("{relative}/refs/heads"));
+    }
+
+    #[test]
+    fn a_signature_is_refused_on_or_next_to_a_git_repository() {
+        let t = Tree::new();
+        t.file("bare/CACHEDIR.TAG", TAG);
+        bare_repository(&t, "bare");
+        t.file("cache/CACHEDIR.TAG", TAG).dir("cache/clone/.git");
+        t.file("cache-bare/CACHEDIR.TAG", TAG);
+        bare_repository(&t, "cache-bare/mirror.git");
+        t.file("node_modules/.package-lock.json", b"{}")
+            .file("node_modules/patched-dep/.git", b"gitdir: /elsewhere\n");
+        for path in ["bare", "cache", "cache-bare", "node_modules"] {
+            assert_eq!(t.matched(path), None, "{path}");
+        }
+        t.file("deeper/CACHEDIR.TAG", TAG).dir("deeper/a/b/.git");
+        assert_eq!(
+            t.reason("deeper"),
+            Some(Reason::CachedirTag),
+            "the classifier walk finds a repository deeper down"
+        );
+    }
+
     #[test]
     fn cargo_output_needs_rustc_info_and_a_profile() {
         let t = Tree::new();
@@ -548,6 +627,19 @@ mod tests {
         t.file("half/.rustc_info.json", b"{}").dir("half/doc");
         assert_eq!(t.reason("target"), Some(Reason::CargoTarget));
         assert_eq!(t.reason("half"), None);
+    }
+
+    #[test]
+    fn cargo_output_is_never_a_source_directory() {
+        let t = Tree::new();
+        t.file("manifest/.rustc_info.json", b"{}")
+            .dir("manifest/debug")
+            .file("manifest/Cargo.toml", b"[package]\n");
+        t.file("sources/.rustc_info.json", b"{}")
+            .dir("sources/release")
+            .file("sources/src/main.rs", b"fn main() {}");
+        assert_eq!(t.reason("manifest"), None);
+        assert_eq!(t.reason("sources"), None);
     }
 
     #[test]
@@ -603,14 +695,46 @@ mod tests {
     #[test]
     fn a_zig_cache_has_only_its_directories() {
         let t = Tree::new();
-        t.dir("zig-cache/o").dir("zig-cache/h").dir("zig-cache/z");
-        t.dir("mixed/o")
+        t.dir("zig-cache/o/0a1b2c3d4e5f60718293a4b5c6d7e8f9")
+            .dir("zig-cache/h")
+            .dir("zig-cache/z");
+        t.dir("old-zig/o/Mx0cDNMuTs8ujOmCIILTAuWeemQGa_JR")
+            .dir("old-zig/h");
+        t.dir("mixed/o/0a1b2c3d4e5f60718293a4b5c6d7e8f9")
             .dir("mixed/h")
             .file("mixed/notes.txt", b"x");
         t.dir("only-tmp/tmp");
         assert_eq!(t.reason("zig-cache"), Some(Reason::ZigCache));
+        assert_eq!(t.reason("old-zig"), Some(Reason::ZigCache));
         assert_eq!(t.reason("mixed"), None);
         assert_eq!(t.reason("only-tmp"), None);
+    }
+
+    #[test]
+    fn a_zig_cache_needs_hash_names_in_o() {
+        let t = Tree::new();
+        t.dir("empty/o").dir("empty/h");
+        t.dir("project/o/output").dir("project/h").dir("project/z");
+        t.file("files/o/0a1b2c3d4e5f60718293a4b5c6d7e8f9", b"x")
+            .dir("files/h");
+        assert_eq!(t.reason("empty"), None);
+        assert_eq!(t.reason("project"), None);
+        assert_eq!(t.reason("files"), None);
+    }
+
+    #[test]
+    fn a_pip_cache_needs_the_hash_directories_of_its_http_cache() {
+        let t = Tree::new();
+        t.dir("pip/http-v2/a/b").dir("pip/wheels");
+        t.dir("old-pip/http/0/f").dir("old-pip/selfcheck");
+        t.dir("empty/http-v2").dir("empty/wheels");
+        t.dir("site/http-v2/pages").dir("site/wheels");
+        t.file("files/http-v2/a", b"x");
+        assert_eq!(t.reason("pip"), Some(Reason::PackageCache));
+        assert_eq!(t.reason("old-pip"), Some(Reason::PackageCache));
+        for path in ["empty", "site", "files"] {
+            assert_eq!(t.reason(path), None, "{path}");
+        }
     }
 
     #[test]
@@ -627,19 +751,21 @@ mod tests {
         assert_eq!(t.reason("other-index"), None);
     }
 
+    const OSTREE_CONFIG: &[u8] = b"[core]\nrepo_version=1\nmode=bare-user-only\n";
+
     #[test]
     fn npm_pip_uv_and_flatpak_caches_are_package_caches() {
         let t = Tree::new();
         t.dir("_cacache/index-v5").dir("_cacache/content-v2");
-        t.dir("pip/http-v2").dir("pip/wheels");
+        t.dir("pip/http-v2/a").dir("pip/wheels");
         t.file("uv/CACHEDIR.TAG", TAG)
             .dir("uv/wheels-v5")
             .dir("uv/archive-v0");
         t.dir("flatpak/repo/objects")
-            .file("flatpak/repo/config", b"[core]\n")
+            .file("flatpak/repo/config", OSTREE_CONFIG)
             .dir("flatpak/app");
         t.dir("flatpak-own/repo/objects")
-            .file("flatpak-own/repo/config", b"[core]\n")
+            .file("flatpak-own/repo/config", OSTREE_CONFIG)
             .dir("flatpak-own/overrides");
         t.dir("web/http");
         for path in ["_cacache", "pip", "uv", "flatpak"] {
@@ -651,6 +777,21 @@ mod tests {
             panic!("uv cache not found");
         };
         assert_eq!(uv.age, AgeClass::PackageCache);
+    }
+
+    #[test]
+    fn a_bare_git_repository_named_repo_is_not_a_flatpak_installation() {
+        let t = Tree::new();
+        bare_repository(&t, "project/repo");
+        t.dir("project/repo/worktrees/feature");
+        t.dir("no-version/repo/objects")
+            .file("no-version/repo/config", b"[core]\n");
+        t.dir("with-head/repo/objects")
+            .file("with-head/repo/config", OSTREE_CONFIG)
+            .file("with-head/repo/HEAD", b"ref: refs/heads/main\n");
+        for path in ["project", "no-version", "with-head"] {
+            assert_eq!(t.reason(path), None, "{path}");
+        }
     }
 
     #[test]
