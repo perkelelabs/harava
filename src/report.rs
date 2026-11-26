@@ -1,5 +1,6 @@
-//! The JSON output of `harava status`, `harava history --json` and
-//! `harava pending --json`: the contract with the GNOME extension.
+//! The JSON output of `harava status`, `harava history --json`,
+//! `harava pending --json` and `harava rule list --json`: the contract with
+//! the GNOME extension.
 //!
 //! docs/status.md defines each field. A test checks that the examples in
 //! docs/status.md and these types agree. Change the two together, and
@@ -8,7 +9,9 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::config::StandingRule;
 use crate::model::{DiskState, HistoryEntry, Mode, Plan, PlanEntry, Suggestion, UsageEntry};
+use crate::state::KeepDecision;
 
 /// The version of the output format.
 pub const FORMAT_VERSION: u32 = 1;
@@ -67,6 +70,15 @@ impl PendingReport {
             entries: plan.map(|plan| plan.entries.clone()).unwrap_or_default(),
         }
     }
+}
+
+/// The output of `harava rule list --json`: the standing rules from the
+/// config and the keep decisions from the menu that have not ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleReport {
+    pub version: u32,
+    pub rules: Vec<StandingRule>,
+    pub keeps: Vec<KeepDecision>,
 }
 
 #[cfg(test)]
@@ -135,5 +147,11 @@ mod tests {
         };
         assert_eq!(PendingReport::new(Some(&plan)), pending);
         assert_eq!(PendingReport::new(None).count, 0);
+    }
+
+    #[test]
+    fn rules_example_matches_the_type() {
+        let rules: RuleReport = round_trip("rules");
+        assert_eq!(rules.version, FORMAT_VERSION);
     }
 }

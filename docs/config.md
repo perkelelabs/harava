@@ -62,7 +62,7 @@ Build output and build caches below a root (Cargo output, `node_modules`, venv, 
 
 ## Standing rules
 
-A person makes a standing rule from a group of suggestions with `harava remove --standing <GROUP_ID>` or `harava keep --standing <GROUP_ID>` (see [status.md](status.md)). The preferences window shows the rules, and `harava rule cancel <RULE_ID>` cancels a rule.
+A person makes a standing rule from a group of suggestions with `harava remove --standing <GROUP_ID>` or `harava keep --standing <GROUP_ID>` (see [status.md](status.md)). The ID of a single item with `group_decision: true` also makes a rule. The preferences window shows the rules (`harava rule list --json`), and `harava rule cancel <RULE_ID>` cancels a rule.
 
 | Field | Meaning |
 |---|---|

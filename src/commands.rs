@@ -15,7 +15,7 @@ use std::path::Path;
 use anyhow::{Context as _, bail, ensure};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::cli::{
     ApproveArgs, CleanArgs, Command, ConfigCommand, HistoryArgs, JsonArgs, KeepArgs, PauseArgs,
@@ -25,7 +25,7 @@ use crate::config::{Config, StandingRule};
 use crate::fsops::{self, DiskSpace, MountTable};
 use crate::model::{Decision, DiskState, HistoryEntry, Plan, Suggestion};
 use crate::paths::Paths;
-use crate::report::{FORMAT_VERSION, HistoryReport, PendingReport, Status};
+use crate::report::{FORMAT_VERSION, HistoryReport, PendingReport, RuleReport, Status};
 use crate::run::Runner;
 use crate::state::{self, KeepDecision, Pause, RunLock};
 
@@ -232,15 +232,6 @@ pub fn unkeep(ctx: &Context, args: &UnkeepArgs, out: &mut dyn Write) -> anyhow::
     let place = place(&ctx.paths, removed.path.as_deref(), &removed.name);
     writeln!(out, "{place} is no longer kept.")?;
     Ok(())
-}
-
-/// The output of `harava rule list --json`: the standing rules from the
-/// config and the keep decisions from the menu that have not ended.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuleReport {
-    pub version: u32,
-    pub rules: Vec<StandingRule>,
-    pub keeps: Vec<KeepDecision>,
 }
 
 /// `rule list [--json]` and `rule cancel <ID>`.
@@ -593,16 +584,6 @@ mod tests {
         let ctx = context(&home);
         let mut expected = write_example_state(&ctx.paths);
         let status = build_status(&ctx, &Config::default(), EXAMPLE_SPACE).unwrap();
-
-        // The example has a made-up group ID; status computes the real one.
-        let group = &mut expected["suggestions"][1];
-        assert_eq!(group["kind"], "group");
-        let real_id = ItemId::for_group(
-            Path::new("/home/user/tmp"),
-            Class::Unknown,
-            Reason::LargeUnknown,
-        );
-        group["id"] = Value::String(real_id.to_string());
         expected["harava_version"] = Value::String(env!("CARGO_PKG_VERSION").to_owned());
         assert_eq!(serde_json::to_value(&status).unwrap(), expected);
     }
@@ -674,7 +655,7 @@ mod tests {
         write_example_state(&ctx.paths);
         let error = run_line(&ctx, "harava keep 1a2b3c4d5e6f7081 ffffffffffffffff").unwrap_err();
         assert!(error.to_string().contains("ffffffffffffffff"), "{error}");
-        let error = run_line(&ctx, "harava keep c84d07e5a2f913b6").unwrap_err();
+        let error = run_line(&ctx, "harava keep 3240e10a2d591cd1").unwrap_err();
         assert!(error.to_string().contains("is a group"), "{error}");
         let error = run_line(&ctx, "harava keep 1a2b3c4d5e6f7081 --days 0").unwrap_err();
         assert!(error.to_string().contains("--days"), "{error}");
@@ -763,10 +744,15 @@ mod tests {
         );
         write_example_state(&ctx.paths);
         run_line(&ctx, "harava keep 6f1c2a9e0b7d4e35").unwrap();
-        run_line(&ctx, "harava keep --standing c84d07e5a2f913b6").unwrap();
+        run_line(&ctx, "harava keep 1a2b3c4d5e6f7081 --days 7").unwrap();
+        run_line(&ctx, "harava keep --standing 3240e10a2d591cd1").unwrap();
+        let report: RuleReport =
+            serde_json::from_str(&run_line(&ctx, "harava rule list --json").unwrap()).unwrap();
+        let expected: RuleReport = serde_json::from_value(example("rules")).unwrap();
+        assert_eq!(report, expected);
         let text = run_line(&ctx, "harava rule list").unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 4, "{text}");
+        assert_eq!(lines.len(), 5, "{text}");
         assert_eq!(lines[0], "Standing rules:");
         assert!(
             lines[1].contains("keep    /home/user/tmp  unknown, large_unknown"),
@@ -775,6 +761,10 @@ mod tests {
         assert_eq!(lines[2], "Keep decisions:");
         assert!(lines[3].contains("6f1c2a9e0b7d4e35  always"), "{text}");
         assert!(lines[3].ends_with("myapp-cache"), "{text}");
+        assert!(
+            lines[4].contains("until 2026-12-03 12:00  /home/user/tmp/myapp-data"),
+            "{text}"
+        );
         let error = run_line(&ctx, "harava rule cancel 6f1c2a9e0b7d4e35").unwrap_err();
         assert!(error.to_string().contains("harava unkeep"), "{error}");
     }

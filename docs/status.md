@@ -1,12 +1,13 @@
 # JSON output: the contract with the extension
 
-The GNOME Shell extension reads three outputs of `harava`:
+The GNOME Shell extension reads four outputs of `harava`:
 
 - `harava status`: the state for the top bar and the menu.
 - `harava history --json [--limit N]`: the removal history.
 - `harava pending --json`: the plan of the last dry run.
+- `harava rule list --json`: the standing rules and the keep decisions, for the preferences.
 
-This file defines each field. The Rust types are in `src/report.rs` and `src/model.rs`. A test in `src/report.rs` reads the three examples in this file and makes sure that they agree with the types. Change this file, the types and the extension together.
+This file defines each field. The Rust types are in `src/report.rs` and `src/model.rs`. A test in `src/report.rs` reads the four examples in this file and makes sure that they agree with the types. Change this file, the types and the extension together.
 
 ## General rules
 
@@ -48,7 +49,7 @@ A suggestion is one item, or a group of similar items. Similar items have the sa
 
 | Field | Type | Meaning |
 |---|---|---|
-| `id` | string | Stable ID, 16 hex characters. For an item: a hash of the path, device and inode. For a group: a hash of the parent directory, class and reason. |
+| `id` | string | Stable ID, 16 hex characters. For an item: a hash of the path, device and inode. For a group: a hash of the parent directory, class and reason. A standing rule made from the group has the same ID. |
 | `name` | string | Short name for the menu. For an item: the file name, the image name or the volume name. For a group: the common name prefix of the members, then `*`, for example `myapp-*`. |
 | `path` | string or null | For an item: its path, or `null` for an object with no path (an image, a container, a volume). For a group: the parent directory. |
 | `bytes` | integer | Size. For a group: the sum of the members. |
@@ -58,7 +59,7 @@ A suggestion is one item, or a group of similar items. Similar items have the sa
 | `reason` | string | The reason code, see "Values" below. |
 | `reason_text` | string | The reason in English, for the menu. |
 | `age_days` | integer or null | Whole days since `newest_change`. `null` when the age is unknown. |
-| `group_decision` | boolean | `true` when the person can apply one decision to all similar items: one time with the member IDs, or as a standing rule with the group ID (see "Commands for decisions"). |
+| `group_decision` | boolean | `true` when the person can apply one decision to all similar items: one time with the member IDs, or as a standing rule with the group ID. A single item with `true` has no group row: the standing rule then takes the ID of the item (see "Commands for decisions"). |
 | `action` | action or null | What `harava remove` runs for this item. `null` for a group, and when harava does not remove the item itself. |
 | `hint` | string or null | A text for the person, for example `kind delete cluster --name dev`. |
 | `members` | list of suggestion | For a group: the members, each of kind `item`. For an item: an empty list. |
@@ -83,7 +84,7 @@ An object with a `type` field. The other fields depend on the type.
 |---|---|---|
 | `kind` | string | `directory`, `podman_images` or `podman_volumes`. |
 | `path` | string or null | The directory for kind `directory`, else `null`. |
-| `bytes` | integer | Size. |
+| `bytes` | integer | Size. The rows do not overlap: when a directory has rows below it, its `bytes` are only the bytes that those rows do not show. Thus the sum of all rows is the space that the rows show. |
 
 ### History entry
 
@@ -140,7 +141,7 @@ The same object is in `recent`, in `harava history --json` and in each line of `
       "members": []
     },
     {
-      "id": "c84d07e5a2f913b6",
+      "id": "3240e10a2d591cd1",
       "name": "myapp-*",
       "path": "/home/user/tmp",
       "bytes": 4400000000,
@@ -315,6 +316,70 @@ The same object is in `recent`, in `harava history --json` and in each line of `
 }
 ```
 
+## `harava rule list --json`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | integer | The format version. |
+| `rules` | list of standing rule | The standing rules from the config, the oldest first. |
+| `keeps` | list of keep decision | The keep decisions from the menu that did not end, the oldest first. |
+
+### Standing rule
+
+The same object is in `standing_rules` in the config ([config.md](config.md)).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | The ID of the group that the rule was made from. `harava rule cancel <ID>` cancels the rule. |
+| `decision` | string | `remove` or `keep`. |
+| `directory` | string | The parent directory of the group. |
+| `class` | string | The class of the group. |
+| `reason` | string | The reason code of the group. |
+| `created` | time | The time when the person made the rule. |
+
+### Keep decision
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | The ID of the kept item. `harava unkeep <ID>` cancels the decision. |
+| `name` | string | The name of the item at the time of the decision. |
+| `path` | string or null | The path of the item, or `null` for an object with no path. |
+| `until` | time or null | The end of the decision (`harava keep --days N`). `null`: the item is kept always. |
+| `created` | time | The time of the decision. |
+
+<!-- example: rules -->
+```json
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "3240e10a2d591cd1",
+      "decision": "keep",
+      "directory": "/home/user/tmp",
+      "class": "unknown",
+      "reason": "large_unknown",
+      "created": "2026-11-26T12:00:00Z"
+    }
+  ],
+  "keeps": [
+    {
+      "id": "6f1c2a9e0b7d4e35",
+      "name": "myapp-cache",
+      "path": null,
+      "until": null,
+      "created": "2026-11-26T12:00:00Z"
+    },
+    {
+      "id": "1a2b3c4d5e6f7081",
+      "name": "myapp-data",
+      "path": "/home/user/tmp/myapp-data",
+      "until": "2026-12-03T12:00:00Z",
+      "created": "2026-11-26T12:00:00Z"
+    }
+  ]
+}
+```
+
 ## Commands for decisions
 
 The extension does not change files. It calls these commands with an asynchronous `Gio.Subprocess`:
@@ -334,6 +399,7 @@ The extension does not change files. It calls these commands with an asynchronou
 
 - `remove` refuses a group ID. The extension gives the member IDs that it showed, so that a new similar item is not removed before a person sees it.
 - `remove` and `approve` remove in all modes, because a person selected the items. `--dry-run` does all checks and removes nothing. Before each removal, harava examines the item again. It skips an item that is no longer a suggestion (or no longer in the plan), that has a different ID, or that is newer than shown.
+- `remove --standing` and `keep --standing` also accept the ID of a single item with `group_decision: true`. A single similar item has no group row, thus the output has no group ID for it. The rule then uses the parent directory, the class and the reason of the item, and its ID is the group ID that a group of such items would have.
 - A standing rule is in the config. Its ID is the ID of the group that it was made from. A standing "remove" rule uses the age limit of the class. The next `clean` applies it.
 
 ## Values

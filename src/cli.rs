@@ -84,8 +84,9 @@ pub struct RemoveArgs {
     #[arg(value_name = "ID", required_unless_present = "standing")]
     pub ids: Vec<String>,
     /// Store a standing "remove" rule for the group (same parent directory,
-    /// class and reason). The next `clean` applies it with the age limit of
-    /// the class. The IDs, when given, are removed now.
+    /// class and reason). Give the group ID, or the ID of a single item that
+    /// allows a group decision. The next `clean` applies the rule with the
+    /// age limit of the class. The IDs, when given, are removed now.
     #[arg(long, value_name = "GROUP_ID")]
     pub standing: Option<String>,
     /// Do all checks, but remove nothing.
@@ -102,7 +103,8 @@ pub struct KeepArgs {
     #[arg(long, conflicts_with = "standing")]
     pub days: Option<u32>,
     /// Store a standing "keep" rule for the group (same parent directory,
-    /// class and reason). It keeps the current and future members.
+    /// class and reason). Give the group ID, or the ID of a single item that
+    /// allows a group decision. It keeps the current and future members.
     #[arg(long, value_name = "GROUP_ID")]
     pub standing: Option<String>,
 }
