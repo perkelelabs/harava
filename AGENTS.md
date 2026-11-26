@@ -2,12 +2,13 @@
 
 - Disk cleaner for developer machines: removes build output, temporary directories, old model downloads, container images and merged git worktrees. A GNOME top bar menu shows free space, history and suggested removals
 - Detail lives in `docs/`: architecture, classification rules, config, building. Design decisions live in `docs/adr/` (see below)
-- Two parts: the `harava` Go binary holds all logic; the GNOME Shell extension in `extension/` stays thin. It only shows `harava status` and calls `harava` commands. It never removes files itself
+- Two parts: the `harava` Rust binary holds all logic; the GNOME Shell extension in `extension/` stays thin. It only shows `harava status` and calls `harava` commands. It never removes files itself
 - `harava status` JSON is the backend <-> extension contract; change it deliberately, update both sides
-- Several agents share one working tree: it must compile at every save. Land changes across packages in one compiling step (add new API first, switch callers, then remove old)
+- Several agents share one working tree: it must compile at every save. Land changes across modules in one compiling step (add new API first, switch callers, then remove old)
 - Never block the GNOME Shell main loop: call the backend with async `Gio.Subprocess`, never synchronous spawn or file reads of unknown size
 - Safety before features. Remove only below a configured root, never follow symbolic links, never cross to another file system. When the classifier is not sure, the item is a suggestion, not an automatic removal. Every rule that removes something has a test
-- Tests build their directory trees in `t.TempDir()`. No test touches the real home directory, real worktrees or real container volumes
+- The default mode is `dry-run`: a run lists what it would remove and removes nothing. Removal starts only after the user examines the list of the first run, approves it and changes the mode to `apply`. Dry run covers every remover, also `podman` and the Go cache
+- Tests build their directory trees in a `tempfile::TempDir`. No test touches the real home directory, real worktrees or real container volumes
 - Config is one JSON file, `~/.config/harava/config.json`, read at each start; no secrets in config
 - No AI features
 - The only network access is `gh` to read pull request state. Never send the user's identity, paths or file names to other services
@@ -15,7 +16,7 @@
 - Extension test runs happen in a nested GNOME Shell (`dbus-run-session -- gnome-shell --nested --wayland`). Reload the extension in the user's own session only with the user's OK
 - Keep `docs/` accurate when behaviour or commands change
 - Run tasks with `just` recipes (`just` lists them), not with the commands behind them. If a task you do more than once has no recipe, add one to the `justfile`
-- All Go code uses `gofmt`, and passes `go vet` and `golangci-lint`. Run `just fmt` before each commit: the lint workflow fails on unformatted files, and `just fmt-check` lists them
+- All Rust code is formatted with `cargo fmt` and passes `cargo clippy -- -D warnings`. Run `just fmt` before each commit: the lint workflow fails on unformatted files, and `just fmt-check` lists them
 - Use conventional commits, because the release changelog is generated from them. Types: `feat`, `fix`, `docs`, `chore`. After the type, start with a capitalized verb in present tense (`feat: Remove X from Y`, `fix: Prevent X from doing Y`). Title at most 72 characters, body lines at most 80. A commit that changes only tests is `chore`. For a breaking change, use `feat!` or `fix!` and start the body with `BREAKING CHANGE: <what breaks and why>`
 
 ## Architecture decision records
