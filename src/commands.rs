@@ -35,6 +35,7 @@ use crate::model::{
     SuggestionKind, Trigger, UsageEntry,
 };
 use crate::paths::Paths;
+use crate::podman;
 use crate::report::{FORMAT_VERSION, HistoryReport, PendingReport, RuleReport, Status};
 use crate::run::Runner;
 use crate::state::{self, KeepDecision, LastScan, Pause, RunLock};
@@ -96,6 +97,10 @@ pub fn run(ctx: &Context, command: &Command, out: &mut dyn Write) -> anyhow::Res
         Command::History(args) => history(ctx, args, out),
         Command::Config(command) => config(ctx, command, out),
         Command::Root(command) => root(ctx, command, out),
+        // The parent harava holds the run lock.
+        Command::InternalRemove(args) => {
+            podman::internal_remove(&args.root, &args.path, args.dry_run, out)
+        }
     }
 }
 

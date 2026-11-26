@@ -2,12 +2,14 @@
 //! `commands` and the tests can use them. `main.rs` only parses and calls
 //! `commands::run`.
 
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use clap::{Args, Parser, Subcommand};
 use jiff::SignedDuration;
 
 use crate::config::Policy;
+use crate::podman;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -58,6 +60,23 @@ pub enum Command {
     /// are.
     #[command(subcommand)]
     Root(RootCommand),
+    /// The tree remover in the user namespace of Podman. Only harava runs
+    /// it, through `podman unshare`.
+    #[command(name = podman::INTERNAL_REMOVE, hide = true)]
+    InternalRemove(InternalRemoveArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct InternalRemoveArgs {
+    /// The root that the path must be below.
+    #[arg(long, value_name = "PATH")]
+    pub root: PathBuf,
+    /// The tree to remove.
+    #[arg(long, value_name = "PATH")]
+    pub path: PathBuf,
+    /// Do all checks, but remove nothing.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
