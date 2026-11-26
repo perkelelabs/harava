@@ -47,9 +47,12 @@ edit_config() {
 
 case "${1:-} ${2:-}" in
   "status "*)
+    # The target and the mode come from the config, but not into a scenario
+    # that has no valid status.
     jq -f "$fixtures/scenarios/$scenario.jq" "$fixtures/status.json" |
-      jq --slurpfile config "$config" \
-        '.target_free_percent = $config[0].target_free_percent | .mode = $config[0].mode'
+      jq --slurpfile config "$config" 'if type == "object" and has("free_bytes") then
+        .target_free_percent = $config[0].target_free_percent | .mode = $config[0].mode
+        else . end'
     ;;
   "pending --json")
     jq --arg id "$(plan_id)" '.plan_id = $id' "$fixtures/pending.json"

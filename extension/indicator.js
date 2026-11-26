@@ -261,19 +261,25 @@ class HaravaIndicator extends PanelMenu.Button {
             return this._refreshing;
         }
         this._refreshing = (async () => {
-            do {
-                this._refreshAgain = false;
-                await this._readStatus();
-            } while (this._refreshAgain && !this._cancellable.is_cancelled());
-            this._refreshing = null;
+            try {
+                do {
+                    this._refreshAgain = false;
+                    await this._readStatus();
+                } while (this._refreshAgain && !this._cancellable.is_cancelled());
+            } finally {
+                this._refreshing = null;
+            }
         })();
         return this._refreshing;
     }
 
+    // A status that the menu cannot show is an error, as a failed command
+    // is. The last good status stays the base line for the notifications.
     async _readStatus() {
         let status;
         try {
             status = await runHaravaJson(['status'], this._cancellable);
+            this._showStatus(status);
         } catch (error) {
             if (!isCancelled(error))
                 this._showError(error);
@@ -281,7 +287,6 @@ class HaravaIndicator extends PanelMenu.Button {
         }
         const previous = this._status;
         this._status = status;
-        this._showStatus(status);
 
         const message = scanNotification(previous, status);
         if (message !== null)

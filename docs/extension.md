@@ -75,11 +75,12 @@ The menu shows the error in place of the status:
 
 - No `harava` binary: "harava is not installed. Put the harava binary in PATH or in ~/.local/bin."
 - `harava status` fails: "Cannot read the status." and the message of harava.
+- The output is not a JSON object with a `version`, or the menu cannot show it (for example, a list is missing): "Cannot read the status." and the reason. The next read shows the status again when it is correct.
 - The JSON has a higher `version` than the extension knows: the message asks for an update of the extension.
 
 ## Preferences window
 
-The preferences window reads the config with `harava config get` and `harava rule list --json`. It changes the config only with harava commands. It never writes `config.json`. [config.md](config.md) describes each key.
+The preferences window reads the config with `harava config get` and `harava rule list --json`. It changes the config only with harava commands. It never writes `config.json`. [config.md](config.md) describes each key. When harava fails, or the window cannot show the config, the window shows the error and "Try again".
 
 | Page | Content and commands |
 |---|---|
@@ -115,7 +116,7 @@ The tests never use the session of the person who runs them. A nested shell open
 
 The sandbox has two extensions: `harava@repo.pet` from the package, and the test driver `harava-test-driver@repo.pet` from `extension/test/driver/`. The driver starts only when `HARAVA_SANDBOX=1`. It exports `RunTests` and `Eval` on the sandbox bus. It also owns `org.freedesktop.FileManager1` on that bus and records the calls, so "Open" starts no file manager.
 
-`PATH` of the sandbox has `extension/test/fake-harava` as `harava`. The fake answers with `extension/test/fixtures/`, writes each call to a log and removes nothing. A file `scenario` selects a fixture variant: `ok`, `below-target`, `critical`, `dry-run`, `paused`, `paused-forever`, `future-version` or `error`. A file `plan_id` replaces the plan ID, as a new dry run does. A file `busy` makes the commands that take the run lock fail.
+`PATH` of the sandbox has `extension/test/fake-harava` as `harava`. The fake answers with `extension/test/fixtures/`, writes each call to a log and removes nothing. A file `scenario` selects a fixture variant: `ok`, `below-target`, `critical`, `dry-run`, `paused`, `paused-forever`, `future-version`, `error`, or a status that is not correct: `not-an-object`, `no-version` or `no-fields`. A file `plan_id` replaces the plan ID, as a new dry run does. A file `busy` makes the commands that take the run lock fail.
 
 Each test clicks with a virtual pointer, as a person does. Before each click, a pick of the stage makes sure that the point is on the widget. Then the test compares the log of the fake with the expected commands, and examines the widgets, the dialogs and the notifications. The tests cover each control of the menu, the levels and the cards of each scenario, the notifications, the one scan for each crossing, the refused plan, the error rows, a missing binary, the gear that opens the real preferences window, and disable and enable, also during `clean` and with an open dialog.
 

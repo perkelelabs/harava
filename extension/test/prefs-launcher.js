@@ -138,15 +138,29 @@ function rowButton(root, title, label) {
     return find(row(root, title), `the button ${label}`, w => w instanceof Gtk.Button && w.label === label);
 }
 
+function tryAgain(errorRow) {
+    find(errorRow, 'the button Try again', w => w instanceof Gtk.Button && w.label === 'Try again')
+        .emit('clicked');
+}
+
 async function runChecks(window) {
     // The fake starts with the scenario "error".
     const error = find(page(window, 'error'), 'the error row', w =>
         w instanceof Adw.PreferencesRow && w.title.endsWith(': cannot read the state files: ' +
             'permission denied (fake error)'));
     expect('the error page shows the message of harava', error.title.startsWith('harava '), true);
+
+    // A config that the pages cannot show gives the error page, not the
+    // loading page.
     GLib.file_set_contents(`${FAKE}/scenario`, 'ok');
-    find(error, 'the button Try again', w => w instanceof Gtk.Button && w.label === 'Try again')
-        .emit('clicked');
+    GLib.file_set_contents(`${FAKE}/config.json`, '{}');
+    tryAgain(error);
+    const pageError = await waitFor('the error page for a config with no roots', () =>
+        [...widgets(window)].find(w => w instanceof Adw.PreferencesRow && w.title === 'config.roots is undefined'));
+    expect('a config with no roots shows the error page', pageNames(window), ['error']);
+
+    GLib.unlink(`${FAKE}/config.json`);
+    tryAgain(pageError);
     await waitFor('the pages', () => PAGES.every(name => pageNames(window).includes(name)));
     expect('pages', pageNames(window), PAGES);
 

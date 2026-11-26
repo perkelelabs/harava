@@ -670,6 +670,27 @@ const TESTS = [
         expect('no error', isShown(box, isLabel(/^Cannot read/)), false);
     }],
 
+    ['a status that the menu cannot show is an error, and the next read works', async driver => {
+        const noObject = 'Cannot read the status. harava status: ' +
+            'the output is not a JSON object with a format version';
+        for (const [scenario, message] of [
+            ['not-an-object', noObject],
+            ['no-version', noObject],
+            ['no-fields', 'Cannot read the status. status.suggestions is undefined'],
+        ]) {
+            setScenario(scenario);
+            await ind().refresh();
+            expect(`${scenario}: text`, panelLabel().text, '!');
+            const box = await openMenu(driver);
+            findLabel(box, message);
+            expect(`${scenario}: no free space row`, isShown(box, isLabel(/free of/)), false);
+            closeMenu();
+            setScenario('ok');
+            await ind().refresh();
+            expect(`${scenario}: the next read shows the status`, panelLabel().text, '31%');
+        }
+    }],
+
     ['a missing harava binary shows how to install it', async driver => {
         GLib.rename(HARAVA, `${HARAVA}.off`);
         await ind().refresh();

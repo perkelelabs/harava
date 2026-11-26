@@ -9,7 +9,7 @@ import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {classLabel, formatDay} from './format.js';
-import {isCancelled, runHarava, runHaravaJson} from './harava.js';
+import {isCancelled, runHarava, runHaravaConfig, runHaravaJson} from './harava.js';
 
 const POLICIES = [
     ['all', 'All rules'],
@@ -71,25 +71,28 @@ class PreferencesController {
         window.add(loading);
     }
 
+    // A config that the pages cannot show is an error, as a failed command
+    // is.
     async load() {
-        let config, rules;
+        let pages;
         try {
-            [config, rules] = await Promise.all([
-                runHaravaJson(['config', 'get'], this._cancellable),
+            const [config, rules] = await Promise.all([
+                runHaravaConfig(['config', 'get'], this._cancellable),
                 runHaravaJson(['rule', 'list', '--json'], this._cancellable),
             ]);
+            pages = [
+                this._pathsPage(config),
+                this._exceptionsPage(config, rules),
+                this._limitsPage(config),
+                this._volumesPage(config),
+                this._modePage(config),
+            ];
         } catch (error) {
-            if (!isCancelled(error))
-                this._showPages([this._errorPage(error)]);
-            return;
+            if (isCancelled(error))
+                return;
+            pages = [this._errorPage(error)];
         }
-        this._showPages([
-            this._pathsPage(config),
-            this._exceptionsPage(config, rules),
-            this._limitsPage(config),
-            this._volumesPage(config),
-            this._modePage(config),
-        ]);
+        this._showPages(pages);
     }
 
     _showPages(pages) {
@@ -130,7 +133,7 @@ class PreferencesController {
     // since the window opened is not lost.
     _editList(key, edit) {
         this._enqueue(async () => {
-            const list = await runHaravaJson(['config', 'get', key], this._cancellable);
+            const list = await runHaravaConfig(['config', 'get', key], this._cancellable);
             await runHarava(['config', 'set', key, JSON.stringify(edit(list))], this._cancellable);
         }, true);
     }

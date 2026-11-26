@@ -59,18 +59,29 @@ export async function runHarava(args, cancellable) {
     return stdout;
 }
 
-// Runs a command with JSON output and checks the format version.
-export async function runHaravaJson(args, cancellable) {
-    const stdout = await runHarava(args, cancellable);
-    let value;
+function parseJson(args, stdout) {
     try {
-        value = JSON.parse(stdout);
+        return JSON.parse(stdout);
     } catch (error) {
         throw new HaravaError(args, `the output is not JSON: ${error.message}`);
     }
-    if (typeof value?.version === 'number' && value.version > FORMAT_VERSION) {
+}
+
+// Runs a command with one of the JSON outputs of docs/status.md: an object
+// with a format version that this code knows.
+export async function runHaravaJson(args, cancellable) {
+    const value = parseJson(args, await runHarava(args, cancellable));
+    if (typeof value !== 'object' || value === null || typeof value.version !== 'number')
+        throw new HaravaError(args, 'the output is not a JSON object with a format version');
+    if (value.version > FORMAT_VERSION) {
         throw new HaravaError(args, `the output has format version ${value.version}, ` +
             `but this extension knows version ${FORMAT_VERSION}. Update the extension.`);
     }
     return value;
+}
+
+// Runs `harava config get [KEY]`. Its output is a config value with no
+// format version (docs/config.md).
+export async function runHaravaConfig(args, cancellable) {
+    return parseJson(args, await runHarava(args, cancellable));
 }
