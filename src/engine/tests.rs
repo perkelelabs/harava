@@ -12,7 +12,6 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use jiff::tz::TimeZone;
@@ -27,19 +26,11 @@ use crate::paths::Paths;
 use crate::podman::fake::{self, FakePodman};
 use crate::report::{PendingReport, Status};
 use crate::run::Runner;
-use crate::testutil::{exec_tempdir, write_script};
+use crate::testutil::{exec_tempdir, git, which, write_script};
 
 const DAYS: i64 = 40;
 const CONFIG: &str = r#"{"roots": [{"path": "~/tmp", "policy": "all"}], "unknown_size_limit": "1M", "go_cache_limit": "4K"}"#;
 const GO_README: &str = "This directory holds cached build artifacts from the Go build command.\n";
-
-/// An executable in the `PATH` of the test process.
-fn which(name: &str) -> PathBuf {
-    env::split_paths(&env::var_os("PATH").expect("PATH is set"))
-        .map(|dir| dir.join(name))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| panic!("{name} is not in PATH"))
-}
 
 /// A reader that closed the pipe, for example a menu that stopped reading.
 struct ClosedPipe;
@@ -233,13 +224,9 @@ impl World {
     /// Runs the real git for the test setup, with a fixed identity and no
     /// user config.
     fn git(&self, dir: &Path, args: &[&str]) -> String {
-        let output = Command::new(which("git"))
-            .arg("-C")
-            .arg(dir)
+        let output = git(dir)
             .args(["-c", "init.defaultBranch=main"])
             .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CEILING_DIRECTORIES", &self.base)
             .env("GIT_AUTHOR_NAME", "Example User")
             .env("GIT_AUTHOR_EMAIL", "user@example.com")
@@ -294,12 +281,9 @@ impl World {
     }
 
     fn branch_exists(&self, main: &Path, branch: &str) -> bool {
-        Command::new(which("git"))
-            .arg("-C")
-            .arg(main)
+        git(main)
             .args(["rev-parse", "--verify", "--quiet"])
             .arg(format!("refs/heads/{branch}"))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .unwrap()
             .status

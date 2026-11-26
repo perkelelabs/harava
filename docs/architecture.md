@@ -129,4 +129,4 @@ The commands `scan`, `clean`, `approve`, `remove`, `keep`, `unkeep` and `rule ca
 
 ## External commands
 
-`run::Runner` runs all external commands. A test gives the runner a `PATH` with fake commands; a test never runs the real `gh`, `podman` or `go`. The only network access is `gh`, to read the pull request state.
+`run::Runner` runs all external commands. A test gives the runner a `PATH` with fake commands; a test never runs the real `gh`, `podman` or `go`. A command inherits none of the git variables that select a repository (the list of `git rev-parse --local-env-vars`, for example `GIT_DIR`). Thus, when a git hook or `git rebase --exec` starts harava, `git -C <dir>` examines `<dir>`, not the repository of the caller. The only network access is `gh`, to read the pull request state.

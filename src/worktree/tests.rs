@@ -3,10 +3,9 @@
 //! can run the real `gh`. A bare repository is the push target of `origin`;
 //! the fetch URL of `origin` is a GitHub URL that `gh` would use.
 
+use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::{env, fs};
 
 use jiff::SignedDuration;
 use tempfile::TempDir;
@@ -14,19 +13,11 @@ use tempfile::TempDir;
 use super::*;
 use crate::config::GhAccount;
 use crate::model::Trigger;
-use crate::testutil::{exec_tempdir, write_script};
+use crate::testutil::{exec_tempdir, git, which, write_script};
 
 const NOW: &str = "2026-11-26T12:00:00Z";
 const OLD: i64 = 40;
 const OTHER_OID: &str = "0123456789abcdef0123456789abcdef01234567";
-
-/// An executable in the `PATH` of the test process.
-fn which(name: &str) -> PathBuf {
-    env::split_paths(&env::var_os("PATH").expect("PATH is set"))
-        .map(|dir| dir.join(name))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| panic!("{name} is not in PATH"))
-}
 
 struct Fixture {
     _dir: TempDir,
@@ -102,14 +93,10 @@ impl Fixture {
     /// Runs the real git for the test setup, with a fixed identity and no
     /// user config.
     fn git(&self, dir: &Path, args: &[&str]) -> String {
-        let output = Command::new(which("git"))
-            .arg("-C")
-            .arg(dir)
+        let output = git(dir)
             .args(["-c", "init.defaultBranch=main"])
             .args(["-c", "protocol.file.allow=always"])
             .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CEILING_DIRECTORIES", &self.root)
             .env("GIT_AUTHOR_NAME", "Example User")
             .env("GIT_AUTHOR_EMAIL", "user@example.com")
@@ -137,12 +124,9 @@ impl Fixture {
     }
 
     fn branch_exists(&self, branch: &str) -> bool {
-        Command::new(which("git"))
-            .arg("-C")
-            .arg(&self.main)
+        git(&self.main)
             .args(["rev-parse", "--verify", "--quiet"])
             .arg(format!("refs/heads/{branch}"))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .unwrap()
             .status

@@ -48,7 +48,8 @@ The CI workflow `.github/workflows/ci.yml` runs `just fmt-check`, `just lint` an
 - A test does not run the real `gh`, `podman` or `go`. It writes a fake command with `testutil::write_script` into a directory from `testutil::exec_tempdir`, and gives that directory to `run::Runner::with_path`.
 - The end-to-end tests in `src/engine/tests.rs` run the commands with a temporary home, a real git repository with a bare origin, a fake `/proc` and fake `gh`, `podman` and `go`. The time of their context is 40 days later, because a test cannot make a file old (ADR 0005).
 - `tests/closed_output.rs` runs the binary with a temporary `HOME`, no other environment variables, and a `PATH` with only a fake `go`.
-- `testutil::exec_tempdir` makes the directory below `target/test-tmp/`, because `/tmp` can be mounted `noexec`. A test that does not run a program can use `TempDir::new()`.
+- `testutil::exec_tempdir` makes the directory below `target/test-tmp/`, because `/tmp` can be mounted `noexec`.
+- A test that runs the real git for its setup uses `testutil::git`. It removes the git variables that select a repository, because a test can run in `git rebase --exec`, which sets `GIT_DIR`. Without this, `git -C <dir> init` changes the repository of harava. A test that does not run a program can use `TempDir::new()`.
 - A mount point test uses an injected `fsops::MountTable`, because a test cannot make a mount without root.
 
 ## Manual runs

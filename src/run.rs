@@ -11,7 +11,30 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Runs commands with the environment of harava plus the overrides.
+/// The git variables that select one repository, as `git rev-parse
+/// --local-env-vars` lists them. A command inherits none of them. Thus,
+/// when a git hook or `git rebase --exec` starts harava, `git -C <dir>`
+/// examines `<dir>`, not the repository of the caller.
+pub const GIT_REPOSITORY_VARIABLES: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
+/// Runs commands with the environment of harava plus the overrides, without
+/// the [`GIT_REPOSITORY_VARIABLES`].
 #[derive(Debug, Clone, Default)]
 pub struct Runner {
     env: Vec<(OsString, OsString)>,
@@ -36,17 +59,7 @@ impl Runner {
     /// Runs the command and returns its output, also when the exit status is
     /// not zero. Standard input is empty.
     pub fn run(&self, cmd: &Cmd) -> Result<Output, RunError> {
-        let mut command = Command::new(&cmd.program);
-        command
-            .args(&cmd.args)
-            .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .envs(cmd.env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(dir) = &cmd.dir {
-            command.current_dir(dir);
-        }
+        let mut command = self.command(cmd);
         let mut child = spawn(&mut command).map_err(|source| match source.kind() {
             std::io::ErrorKind::NotFound => RunError::NotFound(cmd.program.clone()),
             _ => RunError::Spawn {
@@ -71,6 +84,24 @@ impl Runner {
             stdout: stdout.join().unwrap_or_default(),
             stderr: stderr.join().unwrap_or_default(),
         })
+    }
+
+    fn command(&self, cmd: &Cmd) -> Command {
+        let mut command = Command::new(&cmd.program);
+        for name in GIT_REPOSITORY_VARIABLES {
+            command.env_remove(name);
+        }
+        command
+            .args(&cmd.args)
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .envs(cmd.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = &cmd.dir {
+            command.current_dir(dir);
+        }
+        command
     }
 
     /// Runs the command and returns its standard output when the exit status
@@ -272,6 +303,29 @@ mod tests {
             PathBuf::from(stdout.trim()).canonicalize().unwrap(),
             work.path().canonicalize().unwrap()
         );
+    }
+
+    /// A test cannot change the environment of its own process safely, thus
+    /// it reads the changes that the runner makes for the child.
+    #[test]
+    fn a_command_inherits_no_git_repository_variable() {
+        let runner = Runner::new().with_env("GIT_CEILING_DIRECTORIES", "/home");
+        let command = runner.command(&Cmd::new("git").arg("status"));
+        let changes: Vec<(String, Option<String>)> = command
+            .get_envs()
+            .map(|(key, value)| {
+                let text = |v: &std::ffi::OsStr| v.to_string_lossy().into_owned();
+                (text(key), value.map(text))
+            })
+            .collect();
+        for name in GIT_REPOSITORY_VARIABLES {
+            assert!(
+                changes.contains(&(name.to_owned(), None)),
+                "{name} must be removed: {changes:?}"
+            );
+        }
+        assert!(changes.contains(&("GIT_CEILING_DIRECTORIES".into(), Some("/home".into()))));
+        assert!(GIT_REPOSITORY_VARIABLES.contains(&"GIT_DIR"));
     }
 
     #[test]
