@@ -1,7 +1,9 @@
 //! The podman removers. Each runs one `podman` command without `--force`, so
-//! that podman refuses to remove an object that a container uses. In a dry
-//! run no command runs. Before a removal, each remover makes sure that
-//! podman uses the local service (`podman info`).
+//! that podman refuses to remove an object that a container uses. Before a
+//! removal, each remover makes sure that podman uses the local service
+//! (`podman info`) and that the object is still the object of the plan. A
+//! dry run does the same checks, with commands that only read, and removes
+//! nothing.
 
 use std::fs;
 use std::io::Write;
@@ -97,10 +99,10 @@ pub fn remove_image(
 
 /// `podman container rm -- <id>`. Podman refuses a running container.
 pub fn remove_container(runner: &Runner, id: &str, dry_run: bool) -> Result<(), PodmanError> {
+    local_info(runner)?;
     if dry_run {
         return Ok(());
     }
-    local_info(runner)?;
     podman_rm(runner, &["container", "rm", "--"], &[id])
 }
 

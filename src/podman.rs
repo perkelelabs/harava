@@ -9,8 +9,8 @@
 //! 2. [`Inventory::running_bind_sources`] gives the bind mount sources of the
 //!    running containers to the keep check of the classifier.
 //! 3. [`classify`] makes the automatic plan entries and the suggestions.
-//! 4. [`execute`] runs the podman action of one plan entry. In a dry run it
-//!    runs no command.
+//! 4. [`execute`] runs the podman action of one plan entry. A dry run does
+//!    the same checks and removes nothing.
 //!
 //! [`usage`] gives the sizes for "Where is the rest?".
 //!
