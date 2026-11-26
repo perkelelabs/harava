@@ -1,0 +1,122 @@
+# Containers and the Go build cache
+
+harava removes Podman images, containers and volumes, and the Go build cache, only through their own tools: `podman` and `go`. These caches are outside the roots. harava never removes their files itself (ADR 0002). The code is in `src/podman.rs`, `src/podman/` and `src/gocache.rs`.
+
+## General rules
+
+- harava reads the Podman objects with `podman info`, `podman volume ls`, `podman image ls`, `podman ps --all` and `podman container inspect`, all with JSON output.
+- When `podman` is not installed or a command fails, harava makes no Podman plan entries and no Podman suggestions. It shows the error as a note. Without the full list of containers, harava cannot tell which images and volumes are in use.
+- harava never touches a running container. A container state that harava does not know counts as running.
+- harava keeps an image or a volume that a container uses. A stopped container also counts as a use.
+- Each removal is one `podman` command without `--force`. Thus Podman itself refuses to remove an object that a container uses.
+- In a dry run, harava runs no `podman` command and no `go` command.
+- The bind mount sources of the running containers go to the keep rules. harava keeps an item in a root when a running container mounts it.
+- Images, containers and volumes have no path in the output. Thus a person cannot make a group decision for them.
+- After a removal, the history shows the size of the plan entry, because Podman does not tell how much space a removal freed.
+
+## Images
+
+| Image | Result |
+|---|---|
+| A container uses it. | Kept. |
+| Dangling: it has no name. | Removed automatically when it is older than `age_days.image` (7 days). |
+| No container uses it, and it has a registry digest. | Removed automatically when it is older than `age_days.image`. Podman can pull it again. |
+| It has only local digests (`localhost/...`). | A suggestion when it is older than `age_days.suggestion` (7 days). |
+| Its age is unknown. | A suggestion. |
+
+- Age: Podman does not record when it pulled an image, or when a container used it last. The age of an image is the ctime of its directory in the image storage, for example `~/.local/share/containers/storage/overlay-images/<id>`. This is the time of the pull or the build. The `Created` field of an image is the upstream build time, thus harava does not use it.
+- A registry digest is a `RepoDigests` value that does not start with `localhost/`. Podman also shows such a digest for an image that was built on this machine and has a registry name. harava cannot tell this image from a pulled image.
+- The removal is `podman image rm -- <id>`. Podman refuses to remove an image with more than one name by its ID without `--force`. For such an image, harava gives all its names to `podman image rm`: each name removes one name, and the last name removes the image. Before this, harava makes sure again that no container uses the image.
+- The size is the size that Podman shows. It includes the layers that other images share, thus a removal can free less.
+
+## Containers
+
+- A stopped container is a suggestion when it is older than `age_days.container` (7 days). The states `created`, `configured`, `exited` and `stopped` are stopped states. The age is the newest of the times when Podman made, started or stopped the container. The size is the writable layer.
+- The removal is `podman container rm -- <id>`. The volumes of the container stay, and the volume rules apply to them.
+- The infra container of a pod is not a suggestion. It goes away with its pod.
+
+### kind nodes
+
+A kind node is a container with the label `io.x-k8s.kind.cluster`. The value of the label is the name of the cluster. harava never removes a kind node, its image or its volumes, because this makes the kind state wrong.
+
+- When no node of a cluster runs, the cluster is one suggestion with the reason `kind_node`. The suggestion has no action. Its hint is the command that a person runs: `kind delete cluster --name <cluster>`.
+- The size is the sum of the volumes of the nodes. The age is the newest change in these volumes or of the nodes. The suggestion needs an age of `age_days.suggestion` (7 days).
+- A cluster with a running node is not a suggestion.
+
+## Volumes
+
+harava keeps a volume that a container uses, also when the container is stopped. harava examines only volumes of the `local` driver with no mount options. It keeps all other volumes.
+
+For each other volume, harava walks the content directory (`.../volumes/<name>/_data`). The walk does not follow symbolic links, and it does not go into mount points. It gives the size, the age and the content signature. The age is the newest mtime or ctime of all files (ADR 0005).
+
+### Volume classes
+
+`volume_classes` in the config has one value for each class: `suggest` or `auto`. All classes start at `suggest`.
+
+| Class | Proof | Age limit for `auto` |
+|---|---|---|
+| `build_output` | `CACHEDIR.TAG`, Cargo build output, `node_modules` or a Python venv | `age_days.volume` (7 days) |
+| `go_cache` | Go build cache | `age_days.volume` |
+| `zig_cache` | Zig cache | `age_days.volume` |
+| `package_cache` | Package download cache | `age_days.package_cache` (14 days) |
+| `empty_anonymous` | Anonymous volume with zero regular files | `age_days.empty_volume` (1 day) |
+
+- The content signatures are the same as for the directories in a root.
+- The signature must be at the top of the volume. A signature deeper in the volume does not count, because harava removes a volume only as a whole.
+- An anonymous volume has a name of 64 hex characters, and Podman marks it as anonymous.
+
+### Rules
+
+1. A container uses the volume: kept.
+2. The volume has a proof, its class is `auto`, its age is known and it is older than the age limit of the class: removed automatically with `podman volume rm -- <name>`.
+3. The volume has a proof and its class is `auto`, but it is newer than the age limit: kept. harava removes it when it is old enough.
+4. All other volumes: a suggestion when they are older than `age_days.suggestion` (7 days).
+
+The reason of a volume suggestion:
+
+| Reason | Condition |
+|---|---|
+| `age_unknown` | harava cannot read a part of the volume, or a mount point is in the volume. For example, a subuid owns some files. |
+| `orphan_volume` | The orphan rule applies (see below). |
+| `volume_suggest` | The volume has a proof, and its class is `suggest`. |
+| `old` | The volume has no proof. |
+
+An unknown age always gives a suggestion, never an automatic removal. But when a part that harava can read changed less than `age_days.suggestion` days ago, the volume is not old, and it is not a suggestion.
+
+### Orphan rule
+
+The name of a volume often ends with the name of a branch or a worktree, for example `myapp-target-feature-x`. A volume is an orphan when these two conditions are true:
+
+- The name of a different volume, followed by `-`, is the start of its name. For example, `myapp-target` is the start of `myapp-target-feature-x`.
+- No known worktree or branch name is at the end of its name. A branch name also matches with `/` changed to `-`, and by its last part after `/`.
+
+The known names are the names of the worktrees and the local branches that exist. A branch whose pull request is merged is not a known name. When harava has no known names, the orphan rule is off.
+
+The orphan rule only changes the reason of a suggestion. It never gives an automatic removal, and it never skips the age limit.
+
+## Files that a subuid owns
+
+Rootless Podman maps the users in a container to subuids. A temporary item such as `container_images_storage*` or `buildah-cache-*` can contain files that a subuid owns. harava cannot remove these files itself. Thus it removes the item with `podman unshare rm -rf --one-file-system -- <path>`.
+
+Before the command, harava examines the path. It refuses the removal when one of these conditions is true:
+
+- The path is not absolute, or it has a `..` component.
+- The path is not below its root, or it is the root.
+- The path is a symbolic link.
+- The path is on a different file system than the root.
+- The path is a mount point, or it is below a mount point.
+- A mount point is below the path. `rm --one-file-system` compares only device numbers, and a bind mount can have the device number of its source.
+
+In a dry run, harava does these checks and runs no command.
+
+## Go build cache
+
+- `go env GOCACHE` gives the path. When the value is `off` or is not an absolute path, or the directory does not exist, harava does nothing.
+- The directory must have the `README` that `go` writes. Its text starts with "This directory holds cached build artifacts from the Go build". When the directory has no such `README`, harava does not clean it and shows a note.
+- harava measures the directory. When it is larger than `go_cache_limit` (default `15G`), the plan has the entry `go_clean_cache`. The size is the proof (ADR 0002).
+- The removal is `go clean -cache`. harava never removes the files of the cache itself.
+- harava runs `go` in `/` with `GOTOOLCHAIN=local`. Thus a `go.mod` cannot make `go` download a toolchain.
+
+## Usage
+
+"Where is the rest?" shows the total size of all Podman images and of all volumes. harava gets these sizes from `podman system df`.
