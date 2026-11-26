@@ -6,6 +6,7 @@ harava removes Podman images, containers and volumes, and the Go build cache, on
 
 - harava reads the Podman objects with `podman info`, `podman volume ls`, `podman image ls`, `podman ps --all` and `podman container inspect`, all with JSON output.
 - When `podman` is not installed or a command fails, harava makes no Podman plan entries and no Podman suggestions. It shows the error as a note. Without the full list of containers, harava cannot tell which images and volumes are in use.
+- harava uses only the local Podman service. It removes `CONTAINER_HOST` and `CONTAINER_CONNECTION` from the environment of each `podman` command, because they make podman use a remote service: that is network access, and the objects of another machine. The config of Podman can also select a remote service. Thus, when `podman info` shows `host.serviceIsRemote: true`, harava makes no Podman plan entries, no Podman suggestions and no Podman usage rows, and it refuses each Podman removal.
 - harava never touches a running container. A container state that harava does not know counts as running.
 - harava keeps an image or a volume that a container uses. A stopped container also counts as a use.
 - Each removal is one `podman` command without `--force`. Thus Podman itself refuses to remove an object that a container uses.

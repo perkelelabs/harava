@@ -48,4 +48,6 @@ pub enum PodmanError {
     Io { path: PathBuf, source: io::Error },
     #[error("{0} is not a podman action")]
     NotPodmanAction(String),
+    #[error("podman uses a remote service: harava examines and removes only local objects")]
+    Remote,
 }

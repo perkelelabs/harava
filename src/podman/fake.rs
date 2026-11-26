@@ -33,6 +33,11 @@ impl FakePodman {
         }
     }
 
+    /// A fake that answers `podman info` for a local podman.
+    pub fn local() -> Self {
+        Self::new().json("info --format json", info(Path::new("/var/empty")))
+    }
+
     /// Answers the command line with JSON on standard output.
     pub fn json(mut self, pattern: &str, value: Value) -> Self {
         self.answers.push(Answer {
@@ -76,6 +81,11 @@ impl FakePodman {
     pub fn runner(&self) -> Runner {
         let dir = self.dir.path();
         let mut script = format!("printf '%s\\n' \"$*\" >> '{}'\n", self.log_path().display());
+        // harava must not give podman a connection to a remote service.
+        script.push_str(
+            "if [ -n \"${CONTAINER_HOST+x}${CONTAINER_CONNECTION+x}\" ]; then\n  \
+             echo 'Error: the fake got a remote connection variable' >&2; exit 125\nfi\n",
+        );
         script.push_str("case \"$*\" in\n");
         for (index, answer) in self.answers.iter().enumerate() {
             let stdout = dir.join(format!("stdout-{index}"));
@@ -152,7 +162,7 @@ pub fn podman(base: &Path, images: Value, containers: Value, volumes: Value) -> 
 pub fn info(base: &Path) -> Value {
     let root = base.join("storage");
     json!({
-        "host": {"security": {"rootless": true}},
+        "host": {"security": {"rootless": true}, "serviceIsRemote": false},
         "store": {
             "graphRoot": root,
             "graphDriverName": "overlay",

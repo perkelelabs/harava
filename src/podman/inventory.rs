@@ -158,7 +158,7 @@ impl Inventory {
     /// without the complete list of containers, harava cannot tell which
     /// images and volumes are in use.
     pub fn load(runner: &Runner) -> Result<Self, PodmanError> {
-        let info: RawInfo = podman_json(runner, &["info", "--format", "json"], LIST_TIMEOUT)?;
+        let info = local_info(runner)?;
         let volumes: Vec<RawVolume> =
             podman_json(runner, &["volume", "ls", "--format", "json"], LIST_TIMEOUT)?;
         Ok(Self {
@@ -208,6 +208,7 @@ impl Inventory {
 /// `podman system df`, for "Where is the rest?". The caller shows an error
 /// as a note.
 pub fn usage(runner: &Runner) -> Result<Vec<UsageEntry>, PodmanError> {
+    local_info(runner)?;
     let rows: Vec<RawDf> = podman_json(runner, &["system", "df", "--format", "json"], DF_TIMEOUT)?;
     Ok(rows
         .into_iter()
@@ -233,11 +234,8 @@ pub(super) fn list_images(runner: &Runner) -> Result<Vec<Image>, PodmanError> {
 }
 
 fn list_containers(runner: &Runner) -> Result<Vec<Container>, PodmanError> {
-    let ids = runner.run_ok(
-        &Cmd::new("podman")
-            .args(["ps", "--all", "--quiet", "--no-trunc"])
-            .timeout(LIST_TIMEOUT),
-    )?;
+    let ids =
+        runner.run_ok(&podman(&["ps", "--all", "--quiet", "--no-trunc"]).timeout(LIST_TIMEOUT))?;
     let ids: Vec<&str> = ids.split_whitespace().collect();
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -248,12 +246,32 @@ fn list_containers(runner: &Runner) -> Result<Vec<Container>, PodmanError> {
     Ok(containers.into_iter().map(Container::from).collect())
 }
 
+/// A `podman` command for the local service. `CONTAINER_HOST` and
+/// `CONTAINER_CONNECTION` make podman use a remote service: that is network
+/// access, and the objects of another machine. Thus podman does not get them.
+pub(super) fn podman(args: &[&str]) -> Cmd {
+    Cmd::new("podman")
+        .env_remove("CONTAINER_HOST")
+        .env_remove("CONTAINER_CONNECTION")
+        .args(args)
+}
+
+/// `podman info`, when podman uses the local service. The config of podman
+/// can also select a remote service, thus harava asks podman.
+pub(super) fn local_info(runner: &Runner) -> Result<RawInfo, PodmanError> {
+    let info: RawInfo = podman_json(runner, &["info", "--format", "json"], LIST_TIMEOUT)?;
+    if info.host.service_is_remote == Some(true) {
+        return Err(PodmanError::Remote);
+    }
+    Ok(info)
+}
+
 fn podman_json<T: DeserializeOwned>(
     runner: &Runner,
     args: &[&str],
     timeout: Duration,
 ) -> Result<T, PodmanError> {
-    let cmd = Cmd::new("podman").args(args).timeout(timeout);
+    let cmd = podman(args).timeout(timeout);
     let stdout = runner.run_ok(&cmd)?;
     serde_json::from_str(&stdout).map_err(|source| PodmanError::Output {
         command: cmd.display(),
@@ -275,8 +293,16 @@ fn bytes(value: Option<i64>) -> u64 {
 }
 
 #[derive(Deserialize)]
-struct RawInfo {
+pub(super) struct RawInfo {
+    #[serde(default)]
+    host: RawHost,
     store: RawStore,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawHost {
+    service_is_remote: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -568,6 +594,32 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_podman_service_gives_no_inventory() {
+        let store = TempDir::new().unwrap();
+        let mut info = fake::info(store.path());
+        info["host"]["serviceIsRemote"] = json!(true);
+        let podman = FakePodman::new()
+            .json("info --format json", info)
+            .json("volume ls --format json", json!([]))
+            .json("image ls --format json", json!([]))
+            .text("ps --all --quiet --no-trunc", "");
+        let error = Inventory::load(&podman.runner()).unwrap_err();
+        assert!(matches!(error, PodmanError::Remote), "{error}");
+        assert_eq!(podman.log(), ["info --format json"]);
+    }
+
+    #[test]
+    fn podman_gets_no_variables_for_a_remote_connection() {
+        let store = TempDir::new().unwrap();
+        let podman = fake::podman(store.path(), json!([]), json!([]), json!([]));
+        let runner = podman
+            .runner()
+            .with_env("CONTAINER_HOST", "ssh://example.invalid/run/podman.sock")
+            .with_env("CONTAINER_CONNECTION", "example");
+        Inventory::load(&runner).unwrap();
+    }
+
+    #[test]
     fn bind_sources_come_only_from_running_containers() {
         let running = Container {
             id: fake::id('1'),
@@ -652,7 +704,7 @@ mod tests {
 
     #[test]
     fn usage_gives_the_image_and_volume_totals() {
-        let podman = FakePodman::new().json(
+        let podman = FakePodman::local().json(
             "system df --format json",
             json!([
                 {"Type": "Images", "Total": 3, "RawSize": 45000000000_i64},

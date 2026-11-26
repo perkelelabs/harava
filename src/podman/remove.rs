@@ -1,6 +1,7 @@
 //! The podman removers. Each runs one `podman` command without `--force`, so
 //! that podman refuses to remove an object that a container uses. In a dry
-//! run no command runs.
+//! run no command runs. Before a removal, each remover makes sure that
+//! podman uses the local service (`podman info`).
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -8,10 +9,10 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use super::PodmanError;
-use super::inventory::list_images;
+use super::inventory::{list_images, local_info, podman};
 use crate::fsops::{self, MountTable};
 use crate::model::{Action, PlanEntry};
-use crate::run::{Cmd, Runner};
+use crate::run::Runner;
 
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -48,6 +49,7 @@ pub fn remove_image(runner: &Runner, id: &str, dry_run: bool) -> Result<(), Podm
         what: format!("image {id}"),
         reason: reason.to_owned(),
     };
+    local_info(runner)?;
     let images = list_images(runner)?;
     let image = images
         .iter()
@@ -69,6 +71,7 @@ pub fn remove_container(runner: &Runner, id: &str, dry_run: bool) -> Result<(), 
     if dry_run {
         return Ok(());
     }
+    local_info(runner)?;
     podman_rm(runner, &["container", "rm", "--"], &[id])
 }
 
@@ -78,6 +81,7 @@ pub fn remove_volume(runner: &Runner, name: &str, dry_run: bool) -> Result<(), P
     if dry_run {
         return Ok(());
     }
+    local_info(runner)?;
     podman_rm(runner, &["volume", "rm", "--"], &[name])
 }
 
@@ -99,8 +103,8 @@ pub fn remove_unshare(
     if dry_run {
         return Ok(());
     }
-    let cmd = Cmd::new("podman")
-        .args(["unshare", "rm", "-rf", "--one-file-system", "--"])
+    local_info(runner)?;
+    let cmd = podman(&["unshare", "rm", "-rf", "--one-file-system", "--"])
         .arg(&target)
         .timeout(REMOVE_TIMEOUT);
     runner.run_ok(&cmd)?;
@@ -152,10 +156,7 @@ fn unshare_target(path: &Path, root: &Path, mounts: &MountTable) -> Result<PathB
 }
 
 fn podman_rm(runner: &Runner, command: &[&str], operands: &[&str]) -> Result<(), PodmanError> {
-    let cmd = Cmd::new("podman")
-        .args(command)
-        .args(operands)
-        .timeout(REMOVE_TIMEOUT);
+    let cmd = podman(command).args(operands).timeout(REMOVE_TIMEOUT);
     runner.run_ok(&cmd)?;
     Ok(())
 }
@@ -241,7 +242,7 @@ mod tests {
 
     #[test]
     fn a_volume_is_removed_with_volume_rm_and_no_force() {
-        let podman = FakePodman::new().ok("volume rm -- myapp-target");
+        let podman = FakePodman::local().ok("volume rm -- myapp-target");
         let action = Action::PodmanVolumeRm {
             name: "myapp-target".into(),
         };
@@ -252,20 +253,23 @@ mod tests {
             false,
         );
         assert_eq!(bytes.unwrap(), 1234);
-        assert_eq!(podman.log(), ["volume rm -- myapp-target"]);
+        assert_eq!(
+            podman.log(),
+            ["info --format json", "volume rm -- myapp-target"]
+        );
     }
 
     #[test]
     fn a_container_is_removed_with_container_rm() {
         let id = fake::id('c');
-        let podman = FakePodman::new().ok(&format!("container rm -- {id}"));
+        let podman = FakePodman::local().ok(&format!("container rm -- {id}"));
         remove_container(&podman.runner(), &id, false).unwrap();
-        assert_eq!(podman.log(), [format!("container rm -- {id}")]);
+        assert_eq!(podman.log().last(), Some(&format!("container rm -- {id}")));
     }
 
     #[test]
     fn a_refusal_of_podman_is_an_error_with_its_text() {
-        let podman = FakePodman::new().fail(
+        let podman = FakePodman::local().fail(
             "volume rm -- myapp-db",
             2,
             "Error: volume myapp-db is being used by the following container(s)",
@@ -275,9 +279,43 @@ mod tests {
     }
 
     #[test]
+    fn no_removal_runs_when_podman_uses_a_remote_service() {
+        let tree = Tree::new();
+        tree.file("root/buildah-cache-1000/layer/file");
+        let mut info = fake::info(&tree.path("store"));
+        info["host"]["serviceIsRemote"] = json!(true);
+        let podman = FakePodman::new()
+            .json("info --format json", info)
+            .ok("volume rm -- myapp-target")
+            .ok(&format!("container rm -- {}", fake::id('c')))
+            .ok("unshare *");
+        let runner = podman.runner();
+        let results = [
+            remove_volume(&runner, "myapp-target", false),
+            remove_container(&runner, &fake::id('c'), false),
+            remove_unshare(
+                &runner,
+                &MountTable::default(),
+                &tree.path("root/buildah-cache-1000"),
+                &tree.path("root"),
+                false,
+            ),
+        ];
+        for result in results {
+            let error = result.unwrap_err();
+            assert!(matches!(error, PodmanError::Remote), "{error}");
+        }
+        assert!(
+            podman.log().iter().all(|line| line == "info --format json"),
+            "{:?}",
+            podman.log()
+        );
+    }
+
+    #[test]
     fn an_image_with_one_name_is_removed_by_its_id() {
         let id = fake::id('a');
-        let podman = FakePodman::new()
+        let podman = FakePodman::local()
             .json(
                 "image ls --format json",
                 json!([fake::image(&id, &["docker.io/library/alpine:3.20"], 0)]),
@@ -285,7 +323,7 @@ mod tests {
             .ok(&format!("image rm -- {id}"));
         remove_image(&podman.runner(), &id, false).unwrap();
         assert_eq!(
-            podman.log(),
+            podman.log()[1..],
             [
                 "image ls --format json".to_string(),
                 format!("image rm -- {id}")
@@ -301,7 +339,7 @@ mod tests {
             "docker.io/library/postgres:latest",
         ];
         let line = format!("image rm -- {} {}", names[0], names[1]);
-        let podman = FakePodman::new()
+        let podman = FakePodman::local()
             .json(
                 "image ls --format json",
                 json!([fake::image(&id, &names, 0)]),
@@ -315,7 +353,7 @@ mod tests {
     fn an_image_that_a_container_uses_now_or_that_is_gone_is_not_removed() {
         let id = fake::id('a');
         let names = ["docker.io/library/postgres:16", "example.org/postgres:16"];
-        let podman = FakePodman::new().json(
+        let podman = FakePodman::local().json(
             "image ls --format json",
             json!([fake::image(&id, &names, 1)]),
         );
@@ -323,12 +361,7 @@ mod tests {
         assert!(matches!(error, PodmanError::Refused { .. }), "{error}");
         let error = remove_image(&podman.runner(), &fake::id('b'), false).unwrap_err();
         assert!(matches!(error, PodmanError::Refused { .. }), "{error}");
-        assert!(
-            podman
-                .log()
-                .iter()
-                .all(|line| line == "image ls --format json")
-        );
+        assert!(podman.log().iter().all(|line| !line.contains(" rm ")));
     }
 
     #[test]
@@ -351,7 +384,7 @@ mod tests {
         tree.file("root/buildah-cache-1000/layer/file");
         let target = tree.path("root/buildah-cache-1000");
         let line = format!("unshare rm -rf --one-file-system -- {}", target.display());
-        let podman = FakePodman::new().ok(&line);
+        let podman = FakePodman::local().ok(&line);
         remove_unshare(
             &podman.runner(),
             &MountTable::default(),
@@ -360,7 +393,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(podman.log(), [line]);
+        assert_eq!(podman.log().last(), Some(&line));
     }
 
     #[test]
