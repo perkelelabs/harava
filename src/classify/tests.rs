@@ -1020,6 +1020,78 @@ fn a_suggest_only_root_removes_nothing() {
     );
 }
 
+fn standing_remove(f: &mut Fixture, class: Class, reason: Reason) {
+    f.config.standing_rules.push(StandingRule::new(
+        Decision::Remove,
+        f.path(""),
+        class,
+        reason,
+        Timestamp::now(),
+    ));
+}
+
+#[test]
+fn a_standing_remove_rule_never_removes_an_item_with_an_unknown_age() {
+    let mut f = fixture(Policy::All);
+    f.file("tmpk2j4h1x9/locked/x", b"x");
+    f.file("notes/locked/x", b"x");
+    standing_remove(&mut f, Class::Temporary, Reason::AgeUnknown);
+    standing_remove(&mut f, Class::Unknown, Reason::SmallUnknown);
+    let locked = [f.path("tmpk2j4h1x9/locked"), f.path("notes/locked")];
+    for dir in &locked {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let readable_anyway = fs::read_dir(&locked[0]).is_ok();
+    let scan = f.scan(60);
+    for dir in &locked {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    if readable_anyway {
+        return; // root can read the directory: nothing to test
+    }
+    assert!(scan.automatic.is_empty(), "{:?}", scan.automatic);
+    assert_eq!(
+        scan.suggestion(&f.path("tmpk2j4h1x9")),
+        Some((Class::Temporary, Reason::AgeUnknown))
+    );
+    assert_eq!(
+        scan.suggestion(&f.path("notes")),
+        Some((Class::Unknown, Reason::SmallUnknown))
+    );
+}
+
+#[test]
+fn a_standing_remove_rule_for_build_output_uses_the_build_output_age() {
+    let mut f = fixture(Policy::All);
+    f.file("myapp-target/debug/app", b"x");
+    standing_remove(&mut f, Class::BuildOutput, Reason::NoSignature);
+    let young = f.scan(2);
+    assert!(young.automatic.is_empty());
+    assert!(young.suggestions.is_empty(), "too new for a suggestion");
+    let scan = f.scan(3);
+    assert_eq!(scan.automatic_paths(), vec![f.path("myapp-target")]);
+    assert_eq!(scan.automatic[0].reason, Reason::StandingRemove);
+}
+
+#[test]
+fn the_age_limit_of_a_standing_remove_rule_follows_the_class() {
+    let mut f = fixture(Policy::All);
+    f.config.roots[0].build_output_age_days = Some(5);
+    let inputs = f.inputs(0);
+    let scanner = Scanner::new(&f.config.roots[0], &inputs).unwrap().unwrap();
+    let ages = &f.config.age_days;
+    for (class, days) in [
+        (Class::Temporary, ages.temporary),
+        (Class::BuildOutput, 5),
+        (Class::ModelCache, ages.model_cache),
+        (Class::Unknown, ages.unknown),
+        (Class::WorkFiles, ages.unknown),
+    ] {
+        assert_eq!(scanner.class_age_limit(class), days, "{class:?}");
+    }
+    assert_eq!((ages.temporary, ages.model_cache, ages.unknown), (1, 7, 14));
+}
+
 #[test]
 fn a_standing_remove_rule_does_not_remove_in_a_suggest_only_root() {
     let mut f = fixture(Policy::SuggestOnly);
