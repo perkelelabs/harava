@@ -70,7 +70,7 @@ An object with a `type` field. The other fields depend on the type.
 | `type` | Fields | Removal |
 |---|---|---|
 | `remove_tree` | `path`, `root` | harava removes the tree below the root. |
-| `remove_worktree` | `repository`, `worktree`, `branch` | `git worktree remove`, then the local branch is deleted. |
+| `remove_worktree` | `repository`, `worktree`, `branch`, `head` | `git worktree remove`, then the local branch is deleted. `head` is the commit of the worktree when harava examined it. When the worktree or the branch is at a different commit, harava does not remove it. |
 | `podman_image_rm` | `id` | `podman image rm` |
 | `podman_container_rm` | `id` | `podman container rm` |
 | `podman_volume_rm` | `name` | `podman volume rm` |
@@ -344,6 +344,6 @@ The extension does not change files. It calls these commands with an asynchronou
 
 `reason` of a proof (automatic removal): `temp_name`, `cachedir_tag`, `cargo_target`, `node_modules`, `python_venv`, `go_build_cache`, `zig_cache`, `package_cache`, `hugging_face_cache`, `hauler_store`, `merged_pull_request`, `dangling_image`, `pullable_image`, `empty_anonymous_volume`, `go_cache_over_limit`, `standing_remove`.
 
-`reason` of a suggestion: `no_remote`, `local_remote`, `work_files`, `model_files_outside_cache`, `large_unknown`, `small_unknown`, `old`, `closed_pull_request`, `no_pull_request`, `uncommitted_changes`, `unpushed_commits`, `git_refused`, `pull_request_unknown`, `main_repository`, `age_unknown`, `no_signature`, `in_place_venv`, `local_only_image`, `stopped_container`, `volume_suggest`, `orphan_volume`, `kind_node`.
+`reason` of a suggestion: `no_remote`, `local_remote`, `work_files`, `model_files_outside_cache`, `large_unknown`, `small_unknown`, `old`, `closed_pull_request`, `no_pull_request`, `uncommitted_changes`, `unpushed_commits`, `git_refused`, `pull_request_unknown`, `merged_other_head`, `main_repository`, `age_unknown`, `no_signature`, `in_place_venv`, `local_only_image`, `stopped_container`, `volume_suggest`, `orphan_volume`, `kind_node`.
 
 The extension shows `reason_text`. It uses `reason` only to compare two values. A new reason code does not change the format version.

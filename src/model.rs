@@ -108,6 +108,7 @@ pub enum Reason {
     UnpushedCommits,
     GitRefused,
     PullRequestUnknown,
+    MergedOtherHead,
     MainRepository,
     AgeUnknown,
     NoSignature,
@@ -142,6 +143,7 @@ impl Reason {
             | UnpushedCommits
             | GitRefused
             | PullRequestUnknown
+            | MergedOtherHead
             | MainRepository
             | AgeUnknown
             | NoSignature
@@ -199,6 +201,7 @@ impl Reason {
             UnpushedCommits => "branch has commits that are not pushed",
             GitRefused => "git refused to remove the worktree",
             PullRequestUnknown => "pull request state is unknown",
+            MergedOtherHead => "pull request is merged with another head commit",
             MainRepository => "main repository of linked worktrees",
             AgeUnknown => "a part cannot be read, the age is unknown",
             NoSignature => "looks like build output, but has no signature",
@@ -402,6 +405,8 @@ pub enum Action {
         repository: PathBuf,
         worktree: PathBuf,
         branch: String,
+        /// The commit that the worktree and the branch must still be at.
+        head: String,
     },
     /// `podman image rm <id>`.
     PodmanImageRm { id: String },
