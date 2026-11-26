@@ -44,6 +44,7 @@ use crate::model::{
 };
 use crate::paths::Paths;
 
+pub use git::is_repository_path;
 pub use names::{is_temporary_name, needs_podman_unshare};
 pub use process::{FileKey, HeldFiles, held_files};
 use signature::{DirMatch, Signature};

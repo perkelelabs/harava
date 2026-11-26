@@ -214,13 +214,7 @@ impl Fixture {
     }
 
     fn remove(&self, action: &Action, dry_run: bool) -> Result<Removal, RemoveError> {
-        remove(
-            &self.runner,
-            &MountTable::default(),
-            action,
-            dry_run,
-            Branch::DeleteAtHead,
-        )
+        remove(&self.runner, &MountTable::default(), action, dry_run)
     }
 }
 
@@ -269,6 +263,7 @@ fn merged_pull_request_at_the_local_head_is_removed_with_its_branch() {
             worktree: wt.clone(),
             branch: "feat".into(),
             head: head.clone(),
+            delete_branch: true,
         }
     );
     assert_eq!(
@@ -279,6 +274,7 @@ fn merged_pull_request_at_the_local_head_is_removed_with_its_branch() {
         ]
     );
 
+    fs::remove_file(&f.git_log).unwrap();
     let removal = f.remove(&entry.action, false).unwrap();
     assert!(removal.bytes > 0);
     assert_eq!(removal.branch, BranchOutcome::Deleted);
@@ -286,6 +282,141 @@ fn merged_pull_request_at_the_local_head_is_removed_with_its_branch() {
     assert!(!f.branch_exists("feat"));
     assert!(f.branch_exists("main"));
     assert!(f.main.join("first").exists());
+    // One step that checks the head commit and deletes the branch.
+    let calls = f.git_calls();
+    let delete = format!("update-ref -d refs/heads/feat {head}");
+    assert!(
+        calls.iter().any(|call| call.ends_with(&delete)),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.contains("branch -D")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn a_person_who_removes_a_suggested_worktree_keeps_its_branch() {
+    for (name, prs) in [
+        ("no pull request", Vec::new()),
+        ("merged other head", vec![("MERGED", OTHER_OID)]),
+        ("closed", vec![("CLOSED", "")]),
+    ] {
+        let f = Fixture::new();
+        let wt = f.worktree("feat");
+        let head = f.head(&wt);
+        let prs: Vec<(&str, &str)> = prs
+            .iter()
+            .map(|(state, oid)| (*state, if oid.is_empty() { head.as_str() } else { oid }))
+            .collect();
+        f.gh_lists(&prs);
+
+        let suggestion = suggested(f.assess(&wt, OLD));
+        let Some(Action::RemoveWorktree { delete_branch, .. }) = &suggestion.action else {
+            panic!("{name}: the suggestion has a worktree action");
+        };
+        assert!(!delete_branch, "{name}");
+        let removal = f
+            .remove(suggestion.action.as_ref().unwrap(), false)
+            .unwrap();
+        assert!(matches!(removal.branch, BranchOutcome::Kept(_)), "{name}");
+        assert!(!wt.exists(), "{name}");
+        assert!(
+            f.branch_exists("feat"),
+            "{name}: the branch has the commits"
+        );
+    }
+}
+
+#[test]
+fn a_branch_that_a_worktree_uses_is_kept() {
+    let f = Fixture::new();
+    let wt = f.worktree("feat");
+    let head = f.head(&wt);
+    assert!(matches!(
+        delete_branch_at_head(&f.runner, &f.main, "feat", &head),
+        BranchOutcome::Kept(_)
+    ));
+    assert!(f.branch_exists("feat"));
+}
+
+#[test]
+fn an_ignored_repository_makes_a_merged_worktree_a_suggestion() {
+    let f = Fixture::new();
+    let wt = f.worktree("feat");
+    fs::write(wt.join(".gitignore"), "vendor/\n").unwrap();
+    f.git(&wt, &["add", ".gitignore"]);
+    f.git(&wt, &["commit", "-q", "-m", "ignore"]);
+    f.git(&wt, &["push", "-q", "origin", "feat"]);
+    f.gh_lists(&[("MERGED", &f.head(&wt))]);
+    let entry = automatic(f.assess(&wt, 0));
+
+    // A repository with a commit that exists only here, below an ignored
+    // directory: git status does not show it.
+    let nested = wt.join("vendor/lib/dep");
+    fs::create_dir_all(&nested).unwrap();
+    f.git(&nested, &["init", "-q"]);
+    f.commit(&nested, "local-work.txt");
+    assert_eq!(f.git(&wt, &["status", "--porcelain"]), "");
+
+    assert_eq!(f.assess(&wt, 0), Verdict::Nothing);
+    let suggestion = suggested(f.assess(&wt, OLD));
+    assert_eq!(suggestion.reason, Reason::IgnoredRepository);
+    assert_eq!(suggestion.action, None);
+    assert!(suggestion.hint.unwrap().contains("vendor"));
+
+    let error = f.remove(&entry.action, false).unwrap_err();
+    assert_eq!(error.suggestion_reason(), Some(Reason::IgnoredRepository));
+    assert!(nested.join("local-work.txt").exists());
+}
+
+#[test]
+fn a_hidden_change_makes_a_merged_worktree_a_suggestion() {
+    for flag in ["--skip-worktree", "--assume-unchanged"] {
+        let f = Fixture::new();
+        let wt = f.worktree("feat");
+        f.gh_lists(&[("MERGED", &f.head(&wt))]);
+        let entry = automatic(f.assess(&wt, 0));
+        f.git(&wt, &["update-index", flag, "feat.txt"]);
+        fs::write(wt.join("feat.txt"), "a local change").unwrap();
+        assert_eq!(f.git(&wt, &["status", "--porcelain"]), "", "{flag}");
+
+        let suggestion = suggested(f.assess(&wt, OLD));
+        assert_eq!(suggestion.reason, Reason::HiddenChange, "{flag}");
+        assert_eq!(suggestion.action, None, "{flag}");
+        assert!(suggestion.hint.unwrap().contains("feat.txt"), "{flag}");
+
+        let error = f.remove(&entry.action, false).unwrap_err();
+        assert_eq!(
+            error.suggestion_reason(),
+            Some(Reason::HiddenChange),
+            "{flag}"
+        );
+        assert_eq!(
+            fs::read_to_string(wt.join("feat.txt")).unwrap(),
+            "a local change"
+        );
+    }
+}
+
+#[test]
+fn a_sparse_checkout_entry_with_no_file_does_not_stop_the_removal() {
+    let f = Fixture::new();
+    let wt = f.worktree("feat");
+    fs::create_dir_all(wt.join("docs")).unwrap();
+    fs::create_dir_all(wt.join("src")).unwrap();
+    fs::write(wt.join("docs/guide.md"), "guide").unwrap();
+    fs::write(wt.join("src/main.rs"), "fn main() {}").unwrap();
+    f.git(&wt, &["add", "docs", "src"]);
+    f.git(&wt, &["commit", "-q", "-m", "tree"]);
+    f.git(&wt, &["push", "-q", "origin", "feat"]);
+    f.git(&wt, &["sparse-checkout", "set", "src"]);
+    assert!(!wt.join("docs/guide.md").exists());
+    f.gh_lists(&[("MERGED", &f.head(&wt))]);
+
+    let entry = automatic(f.assess(&wt, 0));
+    f.remove(&entry.action, false).unwrap();
+    assert!(!wt.exists());
 }
 
 #[test]
@@ -298,15 +429,9 @@ fn a_removal_that_keeps_the_branch_removes_only_the_worktree() {
         worktree: wt.clone(),
         branch: "feat".into(),
         head: head.clone(),
+        delete_branch: false,
     };
-    let removal = remove(
-        &f.runner,
-        &MountTable::default(),
-        &action,
-        false,
-        Branch::Keep,
-    )
-    .unwrap();
+    let removal = f.remove(&action, false).unwrap();
     assert!(matches!(removal.branch, BranchOutcome::Kept(_)));
     assert!(!wt.exists());
     assert!(f.branch_exists("feat"));
@@ -548,16 +673,16 @@ fn a_branch_that_moved_is_kept() {
     f.git(&f.main, &["branch", "old", &first]);
     let second = f.commit(&f.main, "second");
 
-    let outcome = delete_branch(&f.runner, &f.main, "old", &second);
+    let outcome = delete_branch_at_head(&f.runner, &f.main, "old", &second);
     assert!(matches!(outcome, BranchOutcome::Kept(_)), "{outcome:?}");
     assert!(f.branch_exists("old"));
     assert_eq!(
-        delete_branch(&f.runner, &f.main, "old", &first),
+        delete_branch_at_head(&f.runner, &f.main, "old", &first),
         BranchOutcome::Deleted
     );
     assert!(!f.branch_exists("old"));
     assert!(matches!(
-        delete_branch(&f.runner, &f.main, "old", &first),
+        delete_branch_at_head(&f.runner, &f.main, "old", &first),
         BranchOutcome::Kept(_)
     ));
 }
@@ -581,7 +706,7 @@ fn dry_run_checks_and_measures_but_changes_nothing() {
     for call in calls {
         let subcommand = call.split_whitespace().nth(2).unwrap();
         assert!(
-            ["rev-parse", "symbolic-ref", "status"].contains(&subcommand),
+            ["rev-parse", "symbolic-ref", "status", "ls-files"].contains(&subcommand),
             "dry run ran: git {call}"
         );
     }
@@ -620,6 +745,7 @@ fn a_main_checkout_is_never_assessed_or_removed() {
         worktree: f.main.clone(),
         branch: "main".into(),
         head: f.head(&f.main),
+        delete_branch: true,
     };
     let error = f.remove(&action, false).unwrap_err();
     assert!(matches!(error, RemoveError::MainCheckout(_)), "{error}");
@@ -781,7 +907,7 @@ fn facts(prs: Prs) -> Facts {
     Facts {
         head: OTHER_OID.to_owned(),
         branch: Some("feat".to_owned()),
-        dirty: false,
+        local_work: None,
         unpushed: false,
         prs,
     }

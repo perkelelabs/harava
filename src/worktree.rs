@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ use jiff::Timestamp;
 pub use gh::{PrLookup, PrState, PullRequest};
 pub use remote::{Remote, RepoRef};
 
+use crate::classify;
 use crate::config::{AgeLimits, Config};
 use crate::fsops::{self, MountTable, Visit};
 use crate::model::{Action, Class, Item, PlanEntry, Proof, Reason, Subject, Suggestion};
@@ -175,7 +177,7 @@ impl<'a> Assessor<'a> {
                 let proof = Proof::new(Reason::MergedPullRequest, evidence)
                     .expect("merged_pull_request is a proof");
                 let branch = facts.branch.as_deref().expect("a merged branch has a name");
-                let action = remove_action(&link, branch, &facts.head);
+                let action = remove_action(&link, branch, &facts.head, true);
                 Verdict::Remove(PlanEntry::automatic(
                     subject,
                     action,
@@ -185,7 +187,9 @@ impl<'a> Assessor<'a> {
             }
             Rule::Suggest(reason) => {
                 let action = match &facts.branch {
-                    Some(branch) if !facts.dirty => Some(remove_action(&link, branch, &facts.head)),
+                    Some(branch) if facts.local_work.is_none() => {
+                        Some(remove_action(&link, branch, &facts.head, false))
+                    }
                     _ => None,
                 };
                 let mut suggestion =
@@ -202,7 +206,7 @@ impl<'a> Assessor<'a> {
         let worktree = &link.worktree;
         let head = head_oid(self.runner, worktree)?;
         let branch = current_branch(self.runner, worktree)?;
-        let dirty = is_dirty(self.runner, worktree)?;
+        let local_work = local_work(self.runner, worktree)?;
         let prs = match &branch {
             None => Prs::NoBranch,
             Some(branch) => self.pull_requests(worktree, branch)?,
@@ -217,7 +221,7 @@ impl<'a> Assessor<'a> {
         Ok(Facts {
             head,
             branch,
-            dirty,
+            local_work,
             unpushed,
             prs,
         })
@@ -243,13 +247,50 @@ struct Facts {
     head: String,
     /// `None` for a detached HEAD.
     branch: Option<String>,
-    /// Changes that are not committed. Untracked files count, ignored files
-    /// do not, because `git worktree remove` removes them.
-    dirty: bool,
+    /// Work that `git worktree remove` would delete, and that exists
+    /// nowhere else.
+    local_work: Option<LocalWork>,
     /// HEAD has commits that are on no remote-tracking branch and in no
     /// pull request head.
     unpushed: bool,
     prs: Prs,
+}
+
+/// Work in a worktree that exists nowhere else (ADR 0004).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LocalWork {
+    /// `git status` shows changes. Untracked files count. Ignored files do
+    /// not, because they are build output or caches.
+    Uncommitted,
+    /// An ignored directory, relative to the worktree, holds a git
+    /// repository. `git status` does not show its commits and changes.
+    IgnoredRepository(String),
+    /// A file marked skip-worktree or assume-unchanged exists. `git status`
+    /// does not show its changes.
+    HiddenChange(String),
+}
+
+impl LocalWork {
+    fn reason(&self) -> Reason {
+        match self {
+            Self::Uncommitted => Reason::UncommittedChanges,
+            Self::IgnoredRepository(_) => Reason::IgnoredRepository,
+            Self::HiddenChange(_) => Reason::HiddenChange,
+        }
+    }
+
+    /// What a person must do before `git worktree remove`.
+    fn advice(&self) -> String {
+        match self {
+            Self::Uncommitted => "commit or discard the changes".to_owned(),
+            Self::IgnoredRepository(dir) => {
+                format!("the ignored directory {dir} holds a git repository: push or move its work")
+            }
+            Self::HiddenChange(file) => {
+                format!("{file} is marked skip-worktree or assume-unchanged: examine its changes")
+            }
+        }
+    }
 }
 
 /// Where the pull request state comes from.
@@ -285,7 +326,7 @@ fn decide<'a>(facts: &'a Facts, age: Option<u64>, limits: &AgeLimits) -> Rule<'a
         .find(|pr| pr.state == PrState::Merged && pr.head_ref_oid == facts.head);
     if let Some(pr) = merged_here
         && facts.branch.is_some()
-        && !facts.dirty
+        && facts.local_work.is_none()
         && !facts.unpushed
     {
         // ADR 0005: an unknown age never allows an automatic removal.
@@ -294,8 +335,8 @@ fn decide<'a>(facts: &'a Facts, age: Option<u64>, limits: &AgeLimits) -> Rule<'a
             None => Rule::Suggest(Reason::AgeUnknown),
         };
     }
-    let reason = if facts.dirty {
-        Reason::UncommittedChanges
+    let reason = if let Some(work) = &facts.local_work {
+        work.reason()
     } else if facts.unpushed {
         Reason::UnpushedCommits
     } else if has(PrState::Merged) {
@@ -321,12 +362,13 @@ fn decide<'a>(facts: &'a Facts, age: Option<u64>, limits: &AgeLimits) -> Rule<'a
     }
 }
 
-fn remove_action(link: &Link, branch: &str, head: &str) -> Action {
+fn remove_action(link: &Link, branch: &str, head: &str, delete_branch: bool) -> Action {
     Action::RemoveWorktree {
         repository: link.repository.clone(),
         worktree: link.worktree.clone(),
         branch: branch.to_owned(),
         head: head.to_owned(),
+        delete_branch,
     }
 }
 
@@ -338,8 +380,8 @@ fn hint(link: &Link, facts: &Facts) -> Option<String> {
         link.repository.display(),
         link.worktree.display()
     );
-    if facts.dirty {
-        Some(format!("commit or discard the changes, then: {command}"))
+    if let Some(work) = &facts.local_work {
+        Some(format!("{}, then: {command}", work.advice()))
     } else if facts.branch.is_none() {
         Some(command)
     } else if let Prs::Lookup(PrLookup::Unknown(why)) = &facts.prs {
@@ -380,6 +422,12 @@ pub enum RemoveError {
     Changed { path: PathBuf, what: String },
     #[error("{0} has changes that are not committed")]
     Dirty(PathBuf),
+    #[error("{path}: {what}")]
+    LocalWork {
+        path: PathBuf,
+        reason: Reason,
+        what: String,
+    },
     #[error("{0} contains a mount point or another file system")]
     MountInside(PathBuf),
     #[error("git refused to remove {path}: {message}")]
@@ -397,42 +445,33 @@ impl RemoveError {
         match self {
             RemoveError::Refused { .. } => Some(Reason::GitRefused),
             RemoveError::Dirty(_) => Some(Reason::UncommittedChanges),
+            RemoveError::LocalWork { reason, .. } => Some(*reason),
             _ => None,
         }
     }
 }
 
-/// What [`remove`] does with the local branch after `git worktree remove`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Branch {
-    /// Delete the branch when it still points to the head commit of the
-    /// plan.
-    DeleteAtHead,
-    /// Keep the branch, for example because its commits are not pushed and
-    /// exist nowhere else.
-    Keep,
-}
-
 /// Executes an [`Action::RemoveWorktree`].
 ///
 /// It checks again that the worktree is a linked worktree of `repository`,
-/// that it is on `branch` at the commit `head`, that it has no changes that
-/// are not committed, and that it contains no mount point. Then it runs
-/// `git worktree remove` without `--force`. With [`Branch::DeleteAtHead`], it
-/// deletes the branch only when `refs/heads/<branch>` still points to
-/// `head`. A dry run does the checks, which only read, and changes nothing.
+/// that it is on `branch` at the commit `head`, that it has no local work
+/// (changes that are not committed, an ignored repository, a hidden change),
+/// and that it contains no mount point. Then it runs `git worktree remove`
+/// without `--force`. With `delete_branch`, it deletes the branch only when
+/// `refs/heads/<branch>` still points to `head`. A dry run does the checks,
+/// which only read, and changes nothing.
 pub fn remove(
     runner: &Runner,
     mounts: &MountTable,
     action: &Action,
     dry_run: bool,
-    branch_choice: Branch,
 ) -> Result<Removal, RemoveError> {
     let Action::RemoveWorktree {
         repository,
         worktree,
         branch,
         head,
+        delete_branch,
     } = action
     else {
         return Err(RemoveError::NotWorktreeAction);
@@ -456,8 +495,16 @@ pub fn remove(
     if found_branch.as_deref() != Some(branch.as_str()) {
         return Err(changed(format!("the branch is no longer {branch}")));
     }
-    if is_dirty(runner, &link.worktree)? {
-        return Err(RemoveError::Dirty(worktree.clone()));
+    match local_work(runner, &link.worktree)? {
+        None => {}
+        Some(LocalWork::Uncommitted) => return Err(RemoveError::Dirty(worktree.clone())),
+        Some(work) => {
+            return Err(RemoveError::LocalWork {
+                path: worktree.clone(),
+                reason: work.reason(),
+                what: work.advice(),
+            });
+        }
     }
     let walk = fsops::walk(&link.worktree, mounts, 0, |_| Visit::SkipBelow).map_err(|source| {
         RemoveError::Io {
@@ -490,9 +537,12 @@ pub fn remove(
             message: output.stderr.trim().to_owned(),
         });
     }
-    let branch = match branch_choice {
-        Branch::DeleteAtHead => delete_branch(runner, &link.repository, branch, head),
-        Branch::Keep => BranchOutcome::Kept(format!("the branch {branch} stays")),
+    let branch = if *delete_branch {
+        delete_branch_at_head(runner, &link.repository, branch, head)
+    } else {
+        BranchOutcome::Kept(format!(
+            "the branch {branch} stays: only a merged pull request removes it"
+        ))
     };
     Ok(Removal {
         bytes,
@@ -502,24 +552,43 @@ pub fn remove(
 }
 
 /// Deletes `branch` only when `refs/heads/<branch>` points to `head`.
-fn delete_branch(runner: &Runner, repository: &Path, branch: &str, head: &str) -> BranchOutcome {
+/// `git update-ref` compares and deletes in one step, under the lock of the
+/// reference, thus a commit that arrives after the check stays.
+fn delete_branch_at_head(
+    runner: &Runner,
+    repository: &Path,
+    branch: &str,
+    head: &str,
+) -> BranchOutcome {
     let reference = format!("refs/heads/{branch}");
-    let found = match runner.run(&git(
-        repository,
-        ["rev-parse", "--verify", "--quiet", &reference],
-    )) {
-        Ok(output) if output.success() => output.stdout.trim().to_owned(),
-        Ok(_) => return BranchOutcome::Kept(format!("the branch {branch} does not exist")),
+    // `git branch -D` refuses a branch that a worktree uses, but `git
+    // update-ref` does not.
+    match runner.run_ok(&git(repository, ["worktree", "list", "--porcelain"])) {
+        Ok(list)
+            if list
+                .lines()
+                .any(|line| line == format!("branch {reference}")) =>
+        {
+            return BranchOutcome::Kept(format!("a worktree uses the branch {branch}"));
+        }
+        Ok(_) => {}
         Err(error) => return BranchOutcome::Kept(error.to_string()),
-    };
-    if found != head {
-        return BranchOutcome::Kept(format!("the branch {branch} moved to {found}"));
     }
-    match runner.run(&git(repository, ["branch", "-D", branch])) {
-        Ok(output) if output.success() => BranchOutcome::Deleted,
-        Ok(output) => BranchOutcome::Kept(output.stderr.trim().to_owned()),
-        Err(error) => BranchOutcome::Kept(error.to_string()),
+    match runner.run(&git(repository, ["update-ref", "-d", &reference, head])) {
+        Ok(output) if output.success() => {}
+        Ok(output) => {
+            return BranchOutcome::Kept(format!(
+                "the branch {branch} is not at {head}: {}",
+                output.stderr.trim()
+            ));
+        }
+        Err(error) => return BranchOutcome::Kept(error.to_string()),
     }
+    // `git branch -D` also removes the settings of the branch. A branch
+    // with no settings gives an error, which does not matter.
+    let section = format!("branch.{branch}");
+    let _ = runner.run(&git(repository, ["config", "--remove-section", &section]));
+    BranchOutcome::Deleted
 }
 
 /// The local branch names and the worktree directory names of a main
@@ -591,6 +660,90 @@ fn current_branch(runner: &Runner, worktree: &Path) -> Result<Option<String>, Ru
             stderr: output.stderr.trim().to_owned(),
         }),
     }
+}
+
+/// The local work in a worktree, or `None` when `git worktree remove` would
+/// delete only content that exists elsewhere or can be made again.
+fn local_work(runner: &Runner, worktree: &Path) -> Result<Option<LocalWork>, RunError> {
+    if is_dirty(runner, worktree)? {
+        return Ok(Some(LocalWork::Uncommitted));
+    }
+    if let Some(dir) = ignored_repository(runner, worktree)? {
+        return Ok(Some(LocalWork::IgnoredRepository(dir)));
+    }
+    Ok(hidden_change(runner, worktree)?.map(LocalWork::HiddenChange))
+}
+
+/// An ignored directory that holds a git repository at any level. A name
+/// that is not valid UTF-8 cannot be examined, thus it counts.
+fn ignored_repository(runner: &Runner, worktree: &Path) -> Result<Option<String>, RunError> {
+    let listing = runner.run_ok(&git(
+        worktree,
+        [
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ],
+    ))?;
+    Ok(listing
+        .split('\0')
+        .filter_map(|path| path.strip_suffix('/'))
+        .find(|dir| {
+            dir.contains(char::REPLACEMENT_CHARACTER) || holds_repository(&worktree.join(dir))
+        })
+        .map(str::to_owned))
+}
+
+/// True when the directory, or a directory below it, is a git repository.
+/// The search does not follow symbolic links and stays on one file system.
+/// A directory that cannot be read counts as a repository.
+fn holds_repository(dir: &Path) -> bool {
+    let Ok(device) = fs::symlink_metadata(dir).map(|meta| meta.dev()) else {
+        return true;
+    };
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if classify::is_repository_path(&dir) {
+            return true;
+        }
+        let Ok(listing) = fs::read_dir(&dir) else {
+            return true;
+        };
+        for entry in listing {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            // The metadata of a directory entry does not follow a symbolic
+            // link.
+            let Ok(meta) = entry.metadata() else {
+                return true;
+            };
+            if meta.is_dir() && meta.dev() == device {
+                stack.push(entry.path());
+            }
+        }
+    }
+    false
+}
+
+/// A file that is marked skip-worktree (`S`) or assume-unchanged (a lower
+/// case tag) in `git ls-files -v`, and that exists. A sparse checkout marks
+/// the files outside its cone skip-worktree, but they do not exist.
+fn hidden_change(runner: &Runner, worktree: &Path) -> Result<Option<String>, RunError> {
+    let listing = runner.run_ok(&git(worktree, ["ls-files", "-z", "-v"]))?;
+    Ok(listing
+        .split('\0')
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(tag, _)| *tag == "S" || tag.chars().all(|c| c.is_ascii_lowercase()))
+        .map(|(_, path)| path)
+        .find(|path| {
+            path.contains(char::REPLACEMENT_CHARACTER)
+                || fs::symlink_metadata(worktree.join(path)).is_ok()
+        })
+        .map(str::to_owned))
 }
 
 /// Untracked files count as changes; ignored files do not. The options

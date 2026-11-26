@@ -21,6 +21,9 @@ From `git`, in the worktree:
 
 - The head commit and the branch. A detached HEAD has no branch.
 - Changes that are not committed: `git status --porcelain`. Untracked files are changes. Files that git ignores are not changes, because `git worktree remove` removes them with the worktree.
+- Work that `git status` does not show (ADR 0004):
+  - An ignored directory that holds a git repository at any level. harava reads the ignored directories with `git ls-files --others --ignored --exclude-standard --directory`. The repository can have commits that exist nowhere else.
+  - A file that is marked skip-worktree or assume-unchanged (`git ls-files -v`), and that exists. A file that a sparse checkout leaves out is also marked skip-worktree, but it does not exist, thus it does not count.
 - Commits that are not pushed: commits of HEAD that are on no remote-tracking branch and in no pull request head. A squash merge, and a remote branch that was deleted after the merge, do not make the commits of a merged pull request "not pushed", because GitHub has them.
 - The remote: `upstream`, `github` or `origin`, in this order (the order of `gh`). When none of these exists, harava uses the first remote.
 
@@ -40,7 +43,7 @@ harava removes a worktree and its local branch automatically only when all these
 1. A pull request of the branch is merged.
 2. The head commit of that pull request (`headRefOid`) is the local head commit of the worktree.
 3. No pull request of the branch is open.
-4. The worktree has no changes that are not committed.
+4. The worktree has no changes that are not committed, no ignored directory with a git repository, and no file marked skip-worktree or assume-unchanged.
 5. The branch has no commits that are not pushed.
 6. The age of the worktree is known (ADR 0005).
 
@@ -53,6 +56,8 @@ When a condition is false, the worktree can be a suggestion. The first row that 
 | Reason | Condition | Age before the suggestion |
 |---|---|---|
 | `uncommitted_changes` | The worktree has changes that are not committed. | 7 days with a pull request, else 30 days |
+| `ignored_repository` | An ignored directory in the worktree holds a git repository. | 7 days with a pull request, else 30 days |
+| `hidden_change` | A file in the worktree is marked skip-worktree or assume-unchanged. | 7 days with a pull request, else 30 days |
 | `unpushed_commits` | The branch has commits that are not pushed. | 7 days with a pull request, else 30 days |
 | `merged_other_head` | A pull request is merged, but its head commit is not the local head commit. | 7 days |
 | `closed_pull_request` | A pull request is closed, not merged. | 7 days |
@@ -66,7 +71,9 @@ The age is the time since the newest change of a file in the worktree (ADR 0005)
 
 When a pull request of the branch is open, the worktree is not a suggestion.
 
-You can remove a suggested worktree from the menu, except in two cases. When the worktree has changes that are not committed, or when the HEAD is detached, the suggestion shows a `git` command to use.
+You can remove a suggested worktree from the menu, except in two cases. When the worktree has one of the three kinds of work above (`uncommitted_changes`, `ignored_repository`, `hidden_change`), or when the HEAD is detached, the suggestion shows what to do and a `git` command to use.
+
+When a person removes a suggested worktree, harava removes the worktree and keeps the local branch, because the branch can be the only reference to its commits (ADR 0004). `git worktree add <path> <branch>` makes a worktree for the branch again. Only the automatic removal with a merged pull request deletes the branch.
 
 ## When `gh` does not give the state
 
@@ -100,15 +107,13 @@ Right before the removal, harava examines the worktree again with the classifier
 
 - The worktree is no longer a linked worktree of the same main repository.
 - The head commit or the branch is not the same as in the plan.
-- The worktree has changes that are not committed.
+- The worktree has changes that are not committed, an ignored directory with a git repository, or a file marked skip-worktree or assume-unchanged.
 - The worktree contains a mount point or a directory on another file system.
 
 Then harava measures the size of the worktree, and runs `git -C <repository> worktree remove <worktree>`. It never uses `--force`. When git refuses, for example because the worktree contains submodules, the worktree becomes a `git_refused` suggestion.
 
-Then harava deletes the local branch with `git branch -D`, but only when the branch still points to the head commit of the plan. Else the branch stays.
+Then, only for a merged pull request, harava deletes the local branch with `git update-ref -d refs/heads/<branch> <head>`. git deletes the branch only when it still points to the head commit of the plan, and it compares and deletes in one step. Else the branch stays. A branch that another worktree uses also stays. After the deletion, harava removes the settings of the branch (`branch.<name>` in the git config), as `git branch -D` does.
 
-When a person removes a suggested worktree with the reason `unpushed_commits` or `no_remote` (`harava remove <ID>`), harava removes the worktree directory but keeps the branch, because its commits can exist nowhere else. `git worktree add <path> <branch>` makes a worktree for the branch again.
+When harava cannot examine a worktree, for example because its main repository is gone, the worktree is not removed automatically. It is a `linked_worktree` suggestion with no action, and the suggestion tells to use `git worktree remove`. The output has a note.
 
-When harava cannot examine a worktree, for example because its main repository is gone, the worktree is not removed automatically. The classifier applies its suggestion conditions to the directory, as to other items in the root, and the output has a note.
-
-A dry run does the checks, which only read, and measures the size. It does not run `git worktree remove` or `git branch -D`.
+A dry run does the checks, which only read, and measures the size. It does not run `git worktree remove` or `git update-ref`.

@@ -32,13 +32,13 @@ use crate::config::{Config, Root};
 use crate::fsops::{self, DirVisit, RemoveOptions};
 use crate::gocache;
 use crate::model::{
-    Action, Class, HistoryEntry, ItemId, Plan, PlanEntry, Reason, Suggestion, SuggestionKind,
-    UsageEntry, group_suggestions,
+    Action, Class, HistoryEntry, ItemId, Plan, PlanEntry, Suggestion, SuggestionKind, UsageEntry,
+    group_suggestions,
 };
 use crate::podman::{self, Findings, Inventory};
 use crate::state::{self, RunLock};
 use crate::usage::{self, UsageOptions};
-use crate::worktree::{self, Assessor, Branch, BranchOutcome};
+use crate::worktree::{self, Assessor, BranchOutcome};
 
 /// The result of [`Engine::plan`].
 #[derive(Debug, Clone)]
@@ -652,12 +652,7 @@ impl<'a> Engine<'a> {
             }
             Action::RemoveTree { path, root } => self.remove_tree(entry, path, root, dry_run),
             Action::RemoveWorktree { .. } => {
-                // The commits of such a branch can exist nowhere else.
-                let branch = match entry.reason {
-                    Reason::UnpushedCommits | Reason::NoRemote => Branch::Keep,
-                    _ => Branch::DeleteAtHead,
-                };
-                match worktree::remove(runner, mounts, &entry.action, dry_run, branch) {
+                match worktree::remove(runner, mounts, &entry.action, dry_run) {
                     Ok(removal) => Outcome::Removed {
                         bytes: removal.bytes,
                         note: match removal.branch {

@@ -14,6 +14,7 @@ A squash merge or a rebase merge makes new commits on the target branch, so `git
 - This is the only network access of harava. When `gh` is not installed, is not logged in or gives an error, the state is unknown and the worktree is never removed automatically.
 - `--head` finds pull requests by the branch name only. The check of the head commit stops a match with an old pull request or a fork that used the same branch name.
 - `gh` uses its active account. The config can map a remote URL pattern to a different `gh` account, for a user who has more than one account. harava then gives the token of that account to each `gh` call in `GH_TOKEN`. It never changes the active account.
-- Files that git ignores do not stop the removal. `git worktree remove` deletes them together with the worktree.
+- Files that git ignores do not stop the removal, and `git worktree remove` deletes them together with the worktree. There are two exceptions, because `git status` does not show the work in them: an ignored directory that holds a git repository, and a changed file that is marked skip-worktree or assume-unchanged. Then the worktree is a suggestion.
+- Only the merged pull request proof deletes the local branch. When a person removes a worktree suggestion, harava removes the worktree and keeps the branch, because the branch can be the only reference to its commits.
 - harava never uses `git worktree remove --force`. When git refuses to remove a worktree, for example because of submodules, the worktree is a suggestion.
 - A worktree with a closed pull request that is not merged is a suggestion (ADR 0002).

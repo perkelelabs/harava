@@ -21,7 +21,7 @@ use serde_json::json;
 use super::*;
 use crate::commands::{self, Context};
 use crate::fsops::MountTable;
-use crate::model::{Mode, Subject, Trigger, UsageKind};
+use crate::model::{Mode, Reason, Subject, Trigger, UsageKind};
 use crate::paths::Paths;
 use crate::podman::fake::{self, FakePodman};
 use crate::report::{PendingReport, Status};
@@ -168,11 +168,25 @@ impl World {
     /// A fake `gh`: each branch in `merged` has a merged pull request with
     /// that head commit. Other branches have no pull request.
     fn gh(&self, merged: &[(&str, &str)]) {
+        let prs: Vec<(&str, &str, &str)> = merged
+            .iter()
+            .map(|(branch, head)| (*branch, "MERGED", *head))
+            .collect();
+        self.gh_prs(&prs);
+    }
+
+    /// A fake `gh`: each `(branch, state, head)` is one pull request of
+    /// the branch. Other branches have no pull request.
+    fn gh_prs(&self, prs: &[(&str, &str, &str)]) {
         let mut cases = String::new();
-        for (index, (branch, head)) in merged.iter().enumerate() {
+        for (index, (branch, state, head)) in prs.iter().enumerate() {
+            let merged_at = match *state {
+                "MERGED" => r#""2026-11-20T10:00:00Z""#,
+                _ => "null",
+            };
             cases.push_str(&format!(
-                "  *'--head {branch} '*) printf '%s\\n' '[{{\"number\":{n},\"state\":\"MERGED\",\
-                 \"headRefOid\":\"{head}\",\"mergedAt\":\"2026-11-20T10:00:00Z\",\
+                "  *'--head {branch} '*) printf '%s\\n' '[{{\"number\":{n},\"state\":\"{state}\",\
+                 \"headRefOid\":\"{head}\",\"mergedAt\":{merged_at},\
                  \"url\":\"https://github.com/example-org/example/pull/{n}\"}}]' ;;\n",
                 n = index + 1
             ));
@@ -713,6 +727,46 @@ fn remove_checks_each_suggestion_again_and_keeps_an_unpushed_branch() {
 }
 
 #[test]
+fn a_person_who_removes_a_worktree_suggestion_keeps_the_branch() {
+    let w = World::new();
+    let main = w.repository();
+    let closed = w.worktree(&main, "feature-closed");
+    w.worktree(&main, "feature-none");
+    w.gh_prs(&[("feature-closed", "CLOSED", &closed)]);
+    let remove_keeps_branch = |branch: &str, reason: Reason| {
+        w.run("harava scan").unwrap();
+        let scan = state::load_last_scan(&w.ctx.paths).unwrap().unwrap();
+        let item = scan
+            .items()
+            .find(|item| item.subject.name == branch)
+            .unwrap_or_else(|| panic!("no suggestion {branch}: {:#?}", scan.suggestions));
+        assert_eq!(item.reason, reason, "{branch}");
+        let reference = format!("refs/heads/{branch}");
+        let head = w.git(&main, &["rev-parse", &reference]);
+        let output = w
+            .run(&format!("harava remove {}", item.subject.id))
+            .unwrap();
+        assert!(output.contains("Removed 1 item"), "{output}");
+        assert!(
+            output.contains(&format!("the branch {branch} stays")),
+            "{output}"
+        );
+        assert!(!w.exists(&format!("tmp/{branch}")), "{branch}");
+        assert_eq!(w.git(&main, &["rev-parse", &reference]), head, "{branch}");
+    };
+    remove_keeps_branch("feature-closed", Reason::ClosedPullRequest);
+    remove_keeps_branch("feature-none", Reason::NoPullRequest);
+
+    let origin = w.path("src/origin.git");
+    w.git(
+        &main,
+        &["remote", "set-url", "origin", origin.to_str().unwrap()],
+    );
+    w.worktree(&main, "feature-local");
+    remove_keeps_branch("feature-local", Reason::LocalRemote);
+}
+
+#[test]
 fn a_suggestion_with_no_action_is_refused_also_as_a_standing_rule_but_can_be_kept() {
     let w = World::new();
     let main = w.repository();
@@ -904,6 +958,7 @@ fn a_worktree_that_git_does_not_remove_becomes_a_suggestion() {
             worktree,
             branch: "feature-z".into(),
             head,
+            delete_branch: false,
         },
         Class::Worktree,
         Reason::NoPullRequest,

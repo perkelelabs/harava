@@ -112,6 +112,8 @@ pub enum Reason {
     MainRepository,
     LinkedWorktree,
     ProcessesUnknown,
+    IgnoredRepository,
+    HiddenChange,
     GitRepository,
     AgeUnknown,
     NoSignature,
@@ -150,6 +152,8 @@ impl Reason {
             | MainRepository
             | LinkedWorktree
             | ProcessesUnknown
+            | IgnoredRepository
+            | HiddenChange
             | GitRepository
             | AgeUnknown
             | NoSignature
@@ -211,6 +215,8 @@ impl Reason {
             MainRepository => "main repository of linked worktrees",
             LinkedWorktree => "is or holds a linked git worktree",
             ProcessesUnknown => "the running processes cannot be read",
+            IgnoredRepository => "an ignored directory in the worktree holds a git repository",
+            HiddenChange => "a file is marked skip-worktree or assume-unchanged",
             GitRepository => "holds a git repository",
             AgeUnknown => "a part cannot be read, the age is unknown",
             NoSignature => "looks like build output, but has no signature",
@@ -416,13 +422,19 @@ impl Proof {
 pub enum Action {
     /// Remove a file system tree below a root with `fsops::remove_tree`.
     RemoveTree { path: PathBuf, root: PathBuf },
-    /// `git worktree remove` (never `--force`), then delete the local branch.
+    /// `git worktree remove` (never `--force`), then delete the local branch
+    /// when `delete_branch` is true.
     RemoveWorktree {
         repository: PathBuf,
         worktree: PathBuf,
         branch: String,
         /// The commit that the worktree and the branch must still be at.
         head: String,
+        /// Delete the local branch after the worktree. Only the merged pull
+        /// request proof sets it (ADR 0004): the branch of a suggestion can
+        /// be the only reference to its commits.
+        #[serde(default)]
+        delete_branch: bool,
     },
     /// `podman image rm <id>`. `names` and `repo_digests` are the names and
     /// the repository digests of the image when harava examined it. When
