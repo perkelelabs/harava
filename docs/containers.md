@@ -120,6 +120,7 @@ In a dry run, harava does these checks and runs no command.
 - The directory must have the `README` that `go` writes. Its text starts with "This directory holds cached build artifacts from the Go build". When the directory has no such `README`, harava does not clean it and shows a note.
 - harava measures the directory. When it is larger than `go_cache_limit` (default `15G`), the plan has the entry `go_clean_cache`. The size is the proof (ADR 0002).
 - The removal is `go clean -cache`. harava never removes the files of the cache itself.
+- The plan entry has the path of the cache. Before the removal, harava examines this directory again: it must be a directory, not a symbolic link, and have the `README` of `go`. Then `go` gets the path in `GOCACHE`, with `GOENV=off` and an empty `GOFLAGS`, so that the go env file and the flags of the user cannot select another directory. `go env GOCACHE` with these values must give the path back. A dry run does the same checks and does not clean.
 - harava runs `go` in `/` with `GOTOOLCHAIN=local`. Thus a `go.mod` cannot make `go` download a toolchain.
 
 ## Usage

@@ -34,6 +34,8 @@ pub enum GoCacheError {
     Io { path: PathBuf, source: io::Error },
     #[error("{0} is not a go_clean_cache action")]
     NotGoAction(String),
+    #[error("the Go build cache {path} changed after the plan: {reason}")]
+    Changed { path: PathBuf, reason: String },
 }
 
 /// The location of the Go build cache. `None` when the cache is off
@@ -98,16 +100,61 @@ pub fn plan(
     )))
 }
 
-/// Runs `go clean -cache` for a `go_clean_cache` plan entry. Returns the
-/// bytes that the entry shows. In a dry run no command runs.
+/// Runs `go clean -cache` for a `go_clean_cache` plan entry, for the
+/// directory of the plan (the path of the subject). Returns the bytes that
+/// the entry shows.
+///
+/// Before the command, harava examines the directory again: it must be a
+/// directory, not a symbolic link, and have the `README` of `go`. Then `go`
+/// gets this directory in `GOCACHE`, with no config of the user that can
+/// change it (`GOENV=off`, `GOFLAGS` empty), and `go env GOCACHE` must give
+/// it back. A dry run does the same checks and does not clean.
 pub fn execute(runner: &Runner, entry: &PlanEntry, dry_run: bool) -> Result<u64, GoCacheError> {
     if entry.action != Action::GoCleanCache {
         return Err(GoCacheError::NotGoAction(format!("{:?}", entry.action)));
     }
+    let Some(path) = entry.subject.path.as_deref() else {
+        return Err(GoCacheError::Changed {
+            path: PathBuf::new(),
+            reason: "the plan entry has no path".to_owned(),
+        });
+    };
+    check_again(runner, path)?;
     if !dry_run {
-        runner.run_ok(&go(&["clean", "-cache"], CLEAN_TIMEOUT))?;
+        runner.run_ok(&pinned(path, &["clean", "-cache"], CLEAN_TIMEOUT))?;
     }
     Ok(entry.subject.bytes)
+}
+
+fn check_again(runner: &Runner, path: &Path) -> Result<(), GoCacheError> {
+    let changed = |reason: String| GoCacheError::Changed {
+        path: path.to_path_buf(),
+        reason,
+    };
+    let meta = fs::symlink_metadata(path).map_err(|source| GoCacheError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if !meta.is_dir() {
+        return Err(changed("it is not a directory".to_owned()));
+    }
+    if !has_signature(path) {
+        return Err(GoCacheError::NoSignature(path.to_path_buf()));
+    }
+    let used = runner.run_ok(&pinned(path, &["env", "GOCACHE"], ENV_TIMEOUT))?;
+    if Path::new(used.trim()) != path {
+        return Err(changed(format!("go uses {} as the cache", used.trim())));
+    }
+    Ok(())
+}
+
+/// A `go` command whose build cache is `cache`, also when the go env file
+/// or `GOFLAGS` of the user has other values.
+fn pinned(cache: &Path, args: &[&str], timeout: Duration) -> Cmd {
+    go(args, timeout)
+        .env("GOCACHE", cache)
+        .env("GOFLAGS", "")
+        .env("GOENV", "off")
 }
 
 fn go(args: &[&str], timeout: Duration) -> Cmd {
@@ -139,20 +186,32 @@ mod tests {
     const README: &str = "This directory holds cached build artifacts from the Go build system.\n\
         Run \"go clean -cache\" if the directory is getting too large.\n";
 
-    /// A fake `go` that prints `gocache` for `go env GOCACHE` and logs each
-    /// command line with its `GOTOOLCHAIN` and working directory.
+    /// A fake `go` that logs each command line with its environment and
+    /// working directory. `go env GOCACHE` prints `$GOCACHE` when it is set,
+    /// as `go` does, else `gocache`.
     struct FakeGo {
         dir: TempDir,
     }
 
     impl FakeGo {
         fn new(gocache: &str) -> Self {
+            Self::with_answer(&format!("${{GOCACHE:-{gocache}}}"))
+        }
+
+        /// A `go` that prints `gocache` and does not look at `$GOCACHE`, for
+        /// example a wrapper script.
+        fn ignoring_the_environment(gocache: &str) -> Self {
+            Self::with_answer(gocache)
+        }
+
+        fn with_answer(answer: &str) -> Self {
             let dir = exec_tempdir();
             let log = dir.path().join("log");
             let body = format!(
-                "printf '%s GOTOOLCHAIN=%s PWD=%s\\n' \"$*\" \"$GOTOOLCHAIN\" \"$(pwd)\" >> '{}'\n\
+                "printf '%s GOTOOLCHAIN=%s GOCACHE=%s GOFLAGS=%s GOENV=%s PWD=%s\\n' \
+                 \"$*\" \"$GOTOOLCHAIN\" \"$GOCACHE\" \"$GOFLAGS\" \"$GOENV\" \"$(pwd)\" >> '{}'\n\
                  case \"$*\" in\n\
-                 \"env GOCACHE\") echo '{gocache}' ;;\n\
+                 \"env GOCACHE\") echo \"{answer}\" ;;\n\
                  \"clean -cache\") ;;\n\
                  *) echo 'go: unknown command' >&2; exit 2 ;;\n\
                  esac\n",
@@ -162,8 +221,14 @@ mod tests {
             Self { dir }
         }
 
+        /// The variables of the user are empty, so that the variables of
+        /// the person who runs the tests do not change the result.
         fn runner(&self) -> Runner {
-            Runner::new().with_path(self.dir.path())
+            Runner::new()
+                .with_path(self.dir.path())
+                .with_env("GOCACHE", "")
+                .with_env("GOFLAGS", "")
+                .with_env("GOENV", "")
         }
 
         fn log(&self) -> Vec<String> {
@@ -217,7 +282,10 @@ mod tests {
             evidence.ends_with("is more than the limit 4K"),
             "{evidence}"
         );
-        assert_eq!(go.log(), ["env GOCACHE GOTOOLCHAIN=local PWD=/"]);
+        assert_eq!(
+            go.log(),
+            ["env GOCACHE GOTOOLCHAIN=local GOCACHE= GOFLAGS= GOENV= PWD=/"]
+        );
     }
 
     #[test]
@@ -256,26 +324,44 @@ mod tests {
         );
     }
 
-    #[test]
-    fn execute_runs_go_clean_cache_and_a_dry_run_runs_nothing() {
-        let go = FakeGo::new("/nowhere");
+    /// The plan entry for the cache in `dir`.
+    fn planned(dir: &Path) -> PlanEntry {
         let subject = Subject {
             id: ItemId::for_object("test", "go"),
             name: "Go build cache".into(),
-            path: None,
+            path: Some(fs::canonicalize(dir).unwrap()),
             bytes: 4321,
             newest_change: None,
         };
-        let entry = PlanEntry::manual(
+        PlanEntry::manual(
             subject,
             Action::GoCleanCache,
             Class::GoCache,
             Reason::GoCacheOverLimit,
+        )
+    }
+
+    #[test]
+    fn execute_cleans_only_the_planned_cache_and_a_dry_run_only_checks() {
+        let cache = cache(Some(README));
+        let entry = planned(cache.path());
+        let path = entry.subject.path.clone().unwrap();
+        // The cache of the user is now another directory.
+        let go = FakeGo::new("/home/user/other-cache");
+        let pinned = format!(
+            "GOTOOLCHAIN=local GOCACHE={} GOFLAGS= GOENV=off PWD=/",
+            path.display()
         );
         assert_eq!(execute(&go.runner(), &entry, true).unwrap(), 4321);
-        assert!(go.log().is_empty());
+        assert_eq!(go.log(), [format!("env GOCACHE {pinned}")]);
         assert_eq!(execute(&go.runner(), &entry, false).unwrap(), 4321);
-        assert_eq!(go.log(), ["clean -cache GOTOOLCHAIN=local PWD=/"]);
+        assert_eq!(
+            go.log()[1..],
+            [
+                format!("env GOCACHE {pinned}"),
+                format!("clean -cache {pinned}")
+            ]
+        );
 
         let mut other = entry.clone();
         other.action = Action::PodmanVolumeRm {
@@ -284,7 +370,44 @@ mod tests {
         };
         let error = execute(&go.runner(), &other, false).unwrap_err();
         assert!(matches!(error, GoCacheError::NotGoAction(_)), "{error}");
-        assert_eq!(go.log().len(), 1);
+        assert_eq!(go.log().len(), 3);
+    }
+
+    #[test]
+    fn execute_checks_the_cache_again_and_refuses_a_change() {
+        let cache = cache(Some(README));
+        let entry = planned(cache.path());
+        let mut no_path = entry.clone();
+        no_path.subject.path = None;
+        // `go` does not use the planned directory.
+        let wrapper = FakeGo::ignoring_the_environment("/home/user/other-cache");
+        let go = FakeGo::new("/home/user/other-cache");
+        let without_readme = self::cache(None);
+        let link_dir = TempDir::new().unwrap();
+        let link = link_dir.path().join("go-build");
+        std::os::unix::fs::symlink(cache.path(), &link).unwrap();
+        let mut through_link = entry.clone();
+        through_link.subject.path = Some(link);
+        let cases = [
+            (&wrapper, &entry),
+            (&go, &no_path),
+            (&go, &planned(without_readme.path())),
+            (&go, &through_link),
+        ];
+        for (go, entry) in cases {
+            for dry_run in [true, false] {
+                let error = execute(&go.runner(), entry, dry_run).unwrap_err();
+                assert!(
+                    matches!(
+                        error,
+                        GoCacheError::Changed { .. } | GoCacheError::NoSignature(_)
+                    ),
+                    "{error}"
+                );
+            }
+            let log = go.log();
+            assert!(log.iter().all(|line| !line.starts_with("clean")), "{log:?}");
+        }
     }
 
     #[test]
