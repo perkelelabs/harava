@@ -71,6 +71,11 @@ pub struct Inputs<'a> {
     pub held: &'a HashSet<FileKey>,
     /// The source paths of the bind mounts of running containers.
     pub bind_sources: &'a [PathBuf],
+    /// Linked worktrees that the worktree module cannot examine, for example
+    /// because their main repository is gone. The classifier does not give
+    /// them to the worktree module again. In an `all` root it applies the
+    /// suggestion conditions to them, with no proof for the worktree itself.
+    pub unreadable_worktrees: &'a HashSet<PathBuf>,
 }
 
 /// The result for one root.
@@ -388,8 +393,11 @@ impl<'a> Scanner<'a> {
             }
         }
 
-        if let Some(gitdir) = top.and_then(|unit| unit.facts.gitdir.clone())
-            && self.policy() == Policy::All
+        let worktree = top
+            .and_then(|unit| unit.facts.gitdir.clone())
+            .filter(|_| self.policy() == Policy::All);
+        if let Some(gitdir) = worktree.clone()
+            && !self.inputs.unreadable_worktrees.contains(&item.path)
         {
             result.worktrees.push(WorktreeCandidate {
                 item,
@@ -400,7 +408,11 @@ impl<'a> Scanner<'a> {
             return;
         }
 
-        let own = if names::is_temporary_name(name) {
+        // A linked worktree that the worktree module cannot examine gets the
+        // suggestion conditions, never a proof of its own.
+        let own = if worktree.is_some() {
+            None
+        } else if names::is_temporary_name(name) {
             Some(ProofSource::TemporaryName(name.to_owned()))
         } else {
             match top.and_then(|unit| unit.facts.own.clone()) {
@@ -474,6 +486,12 @@ impl<'a> Scanner<'a> {
                     let source = ProofSource::Signature(proven.signature.clone());
                     self.decide_proven(&dir, &source, false, result);
                 }
+            }
+            // A `worktrees` root gives no item suggestions, thus a worktree
+            // that the worktree module cannot examine only keeps its build
+            // output rules.
+            if self.inputs.unreadable_worktrees.contains(&worktree.path) {
+                continue;
             }
             result.worktrees.push(WorktreeCandidate {
                 item: worktree,

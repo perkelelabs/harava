@@ -27,6 +27,7 @@ struct Fixture {
     keep_ids: HashSet<ItemId>,
     held: HashSet<FileKey>,
     bind_sources: Vec<PathBuf>,
+    unreadable_worktrees: HashSet<PathBuf>,
     mounts: MountTable,
 }
 
@@ -50,6 +51,7 @@ fn fixture(policy: Policy) -> Fixture {
         keep_ids: HashSet::new(),
         held: HashSet::new(),
         bind_sources: Vec::new(),
+        unreadable_worktrees: HashSet::new(),
         mounts: MountTable::default(),
     }
 }
@@ -92,6 +94,7 @@ impl Fixture {
             keep_ids: &self.keep_ids,
             held: &self.held,
             bind_sources: &self.bind_sources,
+            unreadable_worktrees: &self.unreadable_worktrees,
         }
     }
 
@@ -828,6 +831,42 @@ fn a_worktree_at_the_top_of_an_all_root_is_a_candidate() {
         Some((Class::GitRepository, Reason::MainRepository))
     );
     assert!(scan.suggestion(&f.path("myapp-feature")).is_none());
+}
+
+#[test]
+fn a_worktree_that_the_worktree_module_cannot_read_gets_the_item_rules() {
+    let mut f = fixture(Policy::All);
+    linked_worktree(&f, "myapp", "tmpk2j4h1x9");
+    f.cargo_target("tmpk2j4h1x9/target");
+    f.unreadable_worktrees.insert(f.path("tmpk2j4h1x9"));
+    let scan = f.scan(30);
+    assert!(scan.worktrees.is_empty());
+    // The temporary name is not a proof for a worktree: it is a suggestion,
+    // and the build output in it goes as usual.
+    assert_eq!(scan.automatic_paths(), vec![f.path("tmpk2j4h1x9/target")]);
+    assert_eq!(
+        scan.suggestion(&f.path("tmpk2j4h1x9")),
+        Some((Class::Unknown, Reason::SmallUnknown))
+    );
+    assert!(matches!(
+        f.recheck("tmpk2j4h1x9", 30),
+        Verdict::Suggestion(_)
+    ));
+}
+
+#[test]
+fn an_unreadable_worktree_in_a_worktrees_root_keeps_only_its_build_output() {
+    let mut f = fixture(Policy::Worktrees);
+    linked_worktree(&f, "myapp/main", "myapp/feature-a");
+    f.cargo_target("myapp/feature-a/target");
+    f.unreadable_worktrees.insert(f.path("myapp/feature-a"));
+    let scan = f.scan(30);
+    assert!(scan.worktrees.is_empty());
+    assert!(scan.suggestions.is_empty());
+    assert_eq!(
+        scan.automatic_paths(),
+        vec![f.path("myapp/feature-a/target")]
+    );
 }
 
 // Items that are not examined.
