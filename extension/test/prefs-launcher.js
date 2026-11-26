@@ -81,6 +81,13 @@ function calls() {
     return readFile('calls.log').split('\n').filter(line => line);
 }
 
+// Changes the config of the fake, as a change from outside the window does.
+function editConfig(edit) {
+    const config = JSON.parse(readFile('config.json'));
+    edit(config);
+    GLib.file_set_contents(`${FAKE}/config.json`, JSON.stringify(config));
+}
+
 function clearCalls() {
     GLib.file_set_contents(`${FAKE}/calls.log`, '');
 }
@@ -132,6 +139,11 @@ function row(root, title) {
 
 function hasRow(root, title) {
     return [...widgets(root)].some(w => w instanceof Adw.PreferencesRow && w.title === title);
+}
+
+// The toast that the window shows now.
+function hasToast(window, pattern) {
+    return [...widgets(window)].some(w => w instanceof Gtk.Label && pattern.test(w.label));
 }
 
 function rowButton(root, title, label) {
@@ -229,8 +241,30 @@ async function runChecks(window) {
     GLib.unlink(`${FAKE}/busy`);
     expect('a refused change reads the config again', changeThenReads(),
         ['unkeep b2c3d4e5f6071829', 'config get', 'rule list --json']);
-    expect('a toast shows the message of harava', [...widgets(window)].some(w =>
-        w instanceof Gtk.Label && w.label.endsWith('another harava run is active')), true);
+    expect('a toast shows the message of harava', hasToast(window, /another harava run is active$/), true);
+
+    // A root change finds the index of the root by its path in the config
+    // at the time of the change, not in the config that the window read.
+    // The window shows ~/tmp and ~/src/new.
+    editConfig(config => config.roots.unshift({path: '~/added-later', policy: 'all', build_output_age_days: null}));
+    clearCalls();
+    row(row(page(window, 'paths'), '~/src/new'), 'Policy').selected = 0;
+    await waitForCall('config set roots.2.policy "all"', false);
+    expect('a policy change reads the roots, then sets the root with the path', calls(),
+        ['config get roots', 'config set roots.2.policy "all"']);
+    expect('the policy of the path changes', JSON.parse(readFile('config.json')).roots[2],
+        {path: '~/src/new', policy: 'all', build_output_age_days: null});
+
+    editConfig(config => {
+        config.roots = config.roots.filter(root => root.path !== '~/tmp');
+    });
+    clearCalls();
+    row(row(page(window, 'paths'), '~/tmp'), 'Build output age in days').value = 9;
+    await waitForCall('config get roots', true);
+    expect('a change of a path that is gone sets nothing and reads the config again', changeThenReads(),
+        ['config get roots', 'config get', 'rule list --json']);
+    expect('a toast tells that the path is gone', hasToast(window, /^~\/tmp is not a cleaning path now\./), true);
+    expect('the path that is gone is not shown', hasRow(page(window, 'paths'), '~/tmp'), false);
 }
 
 async function main() {

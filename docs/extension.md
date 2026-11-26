@@ -84,13 +84,13 @@ The preferences window reads the config with `harava config get` and `harava rul
 
 | Page | Content and commands |
 |---|---|
-| Paths | The roots. For each root: the policy (`config set roots.N.policy`), the build output age (`config set roots.N.build_output_age_days`, 0 is the default of the policy) and "Remove" (`harava root remove <PATH>`, with the path as the config has it). "Add a path" runs `harava root add <PATH> --policy suggest-only`. |
+| Paths | The roots. For each root: the policy (`config set roots.N.policy`), the build output age (`config set roots.N.build_output_age_days`, 0 is the default of the policy) and "Remove" (`harava root remove <PATH>`, with the path as the config has it). Before a change of the policy or the age, the window reads `config get roots` and finds `N` from the path, because the list can change after the window read it. When the path is gone, a message shows and the window reads the config again. "Add a path" runs `harava root add <PATH> --policy suggest-only`. |
 | Exceptions | The glob patterns (`config set exceptions`), the standing rules with "Cancel" (`harava rule cancel <ID>`), and the keep decisions with "Cancel" (`harava unkeep <ID>`). |
 | Limits | One age limit for each key of `age_days`, the size limits, and the free space target. |
 | Volumes | "suggest" or "auto" for each class of container volume. |
 | Mode | `dry-run` or `apply`. |
 
-The changes run one after the other, in the order of the clicks. When harava refuses a change, a message shows the reason and the window reads the config again. After a change of a list (paths, exceptions, rules, keep decisions), the window reads the config again.
+The changes run one after the other, in the order of the clicks. When harava refuses a change, a message shows the reason and the window reads the config again. The newest message shows first. After a change of a list (paths, exceptions, rules, keep decisions), the window reads the config again.
 
 ## Tests
 
@@ -124,7 +124,7 @@ After the tests, the script searches the log of the shell for `JS ERROR`, critic
 
 ### The preferences check
 
-`extension/test/prefs-launcher.js --check` opens the preferences window with the window class of the GNOME Shell 46 extension service, on the display of the sandbox shell. It starts with a fake that fails, clicks "Try again", and then changes settings: a volume switch, an age limit, a policy, the mode, a new path, the removal of a path, and the cancel of a standing rule and of a keep decision. It compares the log of the fake with the expected commands. Do not run the launcher in a real session: it calls the `harava` in `PATH`.
+`extension/test/prefs-launcher.js --check` opens the preferences window with the window class of the GNOME Shell 46 extension service, on the display of the sandbox shell. It starts with a fake that fails, then with a config that the pages cannot show, clicks "Try again", and then changes settings: a volume switch, an age limit, a policy, the mode, a new path, the removal of a path, and the cancel of a standing rule and of a keep decision. It changes the roots in the config of the fake, as a change from outside the window does, and then changes a policy and an age in the window. It compares the log of the fake with the expected commands. Do not run the launcher in a real session: it calls the `harava` in `PATH`.
 
 ### Not automated
 

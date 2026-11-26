@@ -121,8 +121,15 @@ class PreferencesController {
             }
             if (this._cancellable.is_cancelled())
                 return;
-            if (failure !== null)
-                this._window.add_toast(new Adw.Toast({title: failure.message, use_markup: false, timeout: 0}));
+            // The newest message shows at once, the older ones after it.
+            if (failure !== null) {
+                this._window.add_toast(new Adw.Toast({
+                    title: failure.message,
+                    use_markup: false,
+                    timeout: 0,
+                    priority: Adw.ToastPriority.HIGH,
+                }));
+            }
             if (failure !== null || reload)
                 await this.load();
         });
@@ -143,6 +150,19 @@ class PreferencesController {
 
     _command(args) {
         this._enqueue(() => runHarava(args, null), true);
+    }
+
+    // Changes a field of the root with this path. The index comes from the
+    // config at the time of the change, because the list can change after
+    // the window read it.
+    _setRoot(path, field, value) {
+        this._enqueue(async () => {
+            const roots = await runHaravaConfig(['config', 'get', 'roots'], null);
+            const index = roots.findIndex(root => root.path === path);
+            if (index === -1)
+                throw new Error(`${path} is not a cleaning path now. The window shows the paths again.`);
+            await runHarava(['config', 'set', `roots.${index}.${field}`, JSON.stringify(value)], null);
+        }, false);
     }
 
     _errorPage(error) {
@@ -200,14 +220,15 @@ class PreferencesController {
             description: 'harava examines the top-level items in these directories. ' +
                 'A new path starts with the policy "Suggestions only".',
         });
-        config.roots.forEach((root, index) => group.add(this._rootRow(root, index)));
+        for (const root of config.roots)
+            group.add(this._rootRow(root));
         group.add(this._addRow('Add a path, for example ~/src/worktrees', path =>
             this._command(['root', 'add', path, '--policy', 'suggest-only'])));
         page.add(group);
         return page;
     }
 
-    _rootRow(root, index) {
+    _rootRow(root) {
         const policyIndex = POLICIES.findIndex(([value]) => value === root.policy);
         const row = new Adw.ExpanderRow({
             title: root.path,
@@ -223,14 +244,14 @@ class PreferencesController {
         policy.connect('notify::selected', () => {
             const [value, text] = POLICIES[policy.selected];
             row.subtitle = text;
-            this._set(`roots.${index}.policy`, value);
+            this._setRoot(root.path, 'policy', value);
         });
         row.add_row(policy);
 
         row.add_row(this._spinRow('Build output age in days',
             '0 uses the default of the policy: 3 days for "All rules", else 7 days',
             root.build_output_age_days ?? 0, 0, 365,
-            value => this._set(`roots.${index}.build_output_age_days`, value === 0 ? null : value)));
+            value => this._setRoot(root.path, 'build_output_age_days', value === 0 ? null : value)));
 
         row.add_row(this._buttonRow('Remove this path', 'harava stops to examine it', 'Remove',
             () => this._command(['root', 'remove', root.path])));
