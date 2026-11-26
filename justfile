@@ -31,7 +31,7 @@ run *args:
 
 # Install the release binary to ~/.local/bin and the systemd user units. The timer stays off.
 install: build
-    install -D -m 0755 target/release/harava "$HOME/.local/bin/harava"
+    install -D -m 0755 "${CARGO_TARGET_DIR:-target}/release/harava" "$HOME/.local/bin/harava"
     install -D -m 0644 systemd/harava.service "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/harava.service"
     install -D -m 0644 systemd/harava.timer "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/harava.timer"
     systemctl --user daemon-reload

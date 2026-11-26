@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use globset::{GlobBuilder, GlobMatcher};
@@ -57,6 +58,8 @@ pub struct Gh<'a> {
     /// The token of each (host, account), or the error, read one time for
     /// each run.
     tokens: Mutex<HashMap<(String, String), Result<String, String>>>,
+    /// A call found no `gh` in `PATH`.
+    not_installed: AtomicBool,
 }
 
 impl<'a> Gh<'a> {
@@ -79,6 +82,7 @@ impl<'a> Gh<'a> {
             accounts,
             timeout,
             tokens: Mutex::default(),
+            not_installed: AtomicBool::new(false),
         })
     }
 
@@ -118,8 +122,20 @@ impl<'a> Gh<'a> {
         }
         match self.runner.run_ok(&cmd) {
             Ok(stdout) => parse(&stdout),
-            Err(error) => PrLookup::Unknown(describe(&error)),
+            Err(error) => PrLookup::Unknown(self.describe(&error)),
         }
+    }
+
+    /// True when a call of this run found no `gh` in `PATH`.
+    pub fn not_installed(&self) -> bool {
+        self.not_installed.load(Ordering::Relaxed)
+    }
+
+    fn describe(&self, error: &RunError) -> String {
+        if matches!(error, RunError::NotFound(_)) {
+            self.not_installed.store(true, Ordering::Relaxed);
+        }
+        describe(error)
     }
 
     fn account_for(&self, repo: &RepoRef) -> Option<&str> {
@@ -141,7 +157,7 @@ impl<'a> Gh<'a> {
                 match self.runner.run_ok(&cmd) {
                     Ok(stdout) if !stdout.trim().is_empty() => Ok(stdout.trim().to_owned()),
                     Ok(_) => Err(format!("gh has no token for the account {account}")),
-                    Err(error) => Err(describe(&error)),
+                    Err(error) => Err(self.describe(&error)),
                 }
             })
             .clone()

@@ -157,6 +157,11 @@ impl<'a> Assessor<'a> {
         self
     }
 
+    /// True when an assessment of this run found no `gh` in `PATH`.
+    pub fn gh_not_installed(&self) -> bool {
+        self.gh.not_installed()
+    }
+
     /// Decides about the worktree `item`, a directory with a `.git` file
     /// that the classifier found. The age of the item is its newest change
     /// (ADR 0005). An error means that harava cannot read the worktree, for

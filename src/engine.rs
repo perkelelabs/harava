@@ -352,6 +352,13 @@ impl<'a> Engine<'a> {
             entries.extend(automatic);
         }
 
+        if self.assessor.gh_not_installed() {
+            notes.push(
+                "gh is not installed or not in PATH: the pull request state of the worktrees \
+                 is unknown, thus no worktree is removed automatically"
+                    .to_owned(),
+            );
+        }
         match &self.inventory {
             Ok(_) => {
                 let mut known = BTreeSet::new();

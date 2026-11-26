@@ -940,6 +940,23 @@ fn a_podman_that_is_not_installed_allows_the_removals_of_trees() {
 }
 
 #[test]
+fn a_run_tells_which_tools_are_not_installed() {
+    let mut w = World::new();
+    let main = w.repository();
+    w.worktree(&main, "feature-x");
+    fs::remove_file(w.bin.join("gh")).unwrap();
+    fs::remove_file(w.bin.join("go")).unwrap();
+    w.without_podman();
+    let output = w.run("harava scan").unwrap();
+    for tool in ["gh", "go", "podman"] {
+        assert!(
+            output.contains(&format!("{tool} is not installed or not in PATH")),
+            "{tool}: {output}"
+        );
+    }
+}
+
+#[test]
 fn a_failing_podman_in_apply_mode_removes_no_tree_and_no_worktree() {
     let mut w = World::new();
     let main = w.repository();

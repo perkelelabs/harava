@@ -19,7 +19,7 @@ Run `just` to list the recipes.
 | `just lint` | Run clippy. A warning is an error. |
 | `just check` | Do the same checks as the CI: `fmt-check`, `lint` and `test`. |
 | `just run <args>` | Run harava, for example `just run config get mode`. |
-| `just install` | Build the release binary, copy it to `~/.local/bin/harava`, copy the systemd user units of `systemd/` to `~/.config/systemd/user/`, and run `systemctl --user daemon-reload`. It does not enable the timer. |
+| `just install` | Build the release binary, copy it from the cargo target directory (`$CARGO_TARGET_DIR` or `target/`) to `~/.local/bin/harava`, copy the systemd user units of `systemd/` to `~/.config/systemd/user/`, and run `systemctl --user daemon-reload`. It does not enable the timer. |
 | `just enable-timer` | Enable and start the daily timer: `systemctl --user enable --now harava.timer`. |
 | `just uninstall` | Stop and disable the timer, and remove the units and the binary. The config and the state files stay. |
 | `just ext-unit` | Run the unit tests of the extension helpers. Needs `gjs`, not GNOME Shell. |
@@ -31,7 +31,7 @@ The CI workflow `.github/workflows/ci.yml` runs `just fmt-check`, `just lint` an
 
 ## Installation
 
-1. `just install`. The binary goes to `~/.local/bin/harava`, and the units `harava.service` and `harava.timer` go to `~/.config/systemd/user/`. The service runs `harava clean` with a low CPU and IO priority.
+1. `just install`. The binary goes to `~/.local/bin/harava`, and the units `harava.service` and `harava.timer` go to `~/.config/systemd/user/`. The service runs `harava clean` with a low CPU and IO priority. It sets `PATH` to `~/.local/bin`, `~/go/bin`, `/usr/local/go/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`, because the systemd user manager gives a short `PATH`. When `gh`, `go` or `podman` is in another directory, add the directory to the `Environment=PATH=` line of the unit. Each run writes a note for a tool that it does not find: without `gh` no worktree is removed automatically, without `go` the Go build cache is not cleaned, and without `podman` no container item is examined.
 2. Optional: add your cleaning paths. The default root is `~/tmp`. For example `harava root add ~/src/worktrees --policy worktrees`. See [config.md](config.md).
 3. `just enable-timer`. The timer runs `harava clean` one time each day. When the computer was off at that time, the timer runs it at the next start (`Persistent=true`).
 4. The default mode is `dry-run`. Thus the first `clean` removes nothing: it writes the list of what it would remove to the pending plan. Run `harava clean` to make the list at once.
@@ -48,6 +48,7 @@ The CI workflow `.github/workflows/ci.yml` runs `just fmt-check`, `just lint` an
 - A test does not run the real `gh`, `podman` or `go`. It writes a fake command with `testutil::write_script` into a directory from `testutil::exec_tempdir`, and gives that directory to `run::Runner::with_path`.
 - The end-to-end tests in `src/engine/tests.rs` run the commands with a temporary home, a real git repository with a bare origin, a fake `/proc` and fake `gh`, `podman` and `go`. The time of their context is 40 days later, because a test cannot make a file old (ADR 0005).
 - `tests/closed_output.rs` runs the binary with a temporary `HOME`, no other environment variables, and a `PATH` with only a fake `go`.
+- `tests/unshare_remove.rs` runs a removal through `podman unshare` from the engine to `harava internal-remove`. Its fake `podman` runs the real binary with the arguments that it gets, with no user namespace.
 - `testutil::exec_tempdir` makes the directory below `target/test-tmp/`, because `/tmp` can be mounted `noexec`.
 - A test that runs the real git for its setup uses `testutil::git`. It removes the git variables that select a repository, because a test can run in `git rebase --exec`, which sets `GIT_DIR`. Without this, `git -C <dir> init` changes the repository of harava. A test that does not run a program can use `TempDir::new()`.
 - A mount point test uses an injected `fsops::MountTable`, because a test cannot make a mount without root.
