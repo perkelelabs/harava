@@ -174,19 +174,32 @@ fn unshare_target(path: &Path, root: &Path, mounts: &MountTable) -> Result<PathB
     if path.components().any(|c| c == Component::ParentDir) {
         return Err(refuse("the path has a '..' component".into()));
     }
-    let root = fs::canonicalize(root).map_err(io_error(root))?;
+    let resolved_root = fs::canonicalize(root).map_err(io_error(root))?;
+    if resolved_root != root {
+        return Err(refuse(format!(
+            "the root {} resolves to {}: a symbolic link changed after the plan",
+            root.display(),
+            resolved_root.display()
+        )));
+    }
     let target = fsops::canonical_parent(path).map_err(io_error(path))?;
-    if target == root || !target.starts_with(&root) {
+    if target == root || !target.starts_with(root) {
         return Err(refuse(format!(
             "it is not below the root {}",
             root.display()
+        )));
+    }
+    if target != path {
+        return Err(refuse(format!(
+            "it resolves to {}: a symbolic link changed after the plan",
+            target.display()
         )));
     }
     let meta = fs::symlink_metadata(&target).map_err(io_error(&target))?;
     if meta.file_type().is_symlink() {
         return Err(refuse("it is a symbolic link".into()));
     }
-    if meta.dev() != fs::metadata(&root).map_err(io_error(&root))?.dev() {
+    if meta.dev() != fs::metadata(root).map_err(io_error(root))?.dev() {
         return Err(refuse("it is on another file system than its root".into()));
     }
     let below_a_mount = target
@@ -625,6 +638,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(podman.log().last(), Some(&line));
+    }
+
+    #[test]
+    fn unshare_refuses_a_root_or_a_path_that_resolves_to_another_place() {
+        let tree = Tree::new();
+        let podman = FakePodman::local().ok("unshare *");
+        // A parent of the path became a link to another directory.
+        tree.file("root/b/buildah-cache-1/file");
+        symlink(tree.path("root/b"), tree.path("root/a")).unwrap();
+        let path = tree.path("root/a/buildah-cache-1");
+        let root = tree.path("root");
+        let error = remove_unshare(
+            &podman.runner(),
+            &MountTable::default(),
+            &path,
+            &root,
+            false,
+        );
+        assert!(
+            matches!(error, Err(PodmanError::Refused { .. })),
+            "{error:?}"
+        );
+        // The root became a link to another directory.
+        tree.file("outside/buildah-cache-1/file");
+        fs::rename(tree.path("root"), tree.path("old-root")).unwrap();
+        symlink(tree.path("outside"), tree.path("root")).unwrap();
+        let path = tree.path("root/buildah-cache-1");
+        let error = remove_unshare(
+            &podman.runner(),
+            &MountTable::default(),
+            &path,
+            &root,
+            false,
+        );
+        assert!(
+            matches!(error, Err(PodmanError::Refused { .. })),
+            "{error:?}"
+        );
+        let log = podman.log();
+        assert!(
+            log.iter().all(|line| !line.starts_with("unshare")),
+            "{log:?}"
+        );
     }
 
     #[test]

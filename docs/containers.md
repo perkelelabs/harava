@@ -107,6 +107,7 @@ Before the command, harava examines the path. It refuses the removal when one of
 
 - The path is not absolute, or it has a `..` component.
 - The path is not below its root, or it is the root.
+- The root or the path resolves to another place than in the plan, because a symbolic link changed.
 - The path is a symbolic link.
 - The path is on a different file system than the root.
 - The path is a mount point, or it is below a mount point.

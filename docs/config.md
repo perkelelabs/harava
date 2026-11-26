@@ -41,7 +41,7 @@ A size is a string with a binary unit `K`, `M`, `G` or `T` (powers of 1024), or 
 | `policy` | `all`: all rules. `worktrees`: worktree rules and build output. `build-output`: build output only. `suggest-only`: no automatic removal, only suggestions. |
 | `build_output_age_days` | The build output age in this root. `null` uses the default of the policy: 3 days for `all`, 7 days for the other policies. |
 
-A symbolic link can change after `config set`. Thus harava resolves each root again at each run, and does the same checks. When a root fails a check, harava skips the root and shows a note. Each removal below a root uses the resolved path of the root.
+A symbolic link can change after `config set`. Thus harava resolves each root again at each run, and does the same checks. When a root fails a check, harava skips the root and shows a note. Each removal below a root uses the resolved path of the root. When the root resolves to another path at the time of the removal, harava does not remove the item.
 
 No worktree root is in the defaults. Add one, for example `{"path": "~/src/worktrees", "policy": "worktrees", "build_output_age_days": null}`.
 

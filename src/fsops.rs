@@ -442,6 +442,8 @@ pub enum RemoveError {
     MountPoint(PathBuf),
     #[error("{0} is on another file system than its root")]
     OtherDevice(PathBuf),
+    #[error("{path} resolves to {resolved}: a symbolic link changed after the plan")]
+    Resolved { path: PathBuf, resolved: PathBuf },
     #[error("cannot examine {path}: {source}")]
     Io { path: PathBuf, source: io::Error },
 }
@@ -449,7 +451,11 @@ pub enum RemoveError {
 /// Removes `path` and all that is in it, when `path` is below `options.root`.
 ///
 /// The path must be absolute and have no `..` component. Its parent is made
-/// canonical, and then the path must be below the canonical root. When `path`
+/// canonical, and then the path must be below the canonical root. The root
+/// and the path must be canonical already, as the plan gives them (the root
+/// from `config::resolve_root`): when one of them resolves to another
+/// place, a symbolic link changed after the plan, and the removal is
+/// refused. When `path`
 /// is a symbolic link, only the link is removed. The removal opens each
 /// directory relative to its parent with `O_NOFOLLOW`, so that a directory
 /// that is changed to a link during the removal is not followed. It does not
@@ -469,6 +475,12 @@ pub fn remove_tree(path: &Path, options: &RemoveOptions<'_>) -> Result<Removal, 
         return Err(RemoveError::ParentComponent(path.to_path_buf()));
     }
     let root = fs::canonicalize(options.root).map_err(io_error(options.root))?;
+    if root != options.root {
+        return Err(RemoveError::Resolved {
+            path: options.root.to_path_buf(),
+            resolved: root,
+        });
+    }
     let target = canonical_parent(path).map_err(io_error(path))?;
     let relative = match target.strip_prefix(&root) {
         Ok(relative) if !relative.as_os_str().is_empty() => relative.to_path_buf(),
@@ -476,6 +488,12 @@ pub fn remove_tree(path: &Path, options: &RemoveOptions<'_>) -> Result<Removal, 
             return Err(RemoveError::NotBelowRoot { path: target, root });
         }
     };
+    if target != path {
+        return Err(RemoveError::Resolved {
+            path: path.to_path_buf(),
+            resolved: target,
+        });
+    }
 
     // Open each directory from the root down to the parent of the target with
     // O_NOFOLLOW, and check that none of them is a mount point.
@@ -939,6 +957,27 @@ mod tests {
         let error = remove(&t.path("root/link/victim"), &t.root(), &no_mounts()).unwrap_err();
         assert!(matches!(error, RemoveError::NotBelowRoot { .. }), "{error}");
         assert!(outside.exists());
+    }
+
+    #[test]
+    fn a_root_that_became_a_symlink_after_the_plan_is_refused() {
+        let t = tree();
+        let other = t.file("outside/item/file.txt", b"keep me");
+        fs::remove_dir(t.root()).unwrap();
+        symlink(t.path("outside"), t.root()).unwrap();
+        let error = remove(&t.path("root/item"), &t.root(), &no_mounts()).unwrap_err();
+        assert!(matches!(error, RemoveError::Resolved { .. }), "{error}");
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn a_path_with_a_parent_that_became_a_symlink_is_refused() {
+        let t = tree();
+        let other = t.file("root/b/item/file.txt", b"keep me");
+        symlink(t.path("root/b"), t.path("root/a")).unwrap();
+        let error = remove(&t.path("root/a/item"), &t.root(), &no_mounts()).unwrap_err();
+        assert!(matches!(error, RemoveError::Resolved { .. }), "{error}");
+        assert!(other.exists());
     }
 
     #[test]

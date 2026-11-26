@@ -91,7 +91,7 @@ Files are removed only below a configured root. The only exception is the caches
 
 - The walk and the remover never follow a symbolic link. A link is measured and removed as a link.
 - They do not cross to another device, and they do not go into a mount point. A bind mount can have the same device number as its source, so harava also reads `/proc/self/mountinfo`. The remover also asks the kernel (`statx`) whether a directory is a mount root.
-- The remover removes only a path below the canonical root. It refuses a relative path, a path with `..`, the root itself, and a path through a symbolic link to outside the root. It opens each directory relative to its parent with `O_NOFOLLOW`.
+- The remover removes only a path below the canonical root. It refuses a relative path, a path with `..`, the root itself, and a path through a symbolic link to outside the root. The plan gives the canonical root and path: when one of them resolves to another place at the time of the removal, a symbolic link changed after the plan, and the remover refuses. It opens each directory relative to its parent with `O_NOFOLLOW`.
 - In a dry run, the remover does all checks, counts the bytes and removes nothing.
 - The age of an item is the newest mtime or ctime of all its entries, the item directory included (ADR 0005). When a part cannot be read, the age is unknown and the item is a suggestion.
 
