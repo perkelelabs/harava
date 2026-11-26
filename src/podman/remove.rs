@@ -4,13 +4,14 @@
 //! podman uses the local service (`podman info`).
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use super::PodmanError;
 use super::inventory::{inspect_volume, list_images, local_info, podman};
-use crate::fsops::{self, MountTable};
+use crate::fsops::{self, MountTable, Removal, RemoveOptions};
 use crate::model::{Action, PlanEntry};
 use crate::run::Runner;
 
@@ -132,13 +133,23 @@ pub fn remove_volume(
     podman_rm(runner, &["volume", "rm", "--"], &[name])
 }
 
+/// The hidden command of harava that [`remove_unshare`] runs in the user
+/// namespace of Podman: `harava internal-remove --root <ROOT> --path <PATH>
+/// [--dry-run]`. Its body is [`internal_remove`].
+pub const INTERNAL_REMOVE: &str = "internal-remove";
+
 /// Removes a tree with files that a subuid owns, for example a temporary
-/// `container_images_storage*` directory, with
-/// `podman unshare rm -rf --one-file-system -- <path>`. The path must be
-/// absolute, below the root, not a symbolic link, not a mount point or below
-/// one, and have no mount point below it. `rm --one-file-system` compares
-/// only device numbers, thus harava checks the mount table for bind mounts.
-/// In a dry run, harava does the checks and runs nothing.
+/// `container_images_storage*` directory. The path must be absolute, below
+/// the root, not a symbolic link, not a mount point or below one, and have
+/// no mount point below it.
+///
+/// The removal runs as `podman unshare <harava> internal-remove`: the tree
+/// remover of harava, in the user namespace of Podman, where the subuids are
+/// mapped. Thus the same checks as for any removal run in the namespace:
+/// `O_NOFOLLOW` and the inode at each step, the device, `statx` for mount
+/// roots, and the mount table of the namespace, which can have mounts that
+/// the mount table of harava does not show. A dry run does the checks in the
+/// namespace too, and removes nothing.
 pub fn remove_unshare(
     runner: &Runner,
     mounts: &MountTable,
@@ -147,14 +158,59 @@ pub fn remove_unshare(
     dry_run: bool,
 ) -> Result<(), PodmanError> {
     let target = unshare_target(path, root, mounts)?;
-    if dry_run {
-        return Ok(());
-    }
     local_info(runner)?;
-    let cmd = podman(&["unshare", "rm", "-rf", "--one-file-system", "--"])
+    let harava = std::env::current_exe().map_err(|source| PodmanError::Io {
+        path: PathBuf::from("/proc/self/exe"),
+        source,
+    })?;
+    let mut cmd = podman(&["unshare"])
+        .arg(harava)
+        .args([INTERNAL_REMOVE, "--root"])
+        .arg(root)
+        .arg("--path")
         .arg(&target)
         .timeout(REMOVE_TIMEOUT);
-    runner.run_ok(&cmd)?;
+    if dry_run {
+        cmd = cmd.arg("--dry-run");
+    }
+    let stdout = runner.run_ok(&cmd)?;
+    let removal: Removal = serde_json::from_str(&stdout).map_err(|source| PodmanError::Output {
+        command: cmd.display(),
+        source,
+    })?;
+    if removal.is_complete() {
+        return Ok(());
+    }
+    let detail = match (removal.failed.first(), removal.not_entered.first()) {
+        (Some(failure), _) => format!("{}: {}", failure.path.display(), failure.error),
+        (None, Some(dir)) => format!("{} is a mount point", dir.display()),
+        (None, None) => String::new(),
+    };
+    Err(PodmanError::Incomplete {
+        path: target,
+        detail,
+    })
+}
+
+/// The body of `harava internal-remove` (see [`INTERNAL_REMOVE`]): removes
+/// the tree with `fsops::remove_tree` and the mount table of the namespace
+/// where it runs, and writes the [`Removal`] as JSON to `out`. A refusal is
+/// an error.
+pub fn internal_remove(
+    root: &Path,
+    path: &Path,
+    dry_run: bool,
+    out: &mut dyn Write,
+) -> anyhow::Result<()> {
+    let mounts = MountTable::from_proc()?;
+    let options = RemoveOptions {
+        root,
+        mounts: &mounts,
+        dry_run,
+    };
+    let removal = fsops::remove_tree(path, &options)?;
+    serde_json::to_writer(&mut *out, &removal)?;
+    writeln!(out)?;
     Ok(())
 }
 
@@ -282,11 +338,13 @@ mod tests {
     /// The creation time of `fake::volume`.
     const VOLUME_CREATED: &str = "2026-11-01T10:00:00.5+02:00";
 
-    /// The commands that only read.
+    /// The commands that only read, and the dry run of the remover of harava
+    /// in the namespace.
     fn reads_only(line: &str) -> bool {
         ["info ", "image ls ", "volume inspect "]
             .iter()
             .any(|start| line.starts_with(start))
+            || (line.starts_with("unshare ") && line.ends_with(" --dry-run"))
     }
 
     #[test]
@@ -297,12 +355,18 @@ mod tests {
         // The fake answers only the commands that read: a removal command
         // fails, and the log shows it.
         let volume = fake::volume("myapp-target", Path::new("/var/empty/_data"), false);
+        let unshare = removal_json(
+            &tree.path("root/container_images_storage1"),
+            true,
+            json!([]),
+        );
         let podman = FakePodman::local()
             .json("image ls --format json", json!([image]))
             .json(
                 "volume inspect --format json -- myapp-target",
                 json!([volume]),
-            );
+            )
+            .json("unshare *", unshare);
         let actions = [
             planned(&image),
             Action::PodmanContainerRm { id: fake::id('c') },
@@ -622,22 +686,88 @@ mod tests {
         assert!(podman.log().is_empty());
     }
 
+    /// The JSON that `harava internal-remove` writes.
+    fn removal_json(path: &Path, dry_run: bool, failed: serde_json::Value) -> serde_json::Value {
+        json!({
+            "path": path,
+            "dry_run": dry_run,
+            "bytes": 8192,
+            "not_entered": [],
+            "failed": failed,
+        })
+    }
+
     #[test]
-    fn unshare_removes_a_tree_below_the_root() {
+    fn unshare_runs_the_remover_of_harava_in_the_namespace() {
         let tree = Tree::new();
         tree.file("root/buildah-cache-1000/layer/file");
         let target = tree.path("root/buildah-cache-1000");
-        let line = format!("unshare rm -rf --one-file-system -- {}", target.display());
-        let podman = FakePodman::local().ok(&line);
-        remove_unshare(
+        let exe = std::env::current_exe().unwrap();
+        for dry_run in [false, true] {
+            let mut line = format!(
+                "unshare {} internal-remove --root {} --path {}",
+                exe.display(),
+                tree.path("root").display(),
+                target.display()
+            );
+            if dry_run {
+                line.push_str(" --dry-run");
+            }
+            let podman = FakePodman::local().json(&line, removal_json(&target, dry_run, json!([])));
+            remove_unshare(
+                &podman.runner(),
+                &MountTable::default(),
+                &target,
+                &tree.path("root"),
+                dry_run,
+            )
+            .unwrap();
+            assert_eq!(podman.log().last(), Some(&line));
+        }
+        assert!(target.exists(), "the fake removes nothing");
+    }
+
+    #[test]
+    fn unshare_reports_the_parts_that_stayed() {
+        let tree = Tree::new();
+        tree.file("root/buildah-cache-1000/layer/file");
+        let target = tree.path("root/buildah-cache-1000");
+        let failed = json!([{
+            "path": target.join("layer"),
+            "error": "Operation not permitted (os error 1)",
+            "permission_denied": true,
+        }]);
+        let podman = FakePodman::local().json("unshare *", removal_json(&target, false, failed));
+        let error = remove_unshare(
             &podman.runner(),
             &MountTable::default(),
             &target,
             &tree.path("root"),
             false,
         )
-        .unwrap();
-        assert_eq!(podman.log().last(), Some(&line));
+        .unwrap_err();
+        assert!(matches!(error, PodmanError::Incomplete { .. }), "{error}");
+        assert!(error.to_string().contains("not permitted"), "{error}");
+    }
+
+    #[test]
+    fn internal_remove_removes_the_tree_and_writes_the_result() {
+        let tree = Tree::new();
+        tree.file("root/buildah-cache-1000/layer/file");
+        let target = tree.path("root/buildah-cache-1000");
+        let mut out = Vec::new();
+        internal_remove(&tree.path("root"), &target, true, &mut out).unwrap();
+        let removal: fsops::Removal = serde_json::from_slice(&out).unwrap();
+        assert!(removal.dry_run && removal.is_complete(), "{removal:?}");
+        assert!(target.exists());
+        let mut out = Vec::new();
+        internal_remove(&tree.path("root"), &target, false, &mut out).unwrap();
+        let removal: fsops::Removal = serde_json::from_slice(&out).unwrap();
+        assert!(removal.is_complete() && removal.bytes > 0, "{removal:?}");
+        assert!(!target.exists());
+        let error = internal_remove(&tree.path("root"), &tree.path("outside"), false, &mut out);
+        assert!(error.is_err());
+        assert!(tree.path("outside").exists());
     }
 
     #[test]

@@ -101,7 +101,7 @@ The orphan rule only changes the reason of a suggestion. It never gives an autom
 
 ## Files that a subuid owns
 
-Rootless Podman maps the users in a container to subuids. A temporary item such as `container_images_storage*` or `buildah-cache-*` can contain files that a subuid owns. harava cannot remove these files itself. Thus it removes the item with `podman unshare rm -rf --one-file-system -- <path>`. harava also uses this command for the rest of an item in a root when its own remover gets a permission error (`EACCES` or `EPERM`) for a part of the item.
+Rootless Podman maps the users in a container to subuids. A temporary item such as `container_images_storage*` or `buildah-cache-*` can contain files that a subuid owns. harava cannot remove these files itself, because only the user namespace of Podman maps the subuids. Thus it runs its own tree remover in that namespace: `podman unshare <harava> internal-remove --root <root> --path <path>`. `internal-remove` is a hidden command of harava. It writes the result as JSON. harava also uses this command for the rest of an item in a root when its own remover gets a permission error (`EACCES` or `EPERM`) for a part of the item.
 
 Before the command, harava examines the path. It refuses the removal when one of these conditions is true:
 
@@ -111,9 +111,13 @@ Before the command, harava examines the path. It refuses the removal when one of
 - The path is a symbolic link.
 - The path is on a different file system than the root.
 - The path is a mount point, or it is below a mount point.
-- A mount point is below the path. `rm --one-file-system` compares only device numbers, and a bind mount can have the device number of its source.
+- A mount point is below the path.
 
-In a dry run, harava does these checks and runs no command.
+In the namespace, the remover does all the checks of the remover of harava again (see [architecture.md](architecture.md)): it opens each directory relative to its parent with `O_NOFOLLOW` and checks the inode, it does not cross to another device, it asks the kernel (`statx`) whether a directory is a mount root, and it reads the mount table of the namespace. The namespace of Podman can have mounts that the mount table of harava does not show, for example the storage of a build that runs. When a part stays, the removal is a failure that names the first part.
+
+A dry run runs the same command with `--dry-run`: the checks run in the namespace too, and nothing is removed.
+
+This replaces `podman unshare rm -rf --one-file-system`. That command uses the mount table of harava, which is not the mount table of the namespace, and `--one-file-system` compares only device numbers, thus `rm` can go into a bind mount that has the device number of its source.
 
 ## Go build cache
 

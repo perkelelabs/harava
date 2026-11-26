@@ -21,6 +21,7 @@ use std::path::{Component, Path, PathBuf};
 
 use jiff::Timestamp;
 use rustix::fs::{Access, AtFlags, FileType, Mode, OFlags, StatxAttributes, StatxFlags};
+use serde::{Deserialize, Serialize};
 
 use crate::model::Item;
 
@@ -411,7 +412,7 @@ pub struct RemoveOptions<'a> {
 }
 
 /// An entry that could not be removed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
     pub path: PathBuf,
     pub error: String,
@@ -420,8 +421,9 @@ pub struct Failure {
     pub permission_denied: bool,
 }
 
-/// The result of [`remove_tree`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The result of [`remove_tree`]. `harava internal-remove` writes it as
+/// JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Removal {
     /// The canonical path that was removed.
     pub path: PathBuf,

@@ -30,7 +30,10 @@ mod rules;
 pub(crate) mod fake;
 
 pub use inventory::{Container, Image, Inventory, KIND_LABEL, Mount, MountKind, Volume, usage};
-pub use remove::{execute, remove_container, remove_image, remove_unshare, remove_volume};
+pub use remove::{
+    INTERNAL_REMOVE, execute, internal_remove, remove_container, remove_image, remove_unshare,
+    remove_volume,
+};
 pub use rules::{Findings, Rules, SignatureCheck, classify};
 
 #[derive(Debug, thiserror::Error)]
@@ -50,4 +53,6 @@ pub enum PodmanError {
     NotPodmanAction(String),
     #[error("podman uses a remote service: harava examines and removes only local objects")]
     Remote,
+    #[error("podman unshare did not remove all of {path}: {detail}")]
+    Incomplete { path: PathBuf, detail: String },
 }

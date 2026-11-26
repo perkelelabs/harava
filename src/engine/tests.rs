@@ -125,6 +125,21 @@ impl World {
         );
     }
 
+    /// The command line of `podman unshare` for the removal of `relative`
+    /// below the root `tmp`.
+    fn unshare(&self, relative: &str, dry_run: bool) -> String {
+        let mut line = format!(
+            "unshare {} internal-remove --root {} --path {}",
+            env::current_exe().unwrap().display(),
+            self.path("tmp").display(),
+            self.path(relative).display()
+        );
+        if dry_run {
+            line.push_str(" --dry-run");
+        }
+        line
+    }
+
     /// Uses this fake podman, with the answers for the usage and the
     /// removals added.
     fn set_podman(&mut self, podman: FakePodman) {
@@ -135,7 +150,7 @@ impl World {
         let podman = podman
             .json("system df --format json", df)
             .ok("image rm -- *")
-            .ok("unshare rm -rf --one-file-system -- *");
+            .json("unshare *", unshare_removal());
         podman.runner();
         let path = env::join_paths([self.bin.as_path(), podman.bin_dir()]).unwrap();
         self.ctx.runner = Runner::new()
@@ -803,10 +818,7 @@ fn a_permission_failure_is_removed_with_podman_unshare() {
         return; // root can read the directory: nothing to test
     }
     let entry = tree_entry(&w, "tmp/build");
-    let unshare = format!(
-        "unshare rm -rf --one-file-system -- {}",
-        w.path("tmp/build").display()
-    );
+    let unshare = w.unshare("tmp/build", false);
 
     let summary = with_engine(&w, |engine| {
         engine.execute(vec![Checked::Execute(entry.clone())], true)
@@ -816,6 +828,7 @@ fn a_permission_failure_is_removed_with_podman_unshare() {
     };
     assert!(note.as_deref().unwrap().contains("podman unshare"));
     assert!(w.exists("tmp/build/other"), "a dry run removes nothing");
+    assert!(w.podman.log().contains(&w.unshare("tmp/build", true)));
     assert!(!w.podman.log().contains(&unshare));
 
     let summary = with_engine(&w, |engine| {
@@ -836,14 +849,11 @@ fn a_permission_failure_is_removed_with_podman_unshare() {
 }
 
 #[test]
-fn a_podman_temporary_name_goes_to_podman_unshare_and_a_dry_run_runs_nothing() {
+fn a_podman_temporary_name_goes_to_podman_unshare_and_a_dry_run_only_checks() {
     let w = World::new();
     w.file("tmp/buildah-cache-7/layer", b"x");
     let entry = tree_entry(&w, "tmp/buildah-cache-7");
-    let unshare = format!(
-        "unshare rm -rf --one-file-system -- {}",
-        w.path("tmp/buildah-cache-7").display()
-    );
+    let unshare = w.unshare("tmp/buildah-cache-7", false);
     let summary = with_engine(&w, |engine| {
         engine.execute(vec![Checked::Execute(entry.clone())], true)
     });
@@ -851,6 +861,11 @@ fn a_podman_temporary_name_goes_to_podman_unshare_and_a_dry_run_runs_nothing() {
         summary.results[0].outcome,
         Outcome::Removed { .. }
     ));
+    assert!(
+        w.podman
+            .log()
+            .contains(&w.unshare("tmp/buildah-cache-7", true))
+    );
     assert!(!w.podman.log().contains(&unshare));
     assert!(w.history()[0].dry_run);
 
@@ -951,4 +966,9 @@ fn regroup_drops_and_adds_items_and_groups_again() {
     assert_eq!(ids.len(), 3);
     assert!(!ids.contains(&&item("a1").subject.id));
     assert!(ids.contains(&&item("a4").subject.id));
+}
+
+/// The answer of `harava internal-remove` in `podman unshare`: all removed.
+fn unshare_removal() -> serde_json::Value {
+    json!({"path": "/", "dry_run": false, "bytes": 0, "not_entered": [], "failed": []})
 }
