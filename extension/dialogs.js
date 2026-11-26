@@ -9,9 +9,15 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 
 import {hbox, label, vbox} from './rows.js';
 
+// The rows of all lists of a dialog, at most. The Shell builds each row as
+// widgets, so a list of some hundred removals stays a fixed size.
+const MAX_ROWS = 100;
+
 // lists: [{title, note, rows: [{title, size, detail}]}], in one scroll view.
+// After MAX_ROWS rows, a list shows "and N more" in place of its rows.
 function listView(lists) {
     const box = vbox('harava-dialog-list');
+    let left = MAX_ROWS;
     for (const list of lists) {
         if (list.title) {
             box.add_child(hbox('harava-dialog-list-header', [
@@ -19,7 +25,9 @@ function listView(lists) {
                 label(list.note ?? '', 'harava-dialog-list-note'),
             ]));
         }
-        for (const row of list.rows) {
+        const shown = list.rows.slice(0, left);
+        left -= shown.length;
+        for (const row of shown) {
             box.add_child(vbox('harava-dialog-row', [
                 hbox('harava-row-line', [
                     label(row.title, 'harava-row-name', {x_expand: true}),
@@ -28,6 +36,8 @@ function listView(lists) {
                 label(row.detail, 'harava-row-detail'),
             ]));
         }
+        if (shown.length < list.rows.length)
+            box.add_child(label(`and ${list.rows.length - shown.length} more`, 'harava-row-detail'));
     }
     return new St.ScrollView({
         style_class: 'harava-dialog-scroll',

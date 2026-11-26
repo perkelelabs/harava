@@ -198,6 +198,13 @@ export function suggestionRow(suggestion, on) {
     return item;
 }
 
+// The last row of a submenu that shows only a part of its list.
+export function moreRow(count) {
+    const item = staticItem('harava-row');
+    item.add_child(label(`and ${count} more`, 'harava-row-detail'));
+    return item;
+}
+
 const USAGE_NAMES = {
     podman_images: 'Podman images',
     podman_volumes: 'Podman volumes',

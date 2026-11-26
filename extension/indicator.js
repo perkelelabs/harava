@@ -21,7 +21,7 @@ import {
 } from './format.js';
 import {HaravaMissingError, isCancelled, runHarava, runHaravaJson} from './harava.js';
 import {
-    SpaceBar, StatColumn, button, hbox, iconButton, label, recentRow,
+    SpaceBar, StatColumn, button, hbox, iconButton, label, moreRow, recentRow,
     spacer, staticItem, suggestionRow, usageRow, vbox, wrap,
 } from './rows.js';
 
@@ -33,6 +33,8 @@ const PAUSE_CHOICES = [
     ['Until I resume', 'forever'],
 ];
 const RECENT_ROWS = 4;
+// The rows of a submenu, at most. The lists are the largest first.
+const MENU_ROWS = 20;
 const HISTORY_LIMIT = 500;
 const LEVEL_CLASSES = {warning: 'harava-warning', critical: 'harava-critical'};
 const HOME = GLib.get_home_dir();
@@ -58,6 +60,8 @@ class HaravaIndicator extends PanelMenu.Button {
         this._cleaning = false;
         this._dialog = null;
         this._source = null;
+        // For each submenu, the JSON of the list that its rows show.
+        this._submenuKeys = new Map();
         this._gicon = Gio.icon_new_for_string(`${extension.path}/icons/harava-symbolic.svg`);
 
         this._panelLabel = new St.Label({
@@ -413,7 +417,6 @@ class HaravaIndicator extends PanelMenu.Button {
               `${plural(count, 'place', 'places')}`
             : 'No suggested removals';
         item.setSensitive(count > 0);
-        item.menu.removeAll();
         const handlers = {
             remove: suggestion => this._decide(suggestion, 'remove'),
             keep: suggestion => this._decide(suggestion, 'keep'),
@@ -422,8 +425,7 @@ class HaravaIndicator extends PanelMenu.Button {
             open: suggestion => this._showInFileManager(suggestion.path,
                 suggestion.kind === 'item'),
         };
-        for (const suggestion of status.suggestions)
-            item.menu.addMenuItem(suggestionRow(suggestion, handlers));
+        this._fillSubmenu(item, status.suggestions, suggestion => suggestionRow(suggestion, handlers));
     }
 
     _showUsage(status) {
@@ -434,13 +436,27 @@ class HaravaIndicator extends PanelMenu.Button {
             ? `Where is the rest? ${formatBytes(bytes)} in ${plural(count, 'place', 'places')}`
             : 'Where is the rest? Scan to find out';
         item.setSensitive(count > 0);
-        item.menu.removeAll();
         const handlers = {
             open: entry => this._showInFileManager(entry.path, false),
             addRoot: entry => this._addRoot(entry),
         };
-        for (const entry of status.usage)
-            item.menu.addMenuItem(usageRow(entry, handlers));
+        this._fillSubmenu(item, status.usage, entry => usageRow(entry, handlers));
+    }
+
+    // Builds the rows of a submenu again only when its list changed, not at
+    // each read of the status. The rows hold no text that depends on the
+    // time. A long list ends with "and N more".
+    _fillSubmenu(item, list, buildRow) {
+        const key = JSON.stringify(list);
+        if (this._submenuKeys.get(item) === key)
+            return;
+        this._submenuKeys.delete(item);
+        item.menu.removeAll();
+        for (const entry of list.slice(0, MENU_ROWS))
+            item.menu.addMenuItem(buildRow(entry));
+        if (list.length > MENU_ROWS)
+            item.menu.addMenuItem(moreRow(list.length - MENU_ROWS));
+        this._submenuKeys.set(item, key);
     }
 
     _showRecent(status, now) {

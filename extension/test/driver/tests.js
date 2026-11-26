@@ -469,6 +469,31 @@ const TESTS = [
         expect('actions', actions(), [`keep ${WORKTREES}`]);
     }],
 
+    ['long lists show a fixed number of rows, and a read of the same list builds no rows', async driver => {
+        setScenario('many');
+        const submenu = await openSubmenu(driver, /^Suggested removals/);
+        const suggestionRows = () => [...descendants(submenu)]
+            .filter(actor => actor.has_style_class_name?.('harava-suggestion'));
+        const rows = suggestionRows();
+        expect('rows in the submenu', rows.length, 20);
+        findLabel(submenu, 'and 14 more');
+        await ind().refresh();
+        expectTrue('the same list keeps its rows', suggestionRows()[0] === rows[0]);
+
+        await clickButton(driver, row(submenu, 'run-* (120)'), 'Remove all 120');
+        const dialog = await waitForDialog('remove the group');
+        expect('title', dialogContent(dialog).title, 'Remove 120 similar items, 120 MB?');
+        expect('rows in the dialog', [...descendants(dialog)]
+            .filter(actor => actor.has_style_class_name?.('harava-dialog-row')).length, 100);
+        findLabel(dialog, 'and 20 more');
+        await choose(driver, dialog, 'Cancel');
+
+        setScenario('ok');
+        await ind().refresh();
+        expectTrue('a new list builds new rows', suggestionRows()[0] !== rows[0]);
+        expect('actions', actions(), []);
+    }],
+
     ['Keep 7d of a group keeps the shown members for 7 days', async driver => {
         const submenu = await openSubmenu(driver, /^Suggested removals/);
         await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Keep 7d');

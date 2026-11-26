@@ -42,6 +42,8 @@ The extension reads `harava status` when the menu opens and every 10 minutes.
 
 The menu closes the choice rows of "Change", "Pause" and `...` when it closes.
 
+The lists have a limit, so that a long list does not make thousands of widgets in the Shell. "Suggested removals" and "Where is the rest?" show at most 20 rows, and a dialog shows at most 100 rows. Then a line tells how many more there are. The title of a dialog and the sums of the history groups count all items. The menu builds the rows of a submenu again only when its list changed, not at each read of the status.
+
 ### Decisions on suggestions
 
 The commands are in [status.md](status.md), "Commands for decisions".
@@ -49,7 +51,7 @@ The commands are in [status.md](status.md), "Commands for decisions".
 | Row button | Command |
 |---|---|
 | "Remove" of an item | Only when the item has an `action`. A dialog asks. Then `harava remove <ID>`. |
-| "Remove all N" of a group | Only when each member has an `action`. A dialog shows the members and asks. "Remove these N" runs `harava remove <MEMBER_ID>...` with the members that the dialog showed. |
+| "Remove all N" of a group | Only when each member has an `action`. A dialog shows the members and asks. "Remove these N" runs `harava remove <MEMBER_ID>...` with all members of the status that the menu showed, also the members after the limit of the dialog. |
 | "Remove now and later" | Only when `group_decision` is `true`. `harava remove --standing <GROUP_ID> <MEMBER_ID>...`. For a single item, the two IDs are the ID of the item. |
 | "Keep" of an item | `harava keep <ID>`, with no dialog. With `group_decision`, a dialog offers "Keep this item" and "Keep now and later". |
 | "Keep all N" of a group | A dialog offers "Keep these N" (`harava keep <MEMBER_ID>...`) and "Keep now and later" (`harava keep --standing <GROUP_ID>`). |
