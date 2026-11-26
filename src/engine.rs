@@ -32,10 +32,11 @@ use crate::config::{Config, Root};
 use crate::fsops::{self, DirVisit, RemoveOptions};
 use crate::gocache;
 use crate::model::{
-    Action, Class, HistoryEntry, ItemId, Plan, PlanEntry, Suggestion, SuggestionKind, UsageEntry,
-    group_suggestions,
+    Action, Class, HistoryEntry, ItemId, Plan, PlanEntry, Reason, Suggestion, SuggestionKind,
+    UsageEntry, group_suggestions,
 };
-use crate::podman::{self, Findings, Inventory};
+use crate::podman::{self, Findings, Inventory, PodmanError};
+use crate::run::RunError;
 use crate::state::{self, RunLock};
 use crate::usage::{self, UsageOptions};
 use crate::worktree::{self, Assessor, BranchOutcome};
@@ -123,6 +124,14 @@ pub struct Engine<'a> {
     /// The error text when podman is not installed or failed.
     inventory: Result<Inventory, String>,
     bind_sources: Vec<PathBuf>,
+    /// The error when podman is installed but failed: then the bind mounts
+    /// of the running containers are unknown. It stays for the run, also
+    /// when a later check works.
+    containers_unknown: Option<String>,
+    /// The error when `go` is installed but `go env` failed: then the Go
+    /// build cache of `go` can be any directory with its signature. It stays
+    /// for the run.
+    go_cache_unknown: Option<String>,
     /// The real Go build cache, the Go module cache, the podman storage and
     /// the podman volumes, canonical. Only their own tool cleans them, also
     /// when a root holds them.
@@ -155,6 +164,8 @@ impl<'a> Engine<'a> {
             held: HeldFiles::new(HashSet::new()),
             inventory: Err(String::new()),
             bind_sources: Vec::new(),
+            containers_unknown: None,
+            go_cache_unknown: None,
             tool_storage: Vec::new(),
             assessor: Assessor::new(&ctx.runner, config, ctx.now)?,
             current_podman: OnceCell::new(),
@@ -168,7 +179,9 @@ impl<'a> Engine<'a> {
     /// and the locations of the tool storage. `clean` calls it between a
     /// long plan and the removals. The new values add to the old ones: an
     /// item that a process or a container used at the time of the plan stays
-    /// kept, also when podman fails now.
+    /// kept, also when podman fails now. A failed check of the processes,
+    /// of podman or of `go` stops the affected automatic removals for the
+    /// rest of the run (see [`Engine::fail_closed`]).
     pub fn refresh(&mut self) -> anyhow::Result<()> {
         let (ctx, runner) = (self.ctx, &self.ctx.runner);
         self.keep_ids.extend(
@@ -177,7 +190,14 @@ impl<'a> Engine<'a> {
                 .map(|keep| keep.id),
         );
         self.held.extend(classify::held_files(&ctx.proc_root));
-        self.inventory = Inventory::load(runner).map_err(|error| error.to_string());
+        self.inventory = Inventory::load(runner).map_err(|error| {
+            // Only a podman that is not installed has no containers.
+            if !matches!(error, PodmanError::Run(RunError::NotFound(_))) {
+                self.containers_unknown
+                    .get_or_insert_with(|| error.to_string());
+            }
+            error.to_string()
+        });
         if let Ok(inventory) = &self.inventory {
             self.bind_sources.extend(inventory.running_bind_sources());
             self.bind_sources.sort();
@@ -185,13 +205,20 @@ impl<'a> Engine<'a> {
         }
         self.current_podman = OnceCell::new();
 
-        let mut storage: Vec<PathBuf> = [
+        let mut storage = Vec::new();
+        for found in [
             gocache::locate(runner),
             gocache::locate_module_cache(runner),
-        ]
-        .into_iter()
-        .filter_map(|found| found.ok().flatten())
-        .collect();
+        ] {
+            match found {
+                Ok(path) => storage.extend(path),
+                Err(RunError::NotFound(_)) => {}
+                Err(error) => {
+                    self.go_cache_unknown
+                        .get_or_insert_with(|| error.to_string());
+                }
+            }
+        }
         if let Ok(inventory) = &self.inventory {
             storage.extend(inventory.image_records.parent().map(Path::to_path_buf));
             storage.extend(inventory.volumes.iter().filter_map(volume_directory));
@@ -232,6 +259,7 @@ impl<'a> Engine<'a> {
         // removes. They are not known names for the volume orphan rule.
         let mut removed_names = Vec::new();
         let no_paths = HashSet::new();
+        notes.extend(self.fail_closed_notes());
 
         for root in &self.config.roots {
             let scan = match classify::classify_root(root, &self.inputs(&no_paths)) {
@@ -253,7 +281,14 @@ impl<'a> Engine<'a> {
                 if let Ok(Some(link)) = worktree::Link::read(&dir) {
                     repositories.insert(link.repository);
                 }
-                match self.assessor.assess(&candidate.item) {
+                let verdict = match self.assessor.assess(&candidate.item) {
+                    Ok(worktree::Verdict::Remove(entry)) => match self.fail_closed(entry) {
+                        Fresh::Automatic(entry) => Ok(worktree::Verdict::Remove(entry)),
+                        Fresh::Suggestion(found) => Ok(worktree::Verdict::Suggest(found)),
+                    },
+                    other => other,
+                };
+                match verdict {
                     Ok(worktree::Verdict::Remove(entry)) => {
                         // `git worktree remove` removes the build output too.
                         automatic.retain(|inside| !is_below(inside, &dir));
@@ -348,14 +383,107 @@ impl<'a> Engine<'a> {
             Err(error) => notes.push(format!("Go build cache: {error}")),
         }
 
+        let mut automatic = Vec::new();
+        for entry in entries {
+            match self.fail_closed(entry) {
+                Fresh::Automatic(entry) => automatic.push(entry),
+                Fresh::Suggestion(found) => suggestions.push(found),
+            }
+        }
         Scan {
             plan: Plan {
                 created: self.ctx.now,
-                entries,
+                entries: automatic,
             },
             suggestions: group_suggestions(suggestions, self.ctx.now),
             notes,
         }
+    }
+
+    /// The entry, or a suggestion when a failed check of this run cannot
+    /// exclude that the item is in use or is the storage of a tool (fail
+    /// closed, ADR 0002):
+    ///
+    /// - podman is installed but failed: the bind mounts of the running
+    ///   containers are unknown, thus no tree and no worktree. The
+    ///   suggestion has no action, because `remove` also refuses it.
+    /// - `go env` failed: no directory with the Go build cache signature.
+    /// - The processes cannot be read: nothing, other than `go clean
+    ///   -cache`, which `go` does safely. The classifier makes its own
+    ///   entries suggestions already.
+    fn fail_closed(&self, entry: PlanEntry) -> Fresh {
+        let mut action = Some(entry.action.clone());
+        let (reason, hint) = if let Some(hint) = self.containers_unknown_for(&entry.action) {
+            action = None;
+            (Reason::ContainersUnknown, hint)
+        } else if let Some(error) = self
+            .go_cache_unknown
+            .as_ref()
+            .filter(|_| entry.reason == Reason::GoBuildCache)
+        {
+            (
+                Reason::GoCacheUnknown,
+                format!("harava cannot find the Go build cache that only go cleans: {error}"),
+            )
+        } else if let Some(problem) = self
+            .held
+            .problem()
+            .filter(|_| entry.action != Action::GoCleanCache)
+        {
+            (
+                Reason::ProcessesUnknown,
+                format!("harava cannot see which files running processes use: {problem}"),
+            )
+        } else {
+            return Fresh::Automatic(entry);
+        };
+        let mut suggestion =
+            Suggestion::item(entry.subject, entry.class, reason, action, self.ctx.now);
+        suggestion.group_decision = false;
+        suggestion.hint = Some(hint);
+        Fresh::Suggestion(suggestion)
+    }
+
+    /// The reason to refuse a removal of a tree or a worktree when podman
+    /// failed in this run: a running container can mount the item, and the
+    /// keep rule for container mounts cannot see it.
+    fn containers_unknown_for(&self, action: &Action) -> Option<String> {
+        let tree = matches!(
+            action,
+            Action::RemoveTree { .. }
+                | Action::PodmanUnshareRm { .. }
+                | Action::RemoveWorktree { .. }
+        );
+        let error = self.containers_unknown.as_ref().filter(|_| tree)?;
+        Some(format!(
+            "harava cannot see the bind mounts of the running containers: {error}"
+        ))
+    }
+
+    /// One note for each failed check that stops automatic removals in this
+    /// run.
+    fn fail_closed_notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.containers_unknown.is_some() {
+            notes.push(
+                "the bind mounts of the running containers are unknown: no directory or \
+                 worktree is removed automatically in this run"
+                    .to_owned(),
+            );
+        }
+        if let Some(error) = &self.go_cache_unknown {
+            notes.push(format!(
+                "the Go build cache of go is unknown ({error}): no directory with the \
+                 signature of a Go build cache is removed automatically in this run"
+            ));
+        }
+        if let Some(problem) = self.held.problem() {
+            notes.push(format!(
+                "harava cannot see which files running processes use ({problem}): nothing \
+                 is removed automatically in this run, other than the Go build cache"
+            ));
+        }
+        notes
     }
 
     /// True when the path is the real Go build cache or the podman storage,
@@ -446,8 +574,14 @@ impl<'a> Engine<'a> {
             }
             action => self.fresh(action, &planned.subject.id)?,
         };
-        let Fresh::Automatic(fresh) = fresh else {
-            return Err("it is no longer removed automatically: it is a suggestion now".into());
+        let fresh = match fresh {
+            Fresh::Automatic(fresh) => fresh,
+            Fresh::Suggestion(found) => {
+                return Err(format!(
+                    "it is no longer removed automatically: it is a suggestion now ({})",
+                    found.reason_text
+                ));
+            }
         };
         if fresh.subject.id != planned.subject.id {
             return Err("a different item has its place now".into());
@@ -467,7 +601,8 @@ impl<'a> Engine<'a> {
     /// Examines a suggestion again, for `remove`. It gives a manual entry
     /// when the item is still a suggestion (or a rule now removes it
     /// automatically), has the same ID and the same removal, and is not newer
-    /// than shown. The error text tells why the item is skipped.
+    /// than shown. A tree or a worktree is refused when podman failed in
+    /// this run. The error text tells why the item is skipped.
     pub fn recheck_suggestion(&self, shown: &Suggestion) -> Result<PlanEntry, String> {
         let Some(action) = &shown.action else {
             return Err(shown
@@ -475,6 +610,9 @@ impl<'a> Engine<'a> {
                 .clone()
                 .unwrap_or_else(|| "harava does not remove it itself".into()));
         };
+        if let Some(why) = self.containers_unknown_for(action) {
+            return Err(why);
+        }
         let (subject, class, reason, fresh_action, hint) =
             match self.fresh(action, &shown.subject.id)? {
                 Fresh::Automatic(entry) => (
@@ -560,7 +698,7 @@ impl<'a> Engine<'a> {
                     .current_podman
                     .get_or_init(|| self.podman_findings(&BTreeSet::new()));
                 if let Some(entry) = findings.entries.iter().find(|e| e.subject.id == *id) {
-                    return Ok(Fresh::Automatic(entry.clone()));
+                    return Ok(self.fail_closed(entry.clone()));
                 }
                 if let Some(found) = findings.suggestions.iter().find(|s| s.subject.id == *id) {
                     return Ok(Fresh::Suggestion(found.clone()));
@@ -581,7 +719,7 @@ impl<'a> Engine<'a> {
         let mut verdict = classify(&HashSet::new())?;
         if let Verdict::Worktree(candidate) = &verdict {
             match self.assessor.assess(&candidate.item) {
-                Ok(worktree::Verdict::Remove(entry)) => return Ok(Fresh::Automatic(entry)),
+                Ok(worktree::Verdict::Remove(entry)) => return Ok(self.fail_closed(entry)),
                 Ok(worktree::Verdict::Suggest(found)) => return Ok(Fresh::Suggestion(found)),
                 Ok(worktree::Verdict::Nothing) => {
                     return Err("no worktree rule applies to it now".into());
@@ -590,7 +728,7 @@ impl<'a> Engine<'a> {
             }
         }
         match verdict {
-            Verdict::Automatic(entry) => Ok(Fresh::Automatic(entry)),
+            Verdict::Automatic(entry) => Ok(self.fail_closed(entry)),
             Verdict::Suggestion(found) => Ok(Fresh::Suggestion(found)),
             Verdict::Worktree(_) => Err("harava cannot examine the worktree".into()),
             Verdict::Kept(kept) => Err(format!("it is kept: {}", kept.reason.text())),

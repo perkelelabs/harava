@@ -108,7 +108,8 @@ impl World {
     }
 
     /// A Go build cache of 64K at this path below home, and a fake `go`
-    /// that gives it for `go env GOCACHE`.
+    /// that gives it for `go env GOCACHE`, and `~/go/pkg/mod` for `go env
+    /// GOMODCACHE`.
     fn set_gocache(&self, relative: &str) {
         self.file(&format!("{relative}/README"), GO_README.as_bytes())
             .file(&format!("{relative}/0a/0a1b-d"), &[7u8; 64 << 10]);
@@ -119,11 +120,13 @@ impl World {
                 "printf '%s\\n' \"$*\" >> '{}'\n\
                  case \"$*\" in\n\
                  'env GOCACHE') echo '{}' ;;\n\
+                 'env GOMODCACHE') echo '{}' ;;\n\
                  'clean -cache') ;;\n\
                  *) exit 2 ;;\n\
                  esac\n",
                 self.base.join("go.log").display(),
-                self.path(relative).display()
+                self.path(relative).display(),
+                self.path("go/pkg/mod").display()
             ),
         );
     }
@@ -156,13 +159,22 @@ impl World {
             .json("unshare *", unshare_removal());
         podman.runner();
         let path = env::join_paths([self.bin.as_path(), podman.bin_dir()]).unwrap();
+        self.set_path(path);
+        self.podman = podman;
+    }
+
+    /// A `PATH` with no podman: podman is not installed.
+    fn without_podman(&mut self) {
+        self.set_path(self.bin.clone().into_os_string());
+    }
+
+    fn set_path(&mut self, path: std::ffi::OsString) {
         self.ctx.runner = Runner::new()
             .with_path(path)
             .with_env("GIT_CONFIG_GLOBAL", "/dev/null")
             .with_env("GIT_CONFIG_NOSYSTEM", "1")
             .with_env("GIT_CEILING_DIRECTORIES", &self.base)
             .with_env("GH_TOKEN", "");
-        self.podman = podman;
     }
 
     /// A fake `gh`: each branch in `merged` has a merged pull request with
@@ -832,14 +844,182 @@ fn the_real_go_build_cache_in_a_root_goes_only_through_go() {
     assert_eq!(scan.items().count(), 0, "{:#?}", scan.suggestions);
 }
 
+/// A podman that lists one container but cannot inspect it.
+fn failing_podman(w: &World) -> FakePodman {
+    FakePodman::new()
+        .json("info --format json", fake::info(&w.base))
+        .json("volume ls --format json", json!([]))
+        .json("image ls --format json", json!([]))
+        .text(
+            "ps --all --quiet --no-trunc",
+            &format!("{}\n", fake::id('c')),
+        )
+        .fail("container inspect *", 125, "Error: no such container")
+}
+
+/// The suggested item with this name in the last scan.
+fn suggested(w: &World, name: &str) -> Suggestion {
+    let scan = state::load_last_scan(&w.ctx.paths).unwrap().unwrap();
+    scan.items()
+        .find(|item| item.subject.name == name)
+        .unwrap_or_else(|| panic!("no suggestion {name}: {:#?}", scan.suggestions))
+        .clone()
+}
+
 #[test]
-fn a_podman_failure_is_a_note_and_the_roots_are_still_examined() {
+fn a_podman_failure_is_a_note_and_the_roots_give_only_suggestions() {
     let mut w = World::new();
     w.set_podman(FakePodman::new().fail("info --format json", 125, "Error: no storage"));
     w.file("tmp/tmpk2j4h1x9/x", b"x");
     let output = w.run("harava clean").unwrap();
     assert!(output.contains("Note: podman:"), "{output}");
+    assert!(
+        output.contains("the bind mounts of the running containers are unknown"),
+        "{output}"
+    );
+    // Only the Go build cache, which go removes.
+    assert!(output.contains("Dry run: 1 item"), "{output}");
+    let item = suggested(&w, "tmpk2j4h1x9");
+    assert_eq!(item.reason, Reason::ContainersUnknown);
+    assert_eq!(item.action, None);
+    assert!(item.hint.unwrap().contains("no storage"));
+}
+
+#[test]
+fn a_podman_that_is_not_installed_allows_the_removals_of_trees() {
+    let mut w = World::new();
+    w.without_podman();
+    w.file("tmp/tmpk2j4h1x9/x", b"x");
+    let output = w.run("harava clean").unwrap();
+    assert!(output.contains("is not installed"), "{output}");
+    assert!(!output.contains("bind mounts"), "{output}");
+    assert!(
+        !output.contains("Go build cache of go is unknown"),
+        "{output}"
+    );
     assert!(output.contains("Dry run: 2 items"), "{output}");
+}
+
+#[test]
+fn a_failing_podman_in_apply_mode_removes_no_tree_and_no_worktree() {
+    let mut w = World::new();
+    let main = w.repository();
+    let head = w.worktree(&main, "feature-x");
+    w.gh(&[("feature-x", &head)]);
+    w.file("tmp/tmpk2j4h1x9/x", b"x")
+        .file("tmp/buildah-cache-1000/layer/x", b"x");
+    let podman = failing_podman(&w);
+    w.set_podman(podman);
+    w.run("harava config set mode apply").unwrap();
+    let output = w.run("harava clean").unwrap();
+    assert!(output.contains("Removed 1 item"), "{output}");
+    assert!(w.log("go.log").contains("clean -cache"));
+    for kept in [
+        "tmp/tmpk2j4h1x9/x",
+        "tmp/buildah-cache-1000/layer/x",
+        "tmp/feature-x/feature-x.txt",
+    ] {
+        assert!(w.exists(kept), "{kept} must stay");
+    }
+    assert!(w.branch_exists(&main, "feature-x"));
+    assert!(
+        !w.podman
+            .log()
+            .iter()
+            .any(|line| line.starts_with("unshare"))
+    );
+    for name in ["tmpk2j4h1x9", "buildah-cache-1000", "feature-x"] {
+        let item = suggested(&w, name);
+        assert_eq!(item.reason, Reason::ContainersUnknown, "{name}");
+        assert_eq!(item.action, None, "{name}");
+    }
+}
+
+#[test]
+fn approve_and_remove_skip_trees_when_podman_fails_after_the_plan() {
+    let mut w = World::new();
+    let main = w.standard_tree();
+    w.run("harava clean").unwrap();
+    let plan_id = w.pending().plan_id.unwrap();
+    let notes = suggestion_id(&w, "notes");
+    let podman = failing_podman(&w);
+    w.set_podman(podman);
+
+    let output = w.run(&format!("harava approve --plan {plan_id}")).unwrap();
+    assert!(
+        output.contains("Skipped ~/tmp/tmpk2j4h1x9: it is no longer removed automatically"),
+        "{output}"
+    );
+    assert!(
+        output.contains("bind mounts of running containers"),
+        "{output}"
+    );
+    for file in STANDARD_FILES {
+        assert!(w.exists(file), "{file} must stay");
+    }
+    assert!(w.branch_exists(&main, "feature-x"));
+
+    let output = w.run(&format!("harava remove {notes}")).unwrap();
+    assert!(
+        output.contains("Skipped ~/tmp/notes: harava cannot see the bind mounts"),
+        "{output}"
+    );
+    assert!(w.exists("tmp/notes/todo.txt"));
+}
+
+#[test]
+fn a_go_build_cache_in_a_root_is_a_suggestion_when_go_env_fails() {
+    let w = World::new();
+    write_script(
+        &w.bin,
+        "go",
+        "echo 'go: cannot read the config' >&2\nexit 1\n",
+    );
+    w.file("tmp/gobuild/README", GO_README.as_bytes())
+        .file("tmp/gobuild/0a/0a1b-d", &[7u8; 100]);
+    let output = w.run("harava clean").unwrap();
+    assert!(
+        output.contains("the Go build cache of go is unknown"),
+        "{output}"
+    );
+    assert!(w.pending().entries.is_empty(), "{:#?}", w.pending().entries);
+    let item = suggested(&w, "gobuild");
+    assert_eq!(item.reason, Reason::GoCacheUnknown);
+    assert!(matches!(item.action, Some(Action::RemoveTree { .. })));
+    assert!(w.exists("tmp/gobuild/README"));
+}
+
+#[test]
+fn unreadable_processes_make_the_worktree_and_podman_removals_suggestions() {
+    let mut w = World::new();
+    let main = w.standard_tree();
+    fs::remove_dir_all(w.base.join("proc")).unwrap();
+    let output = w.run("harava clean").unwrap();
+    assert!(
+        output.contains("harava cannot see which files running processes use"),
+        "{output}"
+    );
+    let pending = w.pending();
+    let actions: Vec<&Action> = pending.entries.iter().map(|entry| &entry.action).collect();
+    assert_eq!(actions, vec![&Action::GoCleanCache]);
+    let worktree = suggested(&w, "feature-x");
+    assert_eq!(worktree.reason, Reason::ProcessesUnknown);
+    assert!(matches!(
+        worktree.action,
+        Some(Action::RemoveWorktree {
+            delete_branch: true,
+            ..
+        })
+    ));
+    let image = state::load_last_scan(&w.ctx.paths)
+        .unwrap()
+        .unwrap()
+        .items()
+        .find(|item| matches!(item.action, Some(Action::PodmanImageRm { .. })))
+        .cloned()
+        .expect("the dangling image is a suggestion");
+    assert_eq!(image.reason, Reason::ProcessesUnknown);
+    assert!(w.branch_exists(&main, "feature-x"));
 }
 
 /// An engine for the tests below.

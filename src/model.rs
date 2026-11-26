@@ -112,6 +112,8 @@ pub enum Reason {
     MainRepository,
     LinkedWorktree,
     ProcessesUnknown,
+    ContainersUnknown,
+    GoCacheUnknown,
     IgnoredRepository,
     HiddenChange,
     GitRepository,
@@ -152,6 +154,8 @@ impl Reason {
             | MainRepository
             | LinkedWorktree
             | ProcessesUnknown
+            | ContainersUnknown
+            | GoCacheUnknown
             | IgnoredRepository
             | HiddenChange
             | GitRepository
@@ -215,6 +219,8 @@ impl Reason {
             MainRepository => "main repository of linked worktrees",
             LinkedWorktree => "is or holds a linked git worktree",
             ProcessesUnknown => "the running processes cannot be read",
+            ContainersUnknown => "the bind mounts of running containers cannot be read",
+            GoCacheUnknown => "go env fails, thus the Go build cache of go is unknown",
             IgnoredRepository => "an ignored directory in the worktree holds a git repository",
             HiddenChange => "a file is marked skip-worktree or assume-unchanged",
             GitRepository => "holds a git repository",
