@@ -227,6 +227,7 @@ dependencies = [
  "clap",
  "globset",
  "jiff",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
