@@ -35,7 +35,7 @@ use crate::model::{
 };
 use crate::paths::Paths;
 
-pub use history::{FreedSums, append_history, freed_sums, read_history};
+pub use history::{FreedSums, History, append_history, freed_sums, load_history, read_history};
 pub use lock::RunLock;
 
 /// The schema version of the JSON state files.

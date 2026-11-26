@@ -112,8 +112,8 @@ The state files are in `~/.local/state/harava/` (or `$XDG_STATE_HOME/harava/`). 
 | `lock` | The lock file. It contains the process ID of the run that holds the lock. |
 
 - Each JSON file has a `version` field. The lines of `history.jsonl` are the history entry of [status.md](status.md), and the format version of status.md applies to them.
-- harava writes the JSON files with `fsops::write_atomic`, so a reader never sees a part of a file. It adds lines at the end of `history.jsonl`. When this write fails, for example because the disk is full, harava removes the part of a line that it wrote.
-- When a file does not exist, the state is empty. When a file or a history line is not valid, the command stops with a message that names the file and the line. harava does not change or remove that file.
+- harava writes the JSON files with `fsops::write_atomic`, so a reader never sees a part of a file. It adds lines at the end of `history.jsonl`. When this write fails, for example because the disk is full, harava removes the part of a line that it wrote. When the file does not end with a line end, because a crash cut the last line, the new lines start on a new line.
+- When a file does not exist, the state is empty. When a file is not valid, the command stops with a message that names the file. A line of `history.jsonl` that is not valid, for example a line that a crash cut, is skipped with a note on standard error that names the line, so that `status` and `history` still work. harava does not change or remove that file.
 - A keep decision with an end time in the past has no effect. It goes out of `keep.json` at the next `keep` or `unkeep`.
 - `harava status` does not show a suggestion that a keep decision or a standing "keep" rule covers. Then it groups the other suggestions again.
 - `harava history --limit N` and the `recent` field of `harava status` read only the end of `history.jsonl`. The freed sums read the whole file, one line at a time.

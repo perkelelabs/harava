@@ -2,10 +2,13 @@
 //!
 //! The lines are the history entry object of docs/status.md, with no version
 //! field of their own: the format version of docs/status.md applies. A
-//! reader refuses a line that is not valid, and names its line number.
+//! reader skips a line that is not valid, for example a line that a crash
+//! cut, with a note that names its line number. It does not change the
+//! file.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use anyhow::Context;
@@ -30,10 +33,23 @@ pub fn append_history(paths: &Paths, entries: &[HistoryEntry]) -> anyhow::Result
         serde_json::to_writer(&mut text, entry)?;
         text.push(b'\n');
     }
-    let append = || -> io::Result<()> {
+    let mut append = || -> io::Result<()> {
         fs::create_dir_all(paths.state_dir())?;
-        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&path)?;
         let length = file.metadata()?.len();
+        if length > 0 {
+            let mut last = [0];
+            file.read_exact_at(&mut last, length - 1)?;
+            if last != *b"\n" {
+                // A crash cut the last line. The new entries start on a new
+                // line, so that they stay valid.
+                text.insert(0, b'\n');
+            }
+        }
         let result = file.write_all(&text).and_then(|()| file.sync_data());
         if result.is_err() {
             // A full disk can write a part of a line. Remove the part, so that
@@ -46,33 +62,53 @@ pub fn append_history(paths: &Paths, entries: &[HistoryEntry]) -> anyhow::Result
 }
 
 /// The history, the newest first. With `limit`, only the newest `limit`
-/// entries; then only the end of the file is read.
+/// lines; then only the end of the file is read. A line that is not valid is
+/// skipped, with a note on standard error.
 pub fn read_history(paths: &Paths, limit: Option<usize>) -> anyhow::Result<Vec<HistoryEntry>> {
+    let history = load_history(paths, limit)?;
+    print_notes(&history.notes);
+    Ok(history.entries)
+}
+
+/// The entries of the history, and a note for each line that is not valid.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct History {
+    /// The newest first.
+    pub entries: Vec<HistoryEntry>,
+    pub notes: Vec<String>,
+}
+
+/// [`read_history`], with the notes for the caller.
+pub fn load_history(paths: &Paths, limit: Option<usize>) -> anyhow::Result<History> {
     let path = paths.history_file();
+    let mut history = History::default();
     let Some(mut file) = open(&path)? else {
-        return Ok(Vec::new());
+        return Ok(history);
     };
     let Some(limit) = limit else {
-        let mut entries = Vec::new();
-        for_each_entry(&path, file, |entry| entries.push(entry))?;
-        entries.reverse();
-        return Ok(entries);
+        history.notes = for_each_entry(&path, file, |entry| history.entries.push(entry))?;
+        history.entries.reverse();
+        return Ok(history);
     };
     let lines = tail_lines(&mut file, limit, TAIL_BLOCK)
         .with_context(|| format!("cannot read {}", path.display()))?;
-    lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| {
-            serde_json::from_slice(line).with_context(|| {
-                format!(
-                    "{}: line {} from the end is not a valid history entry",
-                    path.display(),
-                    index + 1
-                )
-            })
-        })
-        .collect()
+    for (index, line) in lines.iter().enumerate() {
+        match serde_json::from_slice(line) {
+            Ok(entry) => history.entries.push(entry),
+            Err(_) => history.notes.push(format!(
+                "{}: line {} from the end is not a valid history entry: harava skips it",
+                path.display(),
+                index + 1
+            )),
+        }
+    }
+    Ok(history)
+}
+
+fn print_notes(notes: &[String]) {
+    for note in notes {
+        eprintln!("harava: note: {note}");
+    }
 }
 
 /// The sums of the removals. Dry run lines are not included.
@@ -101,7 +137,7 @@ pub fn freed_sums(
     let Some(file) = open(&path)? else {
         return Ok(sums);
     };
-    for_each_entry(&path, file, |entry| {
+    let notes = for_each_entry(&path, file, |entry| {
         if entry.dry_run {
             return;
         }
@@ -111,6 +147,7 @@ pub fn freed_sums(
         }
         sums.since = Some(sums.since.map_or(entry.time, |since| since.min(entry.time)));
     })?;
+    print_notes(&notes);
     Ok(sums)
 }
 
@@ -123,22 +160,28 @@ fn open(path: &Path) -> anyhow::Result<Option<File>> {
 }
 
 /// Calls `f` for each entry, the oldest first. Empty lines are skipped.
-fn for_each_entry(path: &Path, file: File, mut f: impl FnMut(HistoryEntry)) -> anyhow::Result<()> {
+/// Returns a note for each line that is not valid.
+fn for_each_entry(
+    path: &Path,
+    file: File,
+    mut f: impl FnMut(HistoryEntry),
+) -> anyhow::Result<Vec<String>> {
+    let mut notes = Vec::new();
     for (index, line) in BufReader::new(file).split(b'\n').enumerate() {
         let line = line.with_context(|| format!("cannot read {}", path.display()))?;
         if line.trim_ascii().is_empty() {
             continue;
         }
-        let entry = serde_json::from_slice(&line).with_context(|| {
-            format!(
-                "{}: line {} is not a valid history entry",
+        match serde_json::from_slice(&line) {
+            Ok(entry) => f(entry),
+            Err(_) => notes.push(format!(
+                "{}: line {} is not a valid history entry: harava skips it",
                 path.display(),
                 index + 1
-            )
-        })?;
-        f(entry);
+            )),
+        }
     }
-    Ok(())
+    Ok(notes)
 }
 
 /// The last `count` lines that are not empty, the newest first. Reads blocks
@@ -274,28 +317,59 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_line_is_reported_with_its_number_and_kept() {
+    fn a_corrupt_line_is_skipped_with_a_note_and_kept() {
         let (_dir, paths) = home();
-        append_history(&paths, &[entry("2026-11-25T10:00:00Z", 1, false)]).unwrap();
+        let first = entry("2026-11-25T10:00:00Z", 1, false);
+        let second = entry("2026-11-25T11:00:00Z", 2, false);
+        append_history(&paths, std::slice::from_ref(&first)).unwrap();
         let mut file = OpenOptions::new()
             .append(true)
             .open(paths.history_file())
             .unwrap();
         file.write_all(b"{\"time\": \"broken\n").unwrap();
-        append_history(&paths, &[entry("2026-11-25T11:00:00Z", 2, false)]).unwrap();
+        append_history(&paths, std::slice::from_ref(&second)).unwrap();
         let before = fs::read(paths.history_file()).unwrap();
 
-        let error = format!("{:#}", read_history(&paths, None).unwrap_err());
-        assert!(error.contains("line 2 is not a valid"), "{error}");
-        let error = format!(
-            "{:#}",
-            freed_sums(&paths, time("2026-11-26T00:00:00Z"), &TimeZone::UTC).unwrap_err()
+        let all = load_history(&paths, None).unwrap();
+        assert_eq!(all.entries, [second.clone(), first.clone()]);
+        assert_eq!(all.notes.len(), 1, "{:?}", all.notes);
+        assert!(
+            all.notes[0].contains("line 2 is not a valid"),
+            "{:?}",
+            all.notes
         );
-        assert!(error.contains("line 2 is not a valid"), "{error}");
-        let error = format!("{:#}", read_history(&paths, Some(2)).unwrap_err());
-        assert!(error.contains("line 2 from the end"), "{error}");
-        assert_eq!(read_history(&paths, Some(1)).unwrap().len(), 1);
+        let tail = load_history(&paths, Some(2)).unwrap();
+        assert_eq!(tail.entries, std::slice::from_ref(&second));
+        assert!(
+            tail.notes[0].contains("line 2 from the end"),
+            "{:?}",
+            tail.notes
+        );
+        assert_eq!(read_history(&paths, Some(1)).unwrap(), [second]);
+        let sums = freed_sums(&paths, time("2026-11-26T00:00:00Z"), &TimeZone::UTC).unwrap();
+        assert_eq!(sums.total_bytes, 3);
         assert_eq!(fs::read(paths.history_file()).unwrap(), before);
+    }
+
+    #[test]
+    fn an_append_after_a_torn_line_starts_a_new_line() {
+        let (_dir, paths) = home();
+        let first = entry("2026-11-25T10:00:00Z", 1, false);
+        let second = entry("2026-11-25T11:00:00Z", 2, false);
+        append_history(&paths, std::slice::from_ref(&first)).unwrap();
+        // A crash stopped a write in the middle of a line.
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(paths.history_file())
+            .unwrap();
+        file.write_all(b"{\"time\": \"2026-11-25T10:3").unwrap();
+        append_history(&paths, std::slice::from_ref(&second)).unwrap();
+
+        let text = fs::read_to_string(paths.history_file()).unwrap();
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(text.ends_with('\n'));
+        assert_eq!(read_history(&paths, None).unwrap(), [second.clone(), first]);
+        assert_eq!(read_history(&paths, Some(1)).unwrap(), [second]);
     }
 
     #[test]
