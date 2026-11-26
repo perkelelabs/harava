@@ -62,19 +62,35 @@ Files are removed only below a configured root. The only exception is the caches
 
 ## State files and the lock
 
-The state files are in `~/.local/state/harava/` (or `$XDG_STATE_HOME/harava/`). `paths::Paths` gives each location.
+The state files are in `~/.local/state/harava/` (or `$XDG_STATE_HOME/harava/`). `paths::Paths` gives each location. The module `state` reads and writes them.
 
 | File | Content |
 |---|---|
-| `suggestions.json` | The suggestions of the last scan. |
-| `history.jsonl` | One `HistoryEntry` for each line. |
+| `suggestions.json` | The last `scan` or `clean`: its end time, the size of its automatic plan (`reclaimable_bytes`) and its suggestions. |
+| `history.jsonl` | One `HistoryEntry` for each line, the oldest first. |
 | `pending.json` | The `Plan` of the last dry run. |
-| `keep.json` | Keep decisions from the menu, with their end dates. |
+| `keep.json` | Keep decisions from the menu: ID, name, path, and end time or no end. |
 | `usage.json` | The usage summary of the last scan. |
-| `pause` | The end time of a pause. |
-| `lock` | The lock file. |
+| `pause` | The end time of a pause, or `null` for a pause until `harava resume`. |
+| `lock` | The lock file. It contains the process ID of the run that holds the lock. |
 
-A run that classifies or changes state (`scan`, `clean`, `approve`, `remove`, `keep`) holds an exclusive lock on `lock`, so that two runs cannot occur at the same time. The state files are written with `fsops::write_atomic`, so a reader never sees a part of a file.
+- Each JSON file has a `version` field. The lines of `history.jsonl` are the history entry of [status.md](status.md), and the format version of status.md applies to them.
+- harava writes the JSON files with `fsops::write_atomic`, so a reader never sees a part of a file. It adds lines at the end of `history.jsonl`. When this write fails, for example because the disk is full, harava removes the part of a line that it wrote.
+- When a file does not exist, the state is empty. When a file or a history line is not valid, the command stops with a message that names the file and the line. harava does not change or remove that file.
+- A keep decision with an end time in the past has no effect. It goes out of `keep.json` at the next `keep` or `unkeep`.
+- `harava status` does not show a suggestion that a keep decision or a standing "keep" rule covers. Then it groups the other suggestions again.
+- `harava history --limit N` and the `recent` field of `harava status` read only the end of `history.jsonl`. The freed sums read the whole file, one line at a time.
+
+The commands `scan`, `clean`, `approve`, `remove`, `keep`, `unkeep` and `rule cancel` read, change and write state. Each of them holds an exclusive `flock` on `lock` (`state::RunLock`), so that two of these runs cannot occur at the same time. A second run stops immediately with the message "another harava run is active". `pause` and `resume` do not take the lock: they only replace or remove the `pause` file, and a pause must also work while a long `clean` runs.
+
+## Usage summary
+
+`usage::summarize` makes the usage summary ("Where is the rest?") for `usage.json`:
+
+- A row is a directory below `$HOME`, from depth 1 (directly in `$HOME`) to depth 3, with a size of 1G or more.
+- The rows do not overlap. When a directory has rows below it, its own row has only the bytes that are not in those rows. Thus the sum of the rows is the space that the rows show.
+- The walk stays on the file system of `$HOME`. It does not go into a mount point or into a directory on another device, for example sshfs or NFS. It does not follow symbolic links.
+- The walk does not go into the configured roots, and does not count them, because the scan examines them. The caller can exclude more directories, for example the Podman storage, and give the size of the Podman images and volumes as extra rows.
 
 ## External commands
 
