@@ -13,7 +13,7 @@
 - No AI features
 - The only network access is `gh` to read pull request state. Never send the user's identity, paths or file names to other services
 - Public repository: no host names, internal paths, internal project names or ticket numbers in code, tests, docs or commits. Defaults are generic (`~/tmp`); the paths of one machine go only to the user's config
-- Extension test runs happen in a nested GNOME Shell (`dbus-run-session -- gnome-shell --nested --wayland`). Reload the extension in the user's own session only with the user's OK
+- Extension test runs happen in an isolated headless GNOME Shell (`gnome-shell --headless` under `dbus-run-session`, with all XDG directories, `XDG_RUNTIME_DIR` and a keyfile GSettings backend in a temporary directory), because a nested shell opens a window in the user's session. Never install, enable or reload the extension in the user's own session without the user's OK
 - Keep `docs/` accurate when behaviour or commands change
 - Run tasks with `just` recipes (`just` lists them), not with the commands behind them. If a task you do more than once has no recipe, add one to the `justfile`
 - All Rust code is formatted with `cargo fmt` and passes `cargo clippy -- -D warnings`. Run `just fmt` before each commit: the lint workflow fails on unformatted files, and `just fmt-check` lists them
