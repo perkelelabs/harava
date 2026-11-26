@@ -6,7 +6,7 @@ The mtime of a directory changes only when an entry directly in it is added or r
 
 ## Decision
 
-- The age comes from the newest of the mtime and the ctime of each file. `tar x`, `wget`, `cp -a` and `rsync -a` keep an old mtime, so a file that was copied today can look old. The ctime is always the time of the copy, because no program can set it.
+- The age comes from the newest of the mtime and the ctime of each file and directory. `tar x`, `wget`, `cp -a` and `rsync -a` keep an old mtime, so a file that was copied today can look old. The ctime is always the time of the copy, because no program can set it.
 - An item with no files uses the mtime and ctime of the directory itself.
 
 ## Consequences

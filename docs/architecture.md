@@ -21,10 +21,10 @@ All modules are in one crate. `src/lib.rs` declares all of them, so that a new m
 | `report` | `src/report.rs` | The JSON output types `Status`, `HistoryReport`, `PendingReport`. | foundation |
 | `fsops` | `src/fsops.rs` | The safety core: the walk that measures an item, the remover, the mount table, atomic writes, free space. | foundation |
 | `run` | `src/run.rs` | Runs external commands (`gh`, `git`, `podman`, `go`) with captured output, environment overrides and a timeout. | foundation |
-| `classify` | `src/classify.rs` | The rules: keep rules, signatures, temporary names, suggestion conditions, process check. | classify |
-| `worktree` | `src/worktree.rs` | Linked git worktrees and the pull request state from `gh` (ADR 0004). | worktree |
-| `podman` | `src/podman.rs` | Podman images, containers and volumes. | podman and Go cache |
-| `gocache` | `src/gocache.rs` | The Go build cache of the user. | podman and Go cache |
+| `classify` | `src/classify.rs` | The rules: keep rules, signatures, temporary names, suggestion conditions, process check. See [rules.md](rules.md). | classify |
+| `worktree` | `src/worktree.rs` | Linked git worktrees and the pull request state from `gh` (ADR 0004). See [worktrees.md](worktrees.md). | worktree |
+| `podman` | `src/podman.rs` | Podman images, containers and volumes. See [containers.md](containers.md). | podman and Go cache |
+| `gocache` | `src/gocache.rs` | The Go build cache of the user. See [containers.md](containers.md). | podman and Go cache |
 | `state` | `src/state.rs` | The state files, the lock, the history, the pending plan, keep decisions and the pause. | state |
 | `usage` | `src/usage.rs` | The usage summary ("Where is the rest?"). | usage |
 | `engine` | `src/engine.rs` | Plan then execute: one path for all removals. | engine |
