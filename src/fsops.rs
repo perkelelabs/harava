@@ -404,6 +404,9 @@ pub struct RemoveOptions<'a> {
 pub struct Failure {
     pub path: PathBuf,
     pub error: String,
+    /// The system refused the access (`EACCES` or `EPERM`), for example
+    /// for a file that a subuid owns.
+    pub permission_denied: bool,
 }
 
 /// The result of [`remove_tree`].
@@ -548,13 +551,16 @@ impl Remover<'_> {
     fn empty_dir(&mut self, dir: BorrowedFd<'_>, path: &Path, node: &Node) -> bool {
         match Node::of_fd(dir) {
             Ok(opened) if opened.device == node.device && opened.inode == node.inode => {}
-            Ok(_) => return self.fail(path, "the directory changed during the removal"),
+            Ok(_) => {
+                let error = io::Error::other("the directory changed during the removal");
+                return self.fail(path, error);
+            }
             Err(error) => return self.fail(path, error),
         }
         if !self.removal.dry_run && node.permissions & 0o700 != 0o700 {
             let mode = Mode::from_bits_truncate(node.permissions | 0o700);
             if let Err(error) = rustix::fs::fchmod(dir, mode) {
-                return self.fail(path, error);
+                return self.fail(path, error.into());
             }
         }
         let names = match list_dir(dir) {
@@ -618,7 +624,7 @@ impl Remover<'_> {
                 AtFlags::empty()
             };
             if let Err(error) = rustix::fs::unlinkat(parent, name, flags) {
-                return self.fail(path, error);
+                return self.fail(path, error.into());
             }
         }
         // The link count goes down with each removed link, so also an entry
@@ -634,10 +640,11 @@ impl Remover<'_> {
     }
 
     /// Records a failure. Returns false, the value for "not removed".
-    fn fail(&mut self, path: &Path, error: impl std::fmt::Display) -> bool {
+    fn fail(&mut self, path: &Path, error: io::Error) -> bool {
         self.removal.failed.push(Failure {
             path: path.to_path_buf(),
             error: error.to_string(),
+            permission_denied: error.kind() == io::ErrorKind::PermissionDenied,
         });
         false
     }
@@ -1079,6 +1086,26 @@ mod tests {
         let item = measure(&t.path("root/empty"), &no_mounts()).unwrap();
         assert_eq!(item.newest_change, Some(change_time(&meta)));
         assert!(!item.unreadable);
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_opened_is_a_permission_failure() {
+        let t = tree();
+        t.file("root/item/locked/secret.txt", b"x");
+        t.file("root/item/other.txt", b"y");
+        let locked = t.path("root/item/locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_dir(&locked).is_ok() {
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            return; // root can read the directory: nothing to test
+        }
+        let removal = remove(&t.path("root/item"), &t.root(), &no_mounts()).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(removal.failed.len(), 1, "{removal:?}");
+        assert_eq!(removal.failed[0].path, locked);
+        assert!(removal.failed[0].permission_denied);
+        assert!(t.path("root/item/locked/secret.txt").exists());
+        assert!(!t.path("root/item/other.txt").exists());
     }
 
     #[test]
