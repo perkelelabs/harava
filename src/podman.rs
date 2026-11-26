@@ -1,8 +1,51 @@
 //! Podman images, containers and volumes: list them, classify them and
-//! remove them through `podman` only (B6, B11).
+//! remove them through `podman` only (ADR 0002). See docs/containers.md.
 //!
-//! Owner: the podman and Go cache area. All commands go through
-//! `run::Runner`; tests use a fake `podman` in `PATH`. Removal actions:
-//! `Action::PodmanImageRm`, `PodmanContainerRm`, `PodmanVolumeRm` (never
-//! `--force`) and `PodmanUnshareRm` for files that a subuid owns. The age of
-//! an image is the ctime of its directory in the image storage.
+//! The engine uses this module in four steps:
+//!
+//! 1. [`Inventory::load`] reads the images, containers and volumes from the
+//!    podman CLI. When podman is not installed or fails, it returns an error:
+//!    the caller shows it as a note and makes no podman entries.
+//! 2. [`Inventory::running_bind_sources`] gives the bind mount sources of the
+//!    running containers to the keep check of the classifier.
+//! 3. [`classify`] makes the automatic plan entries and the suggestions.
+//! 4. [`execute`] runs the podman action of one plan entry. In a dry run it
+//!    runs no command.
+//!
+//! [`usage`] gives the sizes for "Where is the rest?".
+//!
+//! All commands go through `run::Runner`; tests use a fake `podman` in
+//! `PATH`. A removal never uses `--force`.
+
+use std::io;
+use std::path::PathBuf;
+
+use crate::run::RunError;
+
+mod inventory;
+mod remove;
+mod rules;
+
+#[cfg(test)]
+mod fake;
+
+pub use inventory::{Container, Image, Inventory, KIND_LABEL, Mount, MountKind, Volume, usage};
+pub use remove::{execute, remove_container, remove_image, remove_unshare, remove_volume};
+pub use rules::{Findings, Rules, SignatureCheck, classify};
+
+#[derive(Debug, thiserror::Error)]
+pub enum PodmanError {
+    #[error(transparent)]
+    Run(#[from] RunError),
+    #[error("cannot read the output of {command}: {source}")]
+    Output {
+        command: String,
+        source: serde_json::Error,
+    },
+    #[error("refused to remove {what}: {reason}")]
+    Refused { what: String, reason: String },
+    #[error("cannot examine {path}: {source}")]
+    Io { path: PathBuf, source: io::Error },
+    #[error("{0} is not a podman action")]
+    NotPodmanAction(String),
+}

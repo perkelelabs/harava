@@ -1,0 +1,402 @@
+//! The podman removers. Each runs one `podman` command without `--force`, so
+//! that podman refuses to remove an object that a container uses. In a dry
+//! run no command runs.
+
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use super::PodmanError;
+use super::inventory::list_images;
+use crate::fsops::{self, MountTable};
+use crate::model::{Action, PlanEntry};
+use crate::run::{Cmd, Runner};
+
+const REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Runs the podman action of a plan entry. Returns the bytes that the entry
+/// shows: podman does not tell how much a removal freed. In a dry run, the
+/// unshare remover does its path checks, and no command runs.
+pub fn execute(
+    runner: &Runner,
+    mounts: &MountTable,
+    entry: &PlanEntry,
+    dry_run: bool,
+) -> Result<u64, PodmanError> {
+    match &entry.action {
+        Action::PodmanImageRm { id } => remove_image(runner, id, dry_run)?,
+        Action::PodmanContainerRm { id } => remove_container(runner, id, dry_run)?,
+        Action::PodmanVolumeRm { name } => remove_volume(runner, name, dry_run)?,
+        Action::PodmanUnshareRm { path, root } => {
+            remove_unshare(runner, mounts, path, root, dry_run)?;
+        }
+        other => return Err(PodmanError::NotPodmanAction(format!("{other:?}"))),
+    }
+    Ok(entry.subject.bytes)
+}
+
+/// `podman image rm -- <id>`. Podman refuses to remove an image with more
+/// than one name by its ID without `--force`. For such an image, harava
+/// gives all names: each name removes one name, and the last one removes the
+/// image. Thus harava first makes sure that no container uses the image.
+pub fn remove_image(runner: &Runner, id: &str, dry_run: bool) -> Result<(), PodmanError> {
+    if dry_run {
+        return Ok(());
+    }
+    let refuse = |reason: &str| PodmanError::Refused {
+        what: format!("image {id}"),
+        reason: reason.to_owned(),
+    };
+    let images = list_images(runner)?;
+    let image = images
+        .iter()
+        .find(|image| image.id == id)
+        .ok_or_else(|| refuse("podman has no image with this ID"))?;
+    if image.containers > 0 {
+        return Err(refuse("a container uses the image"));
+    }
+    let operands: Vec<&str> = if image.names.len() > 1 {
+        image.names.iter().map(String::as_str).collect()
+    } else {
+        vec![id]
+    };
+    podman_rm(runner, &["image", "rm", "--"], &operands)
+}
+
+/// `podman container rm -- <id>`. Podman refuses a running container.
+pub fn remove_container(runner: &Runner, id: &str, dry_run: bool) -> Result<(), PodmanError> {
+    if dry_run {
+        return Ok(());
+    }
+    podman_rm(runner, &["container", "rm", "--"], &[id])
+}
+
+/// `podman volume rm -- <name>`. Podman refuses a volume that a container
+/// uses.
+pub fn remove_volume(runner: &Runner, name: &str, dry_run: bool) -> Result<(), PodmanError> {
+    if dry_run {
+        return Ok(());
+    }
+    podman_rm(runner, &["volume", "rm", "--"], &[name])
+}
+
+/// Removes a tree with files that a subuid owns, for example a temporary
+/// `container_images_storage*` directory, with
+/// `podman unshare rm -rf --one-file-system -- <path>`. The path must be
+/// absolute, below the root, not a symbolic link, not a mount point or below
+/// one, and have no mount point below it. `rm --one-file-system` compares
+/// only device numbers, thus harava checks the mount table for bind mounts.
+/// In a dry run, harava does the checks and runs nothing.
+pub fn remove_unshare(
+    runner: &Runner,
+    mounts: &MountTable,
+    path: &Path,
+    root: &Path,
+    dry_run: bool,
+) -> Result<(), PodmanError> {
+    let target = unshare_target(path, root, mounts)?;
+    if dry_run {
+        return Ok(());
+    }
+    let cmd = Cmd::new("podman")
+        .args(["unshare", "rm", "-rf", "--one-file-system", "--"])
+        .arg(&target)
+        .timeout(REMOVE_TIMEOUT);
+    runner.run_ok(&cmd)?;
+    Ok(())
+}
+
+/// The canonical path to remove, after the checks of [`remove_unshare`].
+fn unshare_target(path: &Path, root: &Path, mounts: &MountTable) -> Result<PathBuf, PodmanError> {
+    let refuse = |reason: String| PodmanError::Refused {
+        what: path.display().to_string(),
+        reason,
+    };
+    let io_error = |at: &Path| {
+        let at = at.to_path_buf();
+        move |source| PodmanError::Io { path: at, source }
+    };
+    if !path.is_absolute() {
+        return Err(refuse("the path is not absolute".into()));
+    }
+    if path.components().any(|c| c == Component::ParentDir) {
+        return Err(refuse("the path has a '..' component".into()));
+    }
+    let root = fs::canonicalize(root).map_err(io_error(root))?;
+    let target = fsops::canonical_parent(path).map_err(io_error(path))?;
+    if target == root || !target.starts_with(&root) {
+        return Err(refuse(format!(
+            "it is not below the root {}",
+            root.display()
+        )));
+    }
+    let meta = fs::symlink_metadata(&target).map_err(io_error(&target))?;
+    if meta.file_type().is_symlink() {
+        return Err(refuse("it is a symbolic link".into()));
+    }
+    if meta.dev() != fs::metadata(&root).map_err(io_error(&root))?.dev() {
+        return Err(refuse("it is on another file system than its root".into()));
+    }
+    let below_a_mount = target
+        .ancestors()
+        .take_while(|dir| *dir != root)
+        .any(|dir| mounts.is_mount_point(dir));
+    if below_a_mount {
+        return Err(refuse("it is a mount point or below one".into()));
+    }
+    if mounts.has_points_below(&target) {
+        return Err(refuse("a mount point is below it".into()));
+    }
+    Ok(target)
+}
+
+fn podman_rm(runner: &Runner, command: &[&str], operands: &[&str]) -> Result<(), PodmanError> {
+    let cmd = Cmd::new("podman")
+        .args(command)
+        .args(operands)
+        .timeout(REMOVE_TIMEOUT);
+    runner.run_ok(&cmd)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Class, ItemId, Reason, Subject};
+    use crate::podman::fake::{self, FakePodman};
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+    use tempfile::TempDir;
+
+    fn entry(action: Action) -> PlanEntry {
+        let subject = Subject {
+            id: ItemId::for_object("test", "x"),
+            name: "x".into(),
+            path: None,
+            bytes: 1234,
+            newest_change: None,
+        };
+        PlanEntry::manual(subject, action, Class::Volume, Reason::VolumeSuggest)
+    }
+
+    /// A canonical temporary directory with `root/` (the cleaning root) and
+    /// `outside/`.
+    struct Tree {
+        _dir: TempDir,
+        base: PathBuf,
+    }
+
+    impl Tree {
+        fn new() -> Self {
+            let dir = TempDir::new().unwrap();
+            let base = fs::canonicalize(dir.path()).unwrap();
+            fs::create_dir(base.join("root")).unwrap();
+            fs::create_dir(base.join("outside")).unwrap();
+            Self { _dir: dir, base }
+        }
+
+        fn path(&self, relative: &str) -> PathBuf {
+            self.base.join(relative)
+        }
+
+        fn file(&self, relative: &str) -> PathBuf {
+            let path = self.path(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"x").unwrap();
+            path
+        }
+    }
+
+    #[test]
+    fn dry_run_runs_no_command_for_any_action() {
+        let tree = Tree::new();
+        let file = tree.file("root/container_images_storage1/overlay/layer");
+        // The fake has no answers: a command that runs fails, and the log
+        // shows it.
+        let podman = FakePodman::new();
+        let actions = [
+            Action::PodmanImageRm { id: fake::id('a') },
+            Action::PodmanContainerRm { id: fake::id('c') },
+            Action::PodmanVolumeRm {
+                name: "myapp-target".into(),
+            },
+            Action::PodmanUnshareRm {
+                path: tree.path("root/container_images_storage1"),
+                root: tree.path("root"),
+            },
+        ];
+        for action in actions {
+            let bytes = execute(
+                &podman.runner(),
+                &MountTable::default(),
+                &entry(action),
+                true,
+            );
+            assert_eq!(bytes.unwrap(), 1234);
+        }
+        assert!(podman.log().is_empty(), "{:?}", podman.log());
+        assert!(file.exists());
+    }
+
+    #[test]
+    fn a_volume_is_removed_with_volume_rm_and_no_force() {
+        let podman = FakePodman::new().ok("volume rm -- myapp-target");
+        let action = Action::PodmanVolumeRm {
+            name: "myapp-target".into(),
+        };
+        let bytes = execute(
+            &podman.runner(),
+            &MountTable::default(),
+            &entry(action),
+            false,
+        );
+        assert_eq!(bytes.unwrap(), 1234);
+        assert_eq!(podman.log(), ["volume rm -- myapp-target"]);
+    }
+
+    #[test]
+    fn a_container_is_removed_with_container_rm() {
+        let id = fake::id('c');
+        let podman = FakePodman::new().ok(&format!("container rm -- {id}"));
+        remove_container(&podman.runner(), &id, false).unwrap();
+        assert_eq!(podman.log(), [format!("container rm -- {id}")]);
+    }
+
+    #[test]
+    fn a_refusal_of_podman_is_an_error_with_its_text() {
+        let podman = FakePodman::new().fail(
+            "volume rm -- myapp-db",
+            2,
+            "Error: volume myapp-db is being used by the following container(s)",
+        );
+        let error = remove_volume(&podman.runner(), "myapp-db", false).unwrap_err();
+        assert!(error.to_string().contains("is being used"), "{error}");
+    }
+
+    #[test]
+    fn an_image_with_one_name_is_removed_by_its_id() {
+        let id = fake::id('a');
+        let podman = FakePodman::new()
+            .json(
+                "image ls --format json",
+                json!([fake::image(&id, &["docker.io/library/alpine:3.20"], 0)]),
+            )
+            .ok(&format!("image rm -- {id}"));
+        remove_image(&podman.runner(), &id, false).unwrap();
+        assert_eq!(
+            podman.log(),
+            [
+                "image ls --format json".to_string(),
+                format!("image rm -- {id}")
+            ]
+        );
+    }
+
+    #[test]
+    fn an_image_with_more_names_is_removed_by_all_its_names() {
+        let id = fake::id('a');
+        let names = [
+            "docker.io/library/postgres:16",
+            "docker.io/library/postgres:latest",
+        ];
+        let line = format!("image rm -- {} {}", names[0], names[1]);
+        let podman = FakePodman::new()
+            .json(
+                "image ls --format json",
+                json!([fake::image(&id, &names, 0)]),
+            )
+            .ok(&line);
+        remove_image(&podman.runner(), &id, false).unwrap();
+        assert_eq!(podman.log().last(), Some(&line));
+    }
+
+    #[test]
+    fn an_image_that_a_container_uses_now_or_that_is_gone_is_not_removed() {
+        let id = fake::id('a');
+        let names = ["docker.io/library/postgres:16", "example.org/postgres:16"];
+        let podman = FakePodman::new().json(
+            "image ls --format json",
+            json!([fake::image(&id, &names, 1)]),
+        );
+        let error = remove_image(&podman.runner(), &id, false).unwrap_err();
+        assert!(matches!(error, PodmanError::Refused { .. }), "{error}");
+        let error = remove_image(&podman.runner(), &fake::id('b'), false).unwrap_err();
+        assert!(matches!(error, PodmanError::Refused { .. }), "{error}");
+        assert!(
+            podman
+                .log()
+                .iter()
+                .all(|line| line == "image ls --format json")
+        );
+    }
+
+    #[test]
+    fn a_non_podman_action_is_refused() {
+        let podman = FakePodman::new();
+        let error = execute(
+            &podman.runner(),
+            &MountTable::default(),
+            &entry(Action::GoCleanCache),
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(error, PodmanError::NotPodmanAction(_)), "{error}");
+        assert!(podman.log().is_empty());
+    }
+
+    #[test]
+    fn unshare_removes_a_tree_below_the_root() {
+        let tree = Tree::new();
+        tree.file("root/buildah-cache-1000/layer/file");
+        let target = tree.path("root/buildah-cache-1000");
+        let line = format!("unshare rm -rf --one-file-system -- {}", target.display());
+        let podman = FakePodman::new().ok(&line);
+        remove_unshare(
+            &podman.runner(),
+            &MountTable::default(),
+            &target,
+            &tree.path("root"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(podman.log(), [line]);
+    }
+
+    #[test]
+    fn unshare_refuses_paths_that_are_not_safe() {
+        let tree = Tree::new();
+        let root = tree.path("root");
+        let outside = tree.file("outside/victim/file");
+        tree.file("root2/item/file");
+        tree.file("root/item/mnt/file");
+        tree.file("root/mnt/item/file");
+        symlink(tree.path("outside/victim"), tree.path("root/link")).unwrap();
+        symlink(tree.path("outside"), tree.path("root/linkdir")).unwrap();
+        let mounts = MountTable::from_points([tree.path("root/mnt"), tree.path("root/item/mnt")]);
+        let podman = FakePodman::new();
+        let refused = [
+            PathBuf::from("root/item"),
+            root.join("item/../../outside/victim"),
+            tree.path("outside/victim"),
+            root.clone(),
+            tree.path("root2/item"),
+            tree.path("root/link"),
+            tree.path("root/linkdir/victim"),
+            tree.path("root/mnt"),
+            tree.path("root/mnt/item"),
+            tree.path("root/item"),
+        ];
+        for path in refused {
+            let result = remove_unshare(&podman.runner(), &mounts, &path, &root, false);
+            let error = result.expect_err(&path.display().to_string());
+            assert!(
+                matches!(error, PodmanError::Refused { .. }),
+                "{}: {error}",
+                path.display()
+            );
+        }
+        assert!(podman.log().is_empty(), "{:?}", podman.log());
+        assert!(outside.exists());
+    }
+}
