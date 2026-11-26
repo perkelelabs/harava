@@ -16,7 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::fsops::write_atomic;
-use crate::model::{Class, Decision, ItemId, Mode, Reason, ReasonKind};
+use crate::model::{self, Class, Decision, ItemId, Mode, Reason, ReasonKind};
 use crate::paths::Paths;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -388,6 +388,13 @@ impl Config {
                 rule.id,
                 rule.reason
             );
+            ensure!(
+                model::standing_rule_allowed(rule.class),
+                "standing rule {}: the class {:?} has no standing rule, because a person \
+                 decides about each git repository and each worktree",
+                rule.id,
+                rule.class
+            );
         }
         Ok(())
     }
@@ -596,6 +603,29 @@ mod tests {
         ));
         config.save(&paths).unwrap();
         assert_eq!(Config::load(&paths).unwrap(), config);
+    }
+
+    #[test]
+    fn a_standing_rule_for_git_repositories_or_worktrees_is_refused() {
+        let (_dir, paths) = home();
+        for (class, reason) in [
+            (Class::GitRepository, Reason::NoRemote),
+            (Class::Worktree, Reason::NoPullRequest),
+        ] {
+            let mut config = Config::default();
+            config.standing_rules.push(StandingRule::new(
+                Decision::Remove,
+                paths.home().join("tmp"),
+                class,
+                reason,
+                "2026-11-26T08:00:00Z".parse().unwrap(),
+            ));
+            let error = config.validate(&paths).unwrap_err();
+            assert!(
+                error.to_string().contains("has no standing rule"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

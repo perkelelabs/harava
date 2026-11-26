@@ -85,7 +85,7 @@ A person makes a standing rule from a group of suggestions with `harava remove -
 | `id` | The ID of the group that the rule was made from. |
 | `decision` | `remove` or `keep`. |
 | `directory` | The parent directory of the group, an absolute path. |
-| `class` | The class of the group. |
+| `class` | The class of the group. It cannot be `git_repository` or `worktree`: a person decides about each git repository and each worktree (ADR 0002). |
 | `reason` | The reason of the group. It must be a suggestion reason. |
 | `created` | The time when the person made the rule. |
 
