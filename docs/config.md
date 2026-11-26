@@ -26,7 +26,7 @@ A key is a dotted path. A number selects an item of a list (`roots.0.policy`). T
 | `unknown_size_limit` | `"100M"` | An unknown item of this size or more is a "large unknown" suggestion. |
 | `go_cache_limit` | `"15G"` | `go clean -cache` runs when the Go build cache is larger than this. |
 | `target_free_percent` | `15` | The free space target, 1 to 90. It changes only what the user sees (ADR 0003). |
-| `exceptions` | `[]` | Glob patterns of paths to keep always, for example `~/tmp/data-*`. |
+| `exceptions` | `[]` | Glob patterns of paths to keep always, for example `~/tmp/data-*`. A pattern must be absolute or start with `~/`, because harava compares absolute paths: a relative pattern never matches. |
 | `standing_rules` | `[]` | Decisions for all similar suggestions. See "Standing rules". |
 | `volume_classes` | all `"suggest"` | `suggest` or `auto` for each class of container volume: `build_output`, `go_cache`, `zig_cache`, `package_cache`, `empty_anonymous`. |
 | `gh_accounts` | `[]` | A list of `{"remote": "github.com/example-org/*", "account": "example-user"}`. For a remote that matches the glob, `gh` gets the token of that account. |
@@ -37,9 +37,11 @@ A size is a string with a binary unit `K`, `M`, `G` or `T` (powers of 1024), or 
 
 | Field | Meaning |
 |---|---|
-| `path` | An absolute path, or a path that starts with `~/`. It cannot be `/`, the home directory, a directory above it, a directory in the tool storage (`~/.local/share/containers`, `~/.cache/go-build`, `~/go/pkg/mod`), or a directory that contains tool storage (for example `~/.cache` or `~/.local`). |
+| `path` | An absolute path, or a path that starts with `~/`, with no `..` component. It cannot be `/`, the home directory, a directory above it, a directory in the tool storage (`~/.local/share/containers`, `~/.cache/go-build`, `~/go/pkg/mod`), or a directory that contains tool storage, for example `~/.cache`, `~/.local` or `~/go`. harava resolves the symbolic links in the path before these checks, thus a link to the home directory is also refused. |
 | `policy` | `all`: all rules. `worktrees`: worktree rules and build output. `build-output`: build output only. `suggest-only`: no automatic removal, only suggestions. |
 | `build_output_age_days` | The build output age in this root. `null` uses the default of the policy: 3 days for `all`, 7 days for the other policies. |
+
+A symbolic link can change after `config set`. Thus harava resolves each root again at each run, and does the same checks. When a root fails a check, harava skips the root and shows a note. Each removal below a root uses the resolved path of the root.
 
 No worktree root is in the defaults. Add one, for example `{"path": "~/src/worktrees", "policy": "worktrees", "build_output_age_days": null}`.
 

@@ -8,7 +8,7 @@
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 use jiff::Timestamp;
@@ -362,6 +362,12 @@ impl Config {
             validate_root(root, paths)?;
         }
         for pattern in &self.exceptions {
+            // A relative pattern never matches, because harava compares
+            // absolute paths.
+            ensure!(
+                pattern.starts_with('/') || pattern.starts_with("~/"),
+                "exception {pattern:?} must be absolute or start with ~/"
+            );
             globset::Glob::new(pattern)
                 .with_context(|| format!("exception {pattern:?} is not a valid glob"))?;
         }
@@ -396,17 +402,8 @@ const TOOL_STORAGE: [&str; 3] = [
 ];
 
 fn validate_root(root: &Root, paths: &Paths) -> anyhow::Result<()> {
-    let path = root.path(paths);
-    if !path.is_absolute() {
-        bail!("root {:?} must be absolute or start with ~/", root.path);
-    }
-    if path == Path::new("/") || path == paths.home() || paths.home().starts_with(&path) {
-        bail!(
-            "root {:?} is too wide: use a directory below home",
-            root.path
-        );
-    }
-    check_tool_storage(&path, &root.path, paths)?;
+    let path = expanded_root(root, paths)?;
+    check_root(&root.path, &path, &resolve_existing(&path), paths)?;
     if let Some(days) = root.build_output_age_days {
         ensure!(
             days >= 1,
@@ -417,16 +414,68 @@ fn validate_root(root: &Root, paths: &Paths) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The canonical path of a root, after the checks of the config again.
+/// Call it at each run, before the root is used: a symbolic link in the
+/// path can change after `config set`, and make the root resolve to a
+/// wide directory. `Ok(None)` when the root does not exist. An error tells
+/// why the root is refused: skip the root and show the error as a note.
+pub fn resolve_root(root: &Root, paths: &Paths) -> anyhow::Result<Option<PathBuf>> {
+    let path = expanded_root(root, paths)?;
+    let canonical = match fs::canonicalize(&path) {
+        Ok(canonical) => canonical,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot resolve the root {:?}", root.path));
+        }
+    };
+    check_root(&root.path, &path, &canonical, paths)?;
+    Ok(Some(canonical))
+}
+
+/// The root with `~` expanded. It must be absolute and have no `..`
+/// component.
+fn expanded_root(root: &Root, paths: &Paths) -> anyhow::Result<PathBuf> {
+    let path = root.path(paths);
+    ensure!(
+        path.is_absolute(),
+        "root {:?} must be absolute or start with ~/",
+        root.path
+    );
+    ensure!(
+        !path.components().any(|c| c == Component::ParentDir),
+        "root {:?} has a '..' component",
+        root.path
+    );
+    Ok(path)
+}
+
+/// Refuses a root that is `/`, the home directory, a directory above it, a
+/// directory in the tool storage, or a directory that contains tool
+/// storage. The checks compare the paths as written and the paths with the
+/// symbolic links resolved, so that a link cannot hide a wide root.
+fn check_root(raw: &str, path: &Path, resolved: &Path, paths: &Paths) -> anyhow::Result<()> {
+    let home = paths.home();
+    for root in [path, resolved] {
+        if [home.to_path_buf(), resolve_existing(home)]
+            .iter()
+            .any(|home| home.starts_with(root))
+        {
+            bail!("root {raw:?} is too wide: use a directory below home");
+        }
+        check_tool_storage(root, raw, paths)?;
+    }
+    Ok(())
+}
+
 /// Refuses a root path that is tool storage, is in it or contains it.
-/// Each storage path is compared as the config writes it and in its
-/// canonical form, so that a symbolic link to the home directory does not
-/// hide it. `shown` is the root in the message.
+/// Each storage path is compared as the config writes it and with its
+/// symbolic links resolved, so that a symbolic link to the home directory
+/// does not hide it. `shown` is the root in the message.
 pub fn check_tool_storage(path: &Path, shown: &str, paths: &Paths) -> anyhow::Result<()> {
     for storage in TOOL_STORAGE {
         let expanded = paths.expand(storage);
-        let canonical = fs::canonicalize(&expanded).unwrap_or_else(|_| expanded.clone());
-        for form in [&expanded, &canonical] {
-            if path.starts_with(form) {
+        for form in [resolve_existing(&expanded), expanded] {
+            if path.starts_with(&form) {
                 bail!("root {shown:?} is in {storage}, which only its own tool cleans");
             }
             if form.starts_with(path) {
@@ -435,6 +484,29 @@ pub fn check_tool_storage(path: &Path, shown: &str, paths: &Paths) -> anyhow::Re
         }
     }
     Ok(())
+}
+
+/// The path with the symbolic links of its existing part resolved. The
+/// part that does not exist yet stays as written. The path must have no
+/// `..` component.
+fn resolve_existing(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut existing = path;
+    loop {
+        if let Ok(canonical) = fs::canonicalize(existing) {
+            return missing
+                .iter()
+                .rev()
+                .fold(canonical, |resolved, name| resolved.join(name));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name);
+                existing = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 fn lookup<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -462,6 +534,7 @@ fn lookup_mut<'a>(value: &'a mut Value, key: &str) -> Option<&'a mut Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
     use tempfile::TempDir;
 
     fn home() -> (TempDir, Paths) {
@@ -612,6 +685,123 @@ mod tests {
         let error = check_tool_storage(&real.join(".cache"), "x", &paths).unwrap_err();
         assert!(error.to_string().contains("contains"), "{error}");
         check_tool_storage(&real.join("tmp"), "x", &paths).unwrap();
+    }
+
+    fn with_root(config: &Config, path: &str, paths: &Paths) -> anyhow::Result<Config> {
+        let roots = serde_json::json!([{"path": path, "policy": "all"}]).to_string();
+        config.with_value("roots", &roots, paths)
+    }
+
+    #[test]
+    fn roots_with_parent_components_or_links_to_wide_places_are_refused() {
+        let (_dir, paths) = home();
+        let home = paths.home().to_path_buf();
+        fs::create_dir_all(home.join("tmp/sub")).unwrap();
+        fs::create_dir_all(home.join("data/build")).unwrap();
+        symlink(&home, home.join("homelink")).unwrap();
+        symlink("/", home.join("rootlink")).unwrap();
+        symlink(home.join("tmp"), home.join("tmp/sub/up")).unwrap();
+        symlink(home.join("data/build"), home.join("buildlink")).unwrap();
+        let config = Config::default();
+        let parent = home.parent().unwrap().display().to_string();
+        let refused = [
+            "~/..",
+            "~/tmp/..",
+            "~/tmp/../..",
+            "~/tmp/sub/../../data",
+            "~/homelink",
+            "~/homelink/",
+            "~/rootlink",
+            parent.as_str(),
+        ];
+        for path in refused {
+            let error = with_root(&config, path, &paths).expect_err(path);
+            assert!(error.to_string().contains("root"), "{path}: {error:#}");
+        }
+        let error = config
+            .with_value("roots.0.path", "~/../..", &paths)
+            .unwrap_err();
+        assert!(error.to_string().contains("'..'"), "{error:#}");
+        for path in [
+            "~/tmp",
+            "~/buildlink",
+            "~/tmp/sub/up",
+            "~/not-made-yet/below",
+        ] {
+            with_root(&config, path, &paths).expect(path);
+        }
+    }
+
+    #[test]
+    fn roots_that_contain_tool_storage_are_refused() {
+        let (_dir, paths) = home();
+        let home = paths.home().to_path_buf();
+        // The Podman storage is a link to another directory.
+        fs::create_dir_all(home.join("disk/containers")).unwrap();
+        fs::create_dir_all(home.join(".local/share")).unwrap();
+        symlink(
+            home.join("disk/containers"),
+            home.join(".local/share/containers"),
+        )
+        .unwrap();
+        fs::create_dir_all(home.join(".cache/go-build")).unwrap();
+        fs::create_dir_all(home.join("go/pkg/mod")).unwrap();
+        symlink(home.join(".cache"), home.join("cachelink")).unwrap();
+        let config = Config::default();
+        for path in [
+            "~/.local",
+            "~/.local/share",
+            "~/.cache",
+            "~/cachelink",
+            "~/go",
+            "~/go/pkg",
+            "~/disk",
+            "~/disk/containers/storage",
+        ] {
+            let error = with_root(&config, path, &paths).expect_err(path);
+            assert!(
+                error.to_string().contains("only its own tool"),
+                "{path}: {error:#}"
+            );
+        }
+        for path in ["~/.cache/other", "~/go/src", "~/.local/share/other"] {
+            with_root(&config, path, &paths).expect(path);
+        }
+    }
+
+    #[test]
+    fn a_root_is_checked_again_when_it_is_resolved_at_run_time() {
+        let (_dir, paths) = home();
+        let home = fs::canonicalize(paths.home()).unwrap();
+        let root = Root {
+            path: "~/tmp".to_owned(),
+            policy: Policy::All,
+            build_output_age_days: None,
+        };
+        assert_eq!(resolve_root(&root, &paths).unwrap(), None);
+        fs::create_dir(home.join("tmp")).unwrap();
+        assert_eq!(resolve_root(&root, &paths).unwrap(), Some(home.join("tmp")));
+        // After the config check, the root becomes a link to the home
+        // directory.
+        fs::remove_dir(home.join("tmp")).unwrap();
+        symlink(&home, home.join("tmp")).unwrap();
+        let error = resolve_root(&root, &paths).unwrap_err();
+        assert!(error.to_string().contains("too wide"), "{error:#}");
+    }
+
+    #[test]
+    fn exceptions_must_be_absolute_or_start_with_home() {
+        let (_dir, paths) = home();
+        let config = Config::default();
+        for pattern in ["tmp/data-*", "**/data", "~data", "./keep"] {
+            let value = serde_json::json!([pattern]).to_string();
+            let error = config
+                .with_value("exceptions", &value, &paths)
+                .expect_err(pattern);
+            assert!(error.to_string().contains("exception"), "{error:#}");
+        }
+        let value = r#"["~/tmp/data-*", "/srv/keep/**"]"#;
+        config.with_value("exceptions", value, &paths).unwrap();
     }
 
     #[test]
