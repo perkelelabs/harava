@@ -785,6 +785,8 @@ const TESTS = [
 
     ['a missing harava binary shows how to install it', async driver => {
         GLib.rename(HARAVA, `${HARAVA}.off`);
+        // The PATH of the sandbox has no other harava (run-shell-test.sh).
+        expect('harava in PATH', GLib.find_program_in_path('harava'), null);
         await ind().refresh();
         expect('text', panelLabel().text, '!');
         const box = await openMenu(driver);

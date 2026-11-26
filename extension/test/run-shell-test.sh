@@ -85,6 +85,16 @@ trap 'exit 130' INT TERM
 mkdir -p "$sandbox"/{home,data,config/glib-2.0/settings,cache,state,run,bin,tmp,fake,fake-prefs}
 chmod 700 "$sandbox/run"
 ln -s "$here/fake-harava" "$sandbox/bin/harava"
+# The other programs of the sandbox: links to the programs of /usr/bin and
+# /bin, but not to harava. Thus no real harava is in PATH, and the test of a
+# missing binary is correct also on a machine with harava installed.
+sandbox_path=$sandbox/bin
+for dir in /usr/bin /bin; do
+  links=$sandbox/programs${dir//\//-}
+  mkdir "$links"
+  find "$dir/" -mindepth 1 -maxdepth 1 ! -type d ! -name harava -exec ln -s -t "$links" {} +
+  sandbox_path+=:$links
+done
 echo error > "$sandbox/fake-prefs/scenario"
 mkdir -p "$extensions/$uuid"
 unzip -q "$zip" -d "$extensions/$uuid"
@@ -106,7 +116,7 @@ EOF
 
 sandbox_env=(
   HOME="$sandbox/home"
-  PATH="$sandbox/bin:/usr/bin:/bin"
+  PATH="$sandbox_path"
   USER="$USER"
   LOGNAME="$USER"
   LANG=C.UTF-8

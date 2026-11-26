@@ -2,7 +2,8 @@
 // GNOME Shell 46 (ExtensionPrefsDialog of the org.gnome.Shell.Extensions
 // service), so that prefs.js runs as in a real session. run-shell-test.sh
 // runs it in the test sandbox, on the display of the headless test shell.
-// Do not run it in a real session: it calls the harava that is in PATH.
+// It calls the harava that is in PATH, thus it refuses to run without
+// HARAVA_SANDBOX=1, which only the sandbox sets.
 //
 //   gjs -m prefs-launcher.js [--check] EXTENSION_DIR
 //
@@ -15,6 +16,12 @@ import GIRepository from 'gi://GIRepository';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 import System from 'system';
+
+if (GLib.getenv('HARAVA_SANDBOX') !== '1') {
+    printerr('prefs-launcher.js runs only in the test sandbox (HARAVA_SANDBOX=1): ' +
+        'it calls the harava in PATH. Use `just ext-test`.');
+    System.exit(2);
+}
 
 // The base class of prefs.js needs the Shew typelib and the code of the
 // org.gnome.Shell.Extensions service.
