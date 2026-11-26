@@ -1,11 +1,998 @@
 //! Classification: decides for each item in a root whether to keep it,
-//! remove it automatically or suggest it (docs/rules.md, ADR 0002).
+//! remove it automatically, give it to the worktree module, or suggest it
+//! (docs/rules.md, ADR 0002, ADR 0005).
 //!
-//! Owner: the classify area. To be filled: the rule order (keep rules, merged
-//! worktree, proofs, suggestion conditions), the signature table (searched
-//! to a fixed depth with the visitor of `fsops::walk`; only the directory
-//! with the signature is removed), the temporary-name rule, the keep rules
-//! (`.keep`, `.keep-until`, exceptions, standing rules, the `claude-`
-//! prefix) and the process check (device and inode of `/proc/*/cwd`,
-//! `/proc/*/fd/*`, `/proc/*/maps`). Results use the types in `model`: a
-//! `Proof` for an automatic removal, a `Reason` for a suggestion.
+//! The input is plain values ([`Inputs`]), so that a test needs no real
+//! system state. [`classify_root`] examines all top-level items of a root.
+//! [`classify_path`] examines one item again, so that `approve` and
+//! `remove` can check that it did not change.
+//!
+//! The rule order for each item (B3):
+//!
+//! 1. Keep rules: `.keep`, `.keep-until`, exceptions, standing "keep" rules,
+//!    keep decisions, a live process, a container mount, the `claude-`
+//!    prefix. A keep protects the whole item.
+//! 2. A linked worktree goes to the worktree module (merged pull request).
+//! 3. A proof (temporary name, signature, model cache), only for the
+//!    directory that has it, when the directory is old enough.
+//! 4. Suggestion conditions, then standing "remove" rules.
+
+mod git;
+mod names;
+mod process;
+pub mod signature;
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+
+use crate::config::{Config, Policy, Root};
+use crate::fsops::{self, DirVisit, EntryKind, MountTable, Visit, Walk};
+use crate::model::{
+    Action, Class, Decision, Item, ItemId, PlanEntry, Proof, Reason, Subject, Suggestion, age_days,
+};
+use crate::paths::Paths;
+
+pub use names::{is_temporary_name, needs_podman_unshare};
+pub use process::{FileKey, held_files};
+use signature::{DirMatch, Signature};
+
+/// How deep the classifier searches for signatures, model files and work
+/// files below an item or a worktree. Depth 0 is the item itself.
+pub const SIGNATURE_DEPTH: usize = 4;
+
+/// How deep the classifier searches for worktrees below a top-level item of
+/// a `worktrees` root. Depth 0 is the top-level item itself.
+pub const WORKTREE_DEPTH: usize = 2;
+
+/// The name prefix of the live temporary directories of a coding agent.
+const PROTECTED_PREFIX: &str = "claude-";
+
+/// Everything that the classifier reads, other than the files below the
+/// root.
+#[derive(Debug, Clone, Copy)]
+pub struct Inputs<'a> {
+    pub config: &'a Config,
+    /// Expands `~` in the roots and the exceptions.
+    pub paths: &'a Paths,
+    pub now: Timestamp,
+    pub mounts: &'a MountTable,
+    /// The item IDs of the keep decisions from the menu that did not end.
+    pub keep_ids: &'a HashSet<ItemId>,
+    /// The files and directories that live processes use, from
+    /// [`held_files`].
+    pub held: &'a HashSet<FileKey>,
+    /// The source paths of the bind mounts of running containers.
+    pub bind_sources: &'a [PathBuf],
+}
+
+/// The result for one root.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RootScan {
+    /// The canonical path of the root.
+    pub root: PathBuf,
+    /// Removals with a proof, each old enough. Each has a `remove_tree` or
+    /// `podman_unshare_rm` action.
+    pub automatic: Vec<PlanEntry>,
+    /// Item suggestions, not grouped. Group them with
+    /// `model::group_suggestions` after the suggestions of all roots and
+    /// modules are together.
+    pub suggestions: Vec<Suggestion>,
+    /// Linked worktrees. The worktree module decides about them (ADR 0004).
+    /// Build output in a worktree is in `automatic`. It is no longer
+    /// necessary when the worktree module removes the worktree.
+    pub worktrees: Vec<WorktreeCandidate>,
+    pub kept: Vec<Kept>,
+    pub skipped: Vec<Skipped>,
+    /// The size of all top-level items that the classifier measured.
+    pub scanned_bytes: u64,
+}
+
+/// A linked worktree for the worktree module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeCandidate {
+    /// The worktree, measured: path, size, newest change, device and inode.
+    pub item: Item,
+    /// The canonical root.
+    pub root: PathBuf,
+    /// The git directory from the `.git` file of the worktree.
+    pub gitdir: PathBuf,
+}
+
+/// An item that a keep rule protects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub path: PathBuf,
+    pub bytes: u64,
+    /// A reason of kind `Keep`.
+    pub reason: Reason,
+}
+
+/// An item that the classifier did not examine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    pub path: PathBuf,
+    pub why: String,
+}
+
+/// The result of [`classify_path`] for one path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Automatic(PlanEntry),
+    Suggestion(Suggestion),
+    Worktree(WorktreeCandidate),
+    /// A keep rule protects the path or an item that holds it.
+    Kept(Kept),
+    Skipped(Skipped),
+    /// The item exists, but no rule applies now (for example it is too new).
+    Nothing,
+    /// The path or the root does not exist.
+    Missing,
+}
+
+/// Classifies all top-level items of `root`. A root that does not exist
+/// gives an empty result.
+pub fn classify_root(root: &Root, inputs: &Inputs<'_>) -> io::Result<RootScan> {
+    let Some(scanner) = Scanner::new(root, inputs)? else {
+        return Ok(RootScan::default());
+    };
+    let mut scan = RootScan {
+        root: scanner.root_path.clone(),
+        ..RootScan::default()
+    };
+    let mut names: Vec<_> = fs::read_dir(&scanner.root_path)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name())
+        .collect();
+    names.sort();
+    for name in names {
+        scanner.scan_item(&scanner.root_path.join(name), &mut scan);
+    }
+    Ok(scan)
+}
+
+/// Classifies one path again: a top-level item, a directory with a proof in
+/// an item, or a worktree. The classifier examines the top-level item that
+/// holds the path with the same rules as [`classify_root`], and returns
+/// the result for the path. The caller compares the ID, the class, the
+/// reason and the newest change with what the person saw.
+pub fn classify_path(path: &Path, root: &Root, inputs: &Inputs<'_>) -> io::Result<Verdict> {
+    let Some(scanner) = Scanner::new(root, inputs)? else {
+        return Ok(Verdict::Missing);
+    };
+    let path = match fsops::canonical_parent(path) {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Verdict::Missing),
+        Err(error) => return Err(error),
+    };
+    let first = path
+        .strip_prefix(&scanner.root_path)
+        .ok()
+        .and_then(|relative| relative.components().next())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is not below the root {}",
+                    path.display(),
+                    scanner.root_path.display()
+                ),
+            )
+        })?;
+    if fs::symlink_metadata(&path).is_err() {
+        return Ok(Verdict::Missing);
+    }
+    let mut scan = RootScan {
+        root: scanner.root_path.clone(),
+        ..RootScan::default()
+    };
+    scanner.scan_item(&scanner.root_path.join(first), &mut scan);
+    Ok(scan.verdict_for(&path))
+}
+
+impl RootScan {
+    fn verdict_for(self, path: &Path) -> Verdict {
+        let is = |p: Option<&Path>| p == Some(path);
+        if let Some(entry) = self
+            .automatic
+            .into_iter()
+            .find(|e| is(e.subject.path.as_deref()))
+        {
+            return Verdict::Automatic(entry);
+        }
+        if let Some(found) = self
+            .suggestions
+            .into_iter()
+            .find(|s| is(s.subject.path.as_deref()))
+        {
+            return Verdict::Suggestion(found);
+        }
+        if let Some(found) = self.worktrees.into_iter().find(|w| w.item.path == path) {
+            return Verdict::Worktree(found);
+        }
+        if let Some(found) = self.kept.into_iter().find(|k| path.starts_with(&k.path)) {
+            return Verdict::Kept(found);
+        }
+        if let Some(found) = self.skipped.into_iter().find(|s| path.starts_with(&s.path)) {
+            return Verdict::Skipped(found);
+        }
+        Verdict::Nothing
+    }
+}
+
+/// The values for one root, prepared one time.
+struct Scanner<'a> {
+    inputs: &'a Inputs<'a>,
+    root: &'a Root,
+    root_path: PathBuf,
+    /// The root as the config writes it, with `~` expanded. Exceptions can
+    /// use this form when the root is a symbolic link.
+    root_as_configured: PathBuf,
+    root_device: u64,
+    exceptions: GlobSet,
+    bind_sources: Vec<PathBuf>,
+    other_roots: Vec<PathBuf>,
+    today: Date,
+}
+
+impl<'a> Scanner<'a> {
+    fn new(root: &'a Root, inputs: &'a Inputs<'a>) -> io::Result<Option<Self>> {
+        let root_as_configured = root.path(inputs.paths);
+        let root_path = match fs::canonicalize(&root_as_configured) {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let root_device = fs::metadata(&root_path)?.dev();
+        let mut exceptions = GlobSetBuilder::new();
+        for pattern in &inputs.config.exceptions {
+            let expanded = inputs.paths.expand(pattern);
+            let glob = GlobBuilder::new(&expanded.to_string_lossy())
+                .literal_separator(true)
+                .build();
+            // The config check refuses a pattern that is not a glob.
+            if let Ok(glob) = glob {
+                exceptions.add(glob);
+            }
+        }
+        let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let other_roots = inputs
+            .config
+            .roots
+            .iter()
+            .map(|other| canonical(&other.path(inputs.paths)))
+            .filter(|other| *other != root_path)
+            .collect();
+        Ok(Some(Self {
+            inputs,
+            root,
+            root_as_configured,
+            root_device,
+            exceptions: exceptions.build().unwrap_or_else(|_| GlobSet::empty()),
+            bind_sources: inputs.bind_sources.iter().map(|p| canonical(p)).collect(),
+            other_roots,
+            today: TimeZone::UTC.to_datetime(inputs.now).date(),
+            root_path,
+        }))
+    }
+
+    fn policy(&self) -> Policy {
+        self.root.policy
+    }
+
+    /// True when the policy of the root allows an automatic removal of this
+    /// class (B10).
+    fn allows(&self, class: Class) -> bool {
+        match self.policy() {
+            Policy::All => true,
+            Policy::Worktrees | Policy::BuildOutput => class == Class::BuildOutput,
+            Policy::SuggestOnly => false,
+        }
+    }
+
+    fn scan_item(&self, path: &Path, scan: &mut RootScan) {
+        let skip = |why: &str| Skipped {
+            path: path.to_owned(),
+            why: why.to_owned(),
+        };
+        let Some(name) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|_| path.to_str().is_some())
+        else {
+            scan.skipped.push(skip("the path is not valid UTF-8"));
+            return;
+        };
+        if self.other_roots.iter().any(|other| other.starts_with(path)) {
+            scan.skipped
+                .push(skip("another root is at or below this item"));
+            return;
+        }
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+            Err(error) => {
+                scan.skipped.push(skip(&error.to_string()));
+                return;
+            }
+        };
+        if meta.is_dir() && self.inputs.mounts.is_mount_point(path) {
+            scan.skipped.push(skip("the item is a mount point"));
+            return;
+        }
+        if meta.dev() != self.root_device {
+            scan.skipped
+                .push(skip("the item is on another file system"));
+            return;
+        }
+        if name == ".keep" || name == ".keep-until" {
+            scan.kept.push(Kept {
+                path: path.to_owned(),
+                bytes: meta.blocks() * 512,
+                reason: Reason::KeepFile,
+            });
+            return;
+        }
+
+        let worktree_mode = self.policy() == Policy::Worktrees;
+        let mut survey = Survey::new(worktree_mode);
+        let depth = if worktree_mode {
+            WORKTREE_DEPTH + SIGNATURE_DEPTH
+        } else {
+            SIGNATURE_DEPTH
+        };
+        let walk = match fsops::walk(path, self.inputs.mounts, depth, |dir| survey.visit(dir)) {
+            Ok(walk) => walk,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+            Err(error) => {
+                scan.skipped.push(skip(&error.to_string()));
+                return;
+            }
+        };
+        if meta.is_file() {
+            survey.work_files = names::is_work_file(name);
+            survey.model_files = names::is_model_file(name);
+        }
+        scan.scanned_bytes += walk.item.bytes;
+        let mut result = ItemResult::default();
+        if worktree_mode {
+            self.decide_worktree_root_item(walk, survey, &mut result);
+        } else {
+            self.decide_item(name, walk, survey, &mut result);
+        }
+        result.add_to(scan);
+    }
+
+    /// The rules for a top-level item of an `all`, `build-output` or
+    /// `suggest-only` root.
+    fn decide_item(&self, name: &str, walk: Walk, survey: Survey, result: &mut ItemResult) {
+        let item = walk.item;
+        let top = survey.units.first();
+        if let Some(reason) = self.keep_reason(&item, top.map(|unit| &unit.facts), true) {
+            result.keep(&item, reason);
+            return;
+        }
+        let mut marked = by_path(walk.marked);
+        let mut nested = ItemResult::default();
+        for proven in &survey.proven {
+            if let Some(dir) = marked.remove(&proven.path) {
+                let source = ProofSource::Signature(proven.signature.clone());
+                self.decide_proven(&dir, &source, false, &mut nested);
+            }
+        }
+
+        if let Some(gitdir) = top.and_then(|unit| unit.facts.gitdir.clone())
+            && self.policy() == Policy::All
+        {
+            result.worktrees.push(WorktreeCandidate {
+                item,
+                root: self.root_path.clone(),
+                gitdir,
+            });
+            result.append(nested);
+            return;
+        }
+
+        let own = if names::is_temporary_name(name) {
+            Some(ProofSource::TemporaryName(name.to_owned()))
+        } else {
+            match top.and_then(|unit| unit.facts.own.clone()) {
+                Some(DirMatch::Signature(signature)) => Some(ProofSource::Signature(signature)),
+                _ => None,
+            }
+        };
+        let unshare = names::needs_podman_unshare(name);
+        if let Some(own) = &own
+            && self.allows(own.class())
+            && !survey.git.main_repository
+        {
+            let mut whole = ItemResult::default();
+            self.decide_proven(&item, own, unshare, &mut whole);
+            if whole.automatic.is_empty() && whole.kept.is_empty() {
+                result.append(nested);
+            }
+            result.append(whole);
+            return;
+        }
+
+        if !matches!(self.policy(), Policy::All | Policy::SuggestOnly) {
+            result.append(nested);
+            return;
+        }
+        let removed: u64 = nested.automatic.iter().map(|e| e.subject.bytes).sum();
+        let remaining = item.bytes.saturating_sub(removed);
+        let own_class = own.as_ref().map(ProofSource::class);
+        let (class, reason) = self.suggestion_reason(name, top, &survey, remaining, own_class);
+        let mut subject = Subject::from_item(&item);
+        subject.bytes = remaining;
+        let action = self.action(&item.path, unshare);
+        let mut whole = ItemResult::default();
+        self.decide_suggestion(&item, subject, class, reason, action, &mut whole);
+        if whole.kept.is_empty() {
+            result.append(nested);
+        }
+        result.append(whole);
+    }
+
+    /// The rules for a top-level item of a `worktrees` root: worktrees, and
+    /// build output in them.
+    fn decide_worktree_root_item(&self, walk: Walk, survey: Survey, result: &mut ItemResult) {
+        let item = walk.item;
+        let top = survey.units.first().filter(|unit| unit.depth == 0);
+        // A process in one worktree must not keep the other worktrees, so
+        // the process and container checks are done for each worktree.
+        if let Some(reason) = self.keep_reason(&item, top.map(|unit| &unit.facts), false) {
+            result.keep(&item, reason);
+            return;
+        }
+        let mut marked = by_path(walk.marked);
+        for (index, unit) in survey.units.iter().enumerate() {
+            let Some(gitdir) = unit.facts.gitdir.clone() else {
+                continue;
+            };
+            let worktree = if unit.depth == 0 {
+                item.clone()
+            } else {
+                match marked.remove(&unit.path) {
+                    Some(worktree) => worktree,
+                    None => continue,
+                }
+            };
+            if let Some(reason) = self.keep_reason(&worktree, Some(&unit.facts), true) {
+                result.keep(&worktree, reason);
+                continue;
+            }
+            for proven in survey.proven.iter().filter(|p| p.unit == index) {
+                if let Some(dir) = marked.remove(&proven.path) {
+                    let source = ProofSource::Signature(proven.signature.clone());
+                    self.decide_proven(&dir, &source, false, result);
+                }
+            }
+            result.worktrees.push(WorktreeCandidate {
+                item: worktree,
+                root: self.root_path.clone(),
+                gitdir,
+            });
+        }
+    }
+
+    /// A directory with a proof: automatic when old enough, a suggestion
+    /// when its age is unknown, else nothing.
+    fn decide_proven(
+        &self,
+        dir: &Item,
+        source: &ProofSource,
+        unshare: bool,
+        result: &mut ItemResult,
+    ) {
+        if !self.allows(source.class()) {
+            return;
+        }
+        if let Some(reason) = self.keep_reason(dir, None, false) {
+            result.keep(dir, reason);
+            return;
+        }
+        let action = self.action(&dir.path, unshare);
+        match dir.age_days(self.inputs.now) {
+            Some(age) if age >= u64::from(self.age_limit(source)) => {
+                result.automatic.push(PlanEntry::automatic(
+                    Subject::from_item(dir),
+                    action,
+                    source.class(),
+                    source.proof(),
+                ));
+            }
+            Some(_) => {}
+            None => {
+                let subject = Subject::from_item(dir);
+                let class = source.class();
+                self.decide_suggestion(dir, subject, class, Reason::AgeUnknown, action, result);
+            }
+        }
+    }
+
+    /// The last steps for a suggestion: standing rules (A3) and the minimum
+    /// age of a suggestion.
+    fn decide_suggestion(
+        &self,
+        item: &Item,
+        subject: Subject,
+        class: Class,
+        reason: Reason,
+        action: Action,
+        result: &mut ItemResult,
+    ) {
+        let config = self.inputs.config;
+        let directory = item.path.parent();
+        let rule = |decision| {
+            config.standing_rules.iter().find(|rule| {
+                rule.decision == decision
+                    && Some(rule.directory.as_path()) == directory
+                    && rule.class == class
+                    && rule.reason == reason
+            })
+        };
+        if rule(Decision::Keep).is_some() {
+            result.keep(item, Reason::StandingKeep);
+            return;
+        }
+        let age = item.age_days(self.inputs.now);
+        if let Some(rule) = rule(Decision::Remove)
+            && self.policy() != Policy::SuggestOnly
+            && !matches!(reason, Reason::MainRepository | Reason::AgeUnknown)
+            && age.is_some_and(|age| age >= u64::from(self.class_age_limit(class)))
+        {
+            let proof = Proof::new(Reason::StandingRemove, format!("standing rule {}", rule.id))
+                .expect("standing_remove is a proof");
+            result
+                .automatic
+                .push(PlanEntry::automatic(subject, action, class, proof));
+            return;
+        }
+        // When a part cannot be read, the newest change of the readable
+        // part is still a lower limit: a new item is not suggested.
+        let lower_limit = age_days(item.newest_change, self.inputs.now);
+        if lower_limit.is_none_or(|age| age >= u64::from(config.age_days.suggestion)) {
+            result.suggestions.push(Suggestion::item(
+                subject,
+                class,
+                reason,
+                Some(action),
+                self.inputs.now,
+            ));
+        }
+    }
+
+    /// The suggestion conditions in their order (B3).
+    fn suggestion_reason(
+        &self,
+        name: &str,
+        top: Option<&Unit>,
+        survey: &Survey,
+        bytes: u64,
+        own_class: Option<Class>,
+    ) -> (Class, Reason) {
+        let git = &survey.git;
+        if git.main_repository {
+            return (Class::GitRepository, Reason::MainRepository);
+        }
+        if git.no_remote {
+            return (Class::GitRepository, Reason::NoRemote);
+        }
+        if git.local_remote {
+            return (Class::GitRepository, Reason::LocalRemote);
+        }
+        if survey.work_files {
+            return (Class::WorkFiles, Reason::WorkFiles);
+        }
+        if survey.model_files {
+            return (Class::ModelFiles, Reason::ModelFilesOutsideCache);
+        }
+        if let Some(DirMatch::Hint { class, reason }) = top.and_then(|unit| unit.facts.own.clone())
+        {
+            return (class, reason);
+        }
+        if names::looks_like_build_output(name) {
+            return (Class::BuildOutput, Reason::NoSignature);
+        }
+        // A proof that the policy of the root does not allow.
+        if let Some(class) = own_class {
+            return (class, Reason::Old);
+        }
+        if bytes >= self.inputs.config.unknown_size_limit.0 {
+            (Class::Unknown, Reason::LargeUnknown)
+        } else {
+            (Class::Unknown, Reason::SmallUnknown)
+        }
+    }
+
+    /// The keep rules, except standing "keep" rules (they need the class and
+    /// reason, see [`Self::decide_suggestion`]). `facts` are the `.keep`
+    /// files at the top of the item. `use_processes` is false for a
+    /// directory whose processes were already checked with a larger item,
+    /// and for a directory that holds worktrees (each worktree is checked
+    /// alone).
+    fn keep_reason(
+        &self,
+        item: &Item,
+        facts: Option<&Facts>,
+        use_processes: bool,
+    ) -> Option<Reason> {
+        if let Some(facts) = facts {
+            if facts.keep_file {
+                return Some(Reason::KeepFile);
+            }
+            if facts
+                .keep_until
+                .is_some_and(|until| until.keeps(self.today))
+            {
+                return Some(Reason::KeepUntil);
+            }
+        }
+        if self.is_exception(&item.path) {
+            return Some(Reason::Exception);
+        }
+        if self.inputs.keep_ids.contains(&item.id()) {
+            return Some(Reason::KeepDecision);
+        }
+        if use_processes {
+            if self.inputs.held.contains(&(item.device, item.inode)) {
+                return Some(Reason::LiveProcess);
+            }
+            let mounted = self
+                .bind_sources
+                .iter()
+                .any(|source| source.starts_with(&item.path) || item.path.starts_with(source));
+            if mounted {
+                return Some(Reason::ContainerMount);
+            }
+        }
+        let name = item.path.file_name().and_then(|n| n.to_str());
+        if name.is_some_and(|name| name.starts_with(PROTECTED_PREFIX)) {
+            return Some(Reason::ProtectedName);
+        }
+        None
+    }
+
+    /// True when an exception matches the path or a directory above it, in
+    /// the canonical form or in the form of the config.
+    fn is_exception(&self, path: &Path) -> bool {
+        let configured = path
+            .strip_prefix(&self.root_path)
+            .map(|relative| self.root_as_configured.join(relative));
+        [Ok(path.to_owned()), configured]
+            .into_iter()
+            .flatten()
+            .any(|form| form.ancestors().any(|p| self.exceptions.is_match(p)))
+    }
+
+    /// The removal action. `unshare` is true for the temporary directories
+    /// of Podman and Buildah, whose files can belong to a subuid (B11).
+    fn action(&self, path: &Path, unshare: bool) -> Action {
+        let (path, root) = (path.to_owned(), self.root_path.clone());
+        if unshare {
+            Action::PodmanUnshareRm { path, root }
+        } else {
+            Action::RemoveTree { path, root }
+        }
+    }
+
+    fn age_limit(&self, source: &ProofSource) -> u32 {
+        let ages = &self.inputs.config.age_days;
+        match source {
+            ProofSource::TemporaryName(_) => ages.temporary,
+            ProofSource::Signature(signature) => {
+                signature.age_limit_days(ages, self.root.build_output_age_days())
+            }
+        }
+    }
+
+    /// The age limit of a class, for a standing "remove" rule (A3, C2).
+    fn class_age_limit(&self, class: Class) -> u32 {
+        let ages = &self.inputs.config.age_days;
+        match class {
+            Class::Temporary => ages.temporary,
+            Class::BuildOutput => self.root.build_output_age_days(),
+            Class::ModelCache => ages.model_cache,
+            _ => ages.unknown,
+        }
+    }
+}
+
+fn by_path(items: Vec<Item>) -> HashMap<PathBuf, Item> {
+    items
+        .into_iter()
+        .map(|item| (item.path.clone(), item))
+        .collect()
+}
+
+/// What proves a removal.
+#[derive(Debug, Clone)]
+enum ProofSource {
+    TemporaryName(String),
+    Signature(Signature),
+}
+
+impl ProofSource {
+    fn class(&self) -> Class {
+        match self {
+            Self::TemporaryName(_) => Class::Temporary,
+            Self::Signature(signature) => signature.class,
+        }
+    }
+
+    fn proof(&self) -> Proof {
+        match self {
+            Self::TemporaryName(name) => {
+                Proof::new(Reason::TempName, names::temporary_evidence(name))
+                    .expect("temp_name is a proof")
+            }
+            Self::Signature(signature) => signature.proof(),
+        }
+    }
+}
+
+/// The results of one top-level item, before they go to the [`RootScan`].
+#[derive(Debug, Default)]
+struct ItemResult {
+    automatic: Vec<PlanEntry>,
+    suggestions: Vec<Suggestion>,
+    worktrees: Vec<WorktreeCandidate>,
+    kept: Vec<Kept>,
+}
+
+impl ItemResult {
+    fn keep(&mut self, item: &Item, reason: Reason) {
+        self.kept.push(Kept {
+            path: item.path.clone(),
+            bytes: item.bytes,
+            reason,
+        });
+    }
+
+    fn append(&mut self, mut other: ItemResult) {
+        self.automatic.append(&mut other.automatic);
+        self.suggestions.append(&mut other.suggestions);
+        self.worktrees.append(&mut other.worktrees);
+        self.kept.append(&mut other.kept);
+    }
+
+    /// Moves the results to the scan. The state files and the JSON output
+    /// need UTF-8 paths: an entry below the item with another path is
+    /// skipped (the top-level item was checked before).
+    fn add_to(self, scan: &mut RootScan) {
+        let utf8 = |path: &Path| path.to_str().is_some();
+        let mut skip = |path: &Path| {
+            scan.skipped.push(Skipped {
+                path: path.to_owned(),
+                why: "the path is not valid UTF-8".to_owned(),
+            });
+        };
+        let mut automatic = Vec::new();
+        for entry in self.automatic {
+            match entry.subject.path.as_deref() {
+                Some(path) if !utf8(path) => skip(path),
+                _ => automatic.push(entry),
+            }
+        }
+        let mut worktrees = Vec::new();
+        for worktree in self.worktrees {
+            if utf8(&worktree.item.path) {
+                worktrees.push(worktree);
+            } else {
+                skip(&worktree.item.path);
+            }
+        }
+        scan.automatic.append(&mut automatic);
+        scan.worktrees.append(&mut worktrees);
+        scan.suggestions.extend(
+            self.suggestions
+                .into_iter()
+                .filter(|s| s.subject.path.as_deref().is_none_or(utf8)),
+        );
+        scan.kept.extend(self.kept);
+    }
+}
+
+/// A `.keep-until` file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeepUntil {
+    Date(Date),
+    /// The file has no valid date. The item is kept: the person wanted to
+    /// keep it, and a wrong date must not remove it.
+    NotADate,
+}
+
+impl KeepUntil {
+    fn read(path: &Path) -> Self {
+        fsops::read_head(path, 64)
+            .ok()
+            .and_then(|head| String::from_utf8(head).ok())
+            .and_then(|text| text.split_whitespace().next()?.parse().ok())
+            .map_or(Self::NotADate, Self::Date)
+    }
+
+    /// The item is kept to the end of the date (UTC).
+    fn keeps(self, today: Date) -> bool {
+        match self {
+            Self::Date(date) => date >= today,
+            Self::NotADate => true,
+        }
+    }
+}
+
+/// Facts at the top of an item or a worktree.
+#[derive(Debug, Clone, Default)]
+struct Facts {
+    keep_file: bool,
+    keep_until: Option<KeepUntil>,
+    /// The signature table result of the directory itself.
+    own: Option<DirMatch>,
+    /// For a linked worktree: its git directory.
+    gitdir: Option<PathBuf>,
+}
+
+impl Facts {
+    fn read(dir: &DirVisit<'_>, own: Option<DirMatch>) -> Self {
+        let keep_until = dir
+            .entries
+            .iter()
+            .find(|e| e.name == ".keep-until")
+            .map(|entry| match entry.kind {
+                EntryKind::File => KeepUntil::read(&dir.path.join(".keep-until")),
+                _ => KeepUntil::NotADate,
+            });
+        Self {
+            keep_file: dir.entries.iter().any(|e| e.name == ".keep"),
+            keep_until,
+            own,
+            gitdir: git::linked_worktree_gitdir(dir),
+        }
+    }
+}
+
+/// A unit: the top-level item (depth 0), or a worktree in a `worktrees`
+/// root.
+#[derive(Debug, Clone)]
+struct Unit {
+    path: PathBuf,
+    depth: usize,
+    facts: Facts,
+}
+
+/// A directory with a signature, below the unit with index `unit`.
+#[derive(Debug, Clone)]
+struct ProvenDir {
+    path: PathBuf,
+    unit: usize,
+    signature: Signature,
+}
+
+/// Git facts of all repositories in an item.
+#[derive(Debug, Clone, Copy, Default)]
+struct GitSummary {
+    main_repository: bool,
+    no_remote: bool,
+    local_remote: bool,
+}
+
+/// The visitor of the walk: it collects the facts of one top-level item.
+struct Survey {
+    worktree_mode: bool,
+    /// The top-level item first (in item mode, the only unit), then the
+    /// worktrees in a `worktrees` root.
+    units: Vec<Unit>,
+    proven: Vec<ProvenDir>,
+    git: GitSummary,
+    work_files: bool,
+    model_files: bool,
+}
+
+impl Survey {
+    fn new(worktree_mode: bool) -> Self {
+        Self {
+            worktree_mode,
+            units: Vec::new(),
+            proven: Vec::new(),
+            git: GitSummary::default(),
+            work_files: false,
+            model_files: false,
+        }
+    }
+
+    fn visit(&mut self, dir: &DirVisit<'_>) -> Visit {
+        if dir.depth > 0 && dir.path.file_name().is_some_and(|name| name == ".git") {
+            return Visit::SkipBelow;
+        }
+        if self.worktree_mode {
+            self.visit_in_worktree_root(dir)
+        } else {
+            self.visit_in_item(dir)
+        }
+    }
+
+    fn visit_in_item(&mut self, dir: &DirVisit<'_>) -> Visit {
+        let found = signature::match_dir(dir);
+        if dir.depth == 0 {
+            self.units.push(Unit {
+                path: dir.path.to_owned(),
+                depth: 0,
+                facts: Facts::read(dir, found.clone()),
+            });
+        }
+        if let Some(DirMatch::Signature(signature)) = found {
+            if dir.depth > 0 {
+                self.proven.push(ProvenDir {
+                    path: dir.path.to_owned(),
+                    unit: 0,
+                    signature,
+                });
+            }
+            return Visit::Mark;
+        }
+        if let Some(repository) = git::examine(dir) {
+            let git = &mut self.git;
+            git.main_repository |= repository.main_repository;
+            git.no_remote |= repository.remotes == Some(git::Remotes::None);
+            git.local_remote |= repository.remotes == Some(git::Remotes::LocalOnly);
+        }
+        for entry in dir.entries.iter().filter(|e| e.kind == EntryKind::File) {
+            if let Some(name) = entry.name.to_str() {
+                self.work_files |= names::is_work_file(name);
+                self.model_files |= names::is_model_file(name);
+            }
+        }
+        Visit::Continue
+    }
+
+    fn visit_in_worktree_root(&mut self, dir: &DirVisit<'_>) -> Visit {
+        let inside = self
+            .units
+            .iter()
+            .position(|unit| unit.facts.gitdir.is_some() && dir.path.starts_with(&unit.path));
+        if let Some(unit) = inside {
+            let depth = dir.depth - self.units[unit].depth;
+            if depth > 0
+                && let Some(DirMatch::Signature(signature)) = signature::match_dir(dir)
+            {
+                self.proven.push(ProvenDir {
+                    path: dir.path.to_owned(),
+                    unit,
+                    signature,
+                });
+                return Visit::Mark;
+            }
+            return if depth >= SIGNATURE_DEPTH {
+                Visit::SkipBelow
+            } else {
+                Visit::Continue
+            };
+        }
+        let facts = Facts::read(dir, None);
+        let is_worktree = facts.gitdir.is_some();
+        if dir.depth == 0 || is_worktree {
+            self.units.push(Unit {
+                path: dir.path.to_owned(),
+                depth: dir.depth,
+                facts,
+            });
+        }
+        if is_worktree {
+            Visit::MarkAndContinue
+        } else if dir.depth >= WORKTREE_DEPTH {
+            Visit::SkipBelow
+        } else {
+            Visit::Continue
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
