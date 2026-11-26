@@ -70,6 +70,8 @@ The rules `exception`, `keep_decision` and `protected_name` also apply to a dire
 
 The rule `live_process` needs the processes in `/proc`. When harava cannot read `/proc`, or can read the open files of no process other than its own (for example with `hidepid`, `ProtectProc` or a PID namespace), it cannot know which items are in use. Then no removal is automatic: each removal that a proof or a standing rule allows is a suggestion with the reason `processes_unknown`, and its hint tells the problem.
 
+The rule `container_mount` needs the bind mounts of the running containers. When podman is installed but fails, the engine makes each removal of a tree or a worktree in the roots a suggestion with the reason `containers_unknown` and no action, for that run. When `go` is installed but `go env` fails, a directory with the signature of a Go build cache can be the Go build cache of `go`, which only `go` cleans: it is a suggestion with the reason `go_cache_unknown`. See "Engine" in [architecture.md](architecture.md).
+
 Exceptions:
 
 - An exception is a glob. A `~/` at the start is the home directory.
