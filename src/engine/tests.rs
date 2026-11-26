@@ -940,6 +940,43 @@ fn a_podman_that_is_not_installed_allows_the_removals_of_trees() {
 }
 
 #[test]
+fn a_linked_worktree_in_a_suggest_only_root_has_no_action() {
+    let w = World::new();
+    w.write_config(
+        r#"{"roots": [{"path": "~/tmp", "policy": "suggest-only"}], "unknown_size_limit": "1M", "go_cache_limit": "4K"}"#,
+    );
+    let main = w.repository();
+    let head = w.worktree(&main, "feature-s");
+    w.gh(&[("feature-s", &head)]);
+    w.worktree(&main, "feature-gone");
+    // The worktree module cannot examine it: its admin directory is gone.
+    fs::remove_dir_all(main.join(".git/worktrees/feature-gone")).unwrap();
+    w.run("harava scan").unwrap();
+    for name in ["feature-s", "feature-gone"] {
+        let item = suggested(&w, name);
+        assert_eq!(
+            (item.class, item.reason),
+            (Class::GitRepository, Reason::LinkedWorktree),
+            "{name}"
+        );
+        assert_eq!(item.action, None, "{name}");
+        assert!(
+            item.hint
+                .as_deref()
+                .unwrap()
+                .contains("git worktree remove"),
+            "{name}"
+        );
+        let error = w
+            .run(&format!("harava remove {}", item.subject.id))
+            .unwrap_err();
+        assert!(error.to_string().contains("git worktree remove"), "{error}");
+    }
+    assert!(w.exists("tmp/feature-s/feature-s.txt"));
+    assert!(w.exists("tmp/feature-gone/feature-gone.txt"));
+}
+
+#[test]
 fn a_run_tells_which_tools_are_not_installed() {
     let mut w = World::new();
     let main = w.repository();

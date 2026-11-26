@@ -91,7 +91,9 @@ A linked worktree is a directory with a `.git` file that starts with `gitdir:`.
 
 The worktree module removes the worktree or makes a suggestion ([worktrees.md](worktrees.md)). The classifier applies the build output rules to the worktree as usual.
 
-In the other cases, the worktree module does not decide about a linked worktree: a top-level linked worktree in a `suggest-only` root, and a linked worktree below the top level of an item in an `all` or `suggest-only` root. Then the item is a suggestion with the reason `linked_worktree` (see "Suggestion conditions"). The suggestion has no action, only a hint: remove the worktree with `git worktree remove`, because `git` refuses when the worktree has work in it.
+In the other cases, the worktree module does not decide about a linked worktree: a top-level linked worktree in a `suggest-only` root, a linked worktree below the top level of an item in an `all` or `suggest-only` root, and a linked worktree that the worktree module cannot examine. Then the item is a suggestion with the reason `linked_worktree` (see "Suggestion conditions"). The suggestion has no action, only a hint: remove the worktree with `git worktree remove`, because `git` refuses when the worktree has work in it.
+
+A directory whose `.git` file points to a git directory that does not exist also counts as a linked worktree, because its main repository can have moved. A submodule has a `.git` file too, but its git directory exists and has no `commondir` file.
 
 ### 3. Proofs
 

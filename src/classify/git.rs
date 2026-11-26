@@ -25,8 +25,8 @@ pub struct Repository {
     /// Linked worktrees use this repository: it holds their commits.
     pub main_repository: bool,
     /// The directory is a linked worktree: its git directory has a
-    /// `commondir` file. A submodule has a `.git` file too, but no
-    /// `commondir`.
+    /// `commondir` file, or is gone. A submodule has a `.git` file too, but
+    /// no `commondir`.
     pub linked_worktree: bool,
     /// `None` when the config cannot be read.
     pub remotes: Option<Remotes>,
@@ -56,9 +56,13 @@ pub fn examine(dir: &DirVisit<'_>) -> Option<Repository> {
         });
     }
     if let Some(gitdir) = linked_worktree_gitdir(dir) {
+        // A git directory that is gone can be the admin directory of a
+        // worktree whose main repository moved or was removed. It counts as
+        // a worktree, so that harava never removes the directory itself.
+        let gone = fs::symlink_metadata(&gitdir).is_err();
         return Some(Repository {
             main_repository: false,
-            linked_worktree: fs::symlink_metadata(gitdir.join("commondir")).is_ok(),
+            linked_worktree: gone || fs::symlink_metadata(gitdir.join("commondir")).is_ok(),
             remotes: remotes(&common_dir(&gitdir).join("config")),
         });
     }
