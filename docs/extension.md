@@ -1,0 +1,133 @@
+# GNOME Shell extension
+
+The extension `harava@repo.pet` in `extension/` shows the state of harava in the GNOME Shell top bar. It only shows the output of `harava status` and calls `harava` commands (ADR 0001). It does not remove files and it does not write `config.json`. It runs each command with an asynchronous `Gio.Subprocess`, so a slow command does not block the Shell.
+
+The extension supports GNOME Shell 46.
+
+## Installation
+
+1. Install the `harava` binary in a directory of the `PATH` of the session, or in `~/.local/bin`. The GNOME session often has no `~/.local/bin` in its `PATH`, thus the extension also looks there. It looks for the binary at each call, so you can install the binary after the extension.
+2. Install the extension:
+
+   ```sh
+   just ext-install ~/.local/share/gnome-shell/extensions
+   ```
+
+   `just ext-pack` makes the package `target/harava@repo.pet.zip`, with no test files.
+3. Log out and log in. On Wayland, GNOME Shell loads a new extension only at the start of a session.
+4. Enable the extension: `gnome-extensions enable harava@repo.pet`.
+
+## Top bar
+
+The top bar shows the harava icon and the free space, for example `31%`. The text is orange when free space is below the target, and red when free space is below half of the target (ADR 0003). The text is `!` when the extension cannot read the status.
+
+The extension reads `harava status` when the menu opens and every 10 minutes.
+
+## Menu
+
+| Control | What it does |
+|---|---|
+| Gear | Opens the preferences window. |
+| `...` | Shows "Scan now (no removal)" (`harava scan`), "Open history file" and "About". |
+| Bar | The used space. The marker shows the target. The striped part is the space that must stay free. |
+| "Change" | Sets the free space target to 5, 10, 15, 20 or 25 percent: `harava config set target_free_percent N`. |
+| Status card | Shows when `state` is not `ok`. Below the target with items to remove, it has a "Clean now" button. |
+| Dry run card | Shows in `dry-run` mode when the pending plan has items. It opens the list of `harava pending --json`. "Remove these" runs `harava approve --plan <PLAN_ID>`. "Remove and turn on automatic removal" runs `harava approve --plan <PLAN_ID> --apply`. A second dialog asks before the removal. |
+| FREED TODAY, TOTAL FREED, RECLAIMABLE | Values from `harava status`. |
+| Suggested removals | One row for each suggestion or group, with the size, the reason, the age and the class. |
+| Where is the rest? | The `usage` list. A directory row has "Open" and "Add as cleaning path". |
+| RECENT ACTIVITY | The last 4 removals. "Show all" opens the history of `harava history --json --limit 500`, in the groups Today, Yesterday, This week (from Monday) and Older. |
+| "Clean now" | Runs `harava clean`. A spinner shows until the command stops. In `dry-run` mode, `clean` only makes the plan. |
+| "Pause" | 1 hour, until tomorrow or until you resume: `harava pause 1h`, `until-tomorrow` or `forever`. When the automatic removal is paused, the button is "Resume" (`harava resume`). |
+
+The menu closes the choice rows of "Change", "Pause" and `...` when it closes.
+
+### Decisions on suggestions
+
+The commands are in [status.md](status.md), "Commands for decisions".
+
+| Row button | Command |
+|---|---|
+| "Remove" of an item | A dialog asks. Then `harava remove <ID>`. |
+| "Remove all N" of a group | A dialog shows the members and asks. "Remove these N" runs `harava remove <MEMBER_ID>...` with the members that the dialog showed. |
+| "Remove now and later" | Only when `group_decision` is `true`. `harava remove --standing <GROUP_ID> <MEMBER_ID>...`. For a single item, the two IDs are the ID of the item. |
+| "Keep" of an item | `harava keep <ID>`, with no dialog. With `group_decision`, a dialog offers "Keep this item" and "Keep now and later". |
+| "Keep all N" of a group | A dialog offers "Keep these N" (`harava keep <MEMBER_ID>...`) and "Keep now and later" (`harava keep --standing <GROUP_ID>`). |
+| "Keep 7d" | `harava keep --days 7 <ID>...`. |
+| "Open" | Shows the item in the file manager, or opens the directory of a group. An object with no path (an image, a container, a volume) has no "Open". |
+| "Add as cleaning path" | A dialog asks. Then `harava root add <PATH> --policy suggest-only`. harava refuses a path in the tool storage. |
+
+The plan ID of `approve` comes from the `pending --json` output that the dialog showed. When a later dry run replaced the plan, harava refuses the approval and removes nothing.
+
+## Notifications
+
+- The first status after the start of the extension is the base line. It gives no notification.
+- When `last_scan` changes, the extension sends a notification when the scan found new suggestions or free space is below the target.
+- Each time free space goes from the target or more to below the target, the extension runs one `harava scan`. The scan removes nothing. It updates the suggestions and the status card.
+- When a command fails, a notification shows the message of harava, for example "another harava run is active" while the timer runs `clean`.
+- A click on a notification opens the menu.
+
+Known limitation: GNOME Shell disables the extension at the lock screen and enables it again after the unlock. The extension then starts a new base line. Thus a scan that ends while the screen is locked gives no notification, and a crossing below the target during the lock gives no extra scan. The status card and the top bar show the correct state after the unlock.
+
+## Errors
+
+The menu shows the error in place of the status:
+
+- No `harava` binary: "harava is not installed. Put the harava binary in PATH or in ~/.local/bin."
+- `harava status` fails: "Cannot read the status." and the message of harava.
+- The JSON has a higher `version` than the extension knows: the message asks for an update of the extension.
+
+## Preferences window
+
+The preferences window reads the config with `harava config get` and `harava rule list --json`. It changes the config only with harava commands. It never writes `config.json`. [config.md](config.md) describes each key.
+
+| Page | Content and commands |
+|---|---|
+| Paths | The roots. For each root: the policy (`config set roots.N.policy`), the build output age (`config set roots.N.build_output_age_days`, 0 is the default of the policy) and "Remove" (`harava root remove <PATH>`, with the path as the config has it). "Add a path" runs `harava root add <PATH> --policy suggest-only`. |
+| Exceptions | The glob patterns (`config set exceptions`), the standing rules with "Cancel" (`harava rule cancel <ID>`), and the keep decisions with "Cancel" (`harava unkeep <ID>`). |
+| Limits | One age limit for each key of `age_days`, the size limits, and the free space target. |
+| Volumes | "suggest" or "auto" for each class of container volume. |
+| Mode | `dry-run` or `apply`. |
+
+The changes run one after the other, in the order of the clicks. When harava refuses a change, a message shows the reason and the window reads the config again. After a change of a list (paths, exceptions, rules, keep decisions), the window reads the config again.
+
+## Tests
+
+| Recipe | Function |
+|---|---|
+| `just ext-unit` | Runs `extension/test/unit.js` with `gjs`: the text formats, the levels, the crossing and the notification text of `format.js`. It needs no GNOME Shell. |
+| `just ext-test` | Runs `ext-unit`, makes the package, and runs `extension/test/run-shell-test.sh`: the tests in an isolated headless GNOME Shell and the check of the preferences window. |
+| `just ext-test <TEXT>` | Runs only the shell tests whose names contain `<TEXT>`, and no preferences check. |
+
+`HARAVA_KEEP_SANDBOX=1 just ext-test` keeps the logs, the screenshots and `report.json`. After a failure, the script always keeps them and prints the directory.
+
+### The isolated shell
+
+The tests never use the session of the person who runs them. A nested shell opens a window in that session, so the tests use a headless shell:
+
+- The script makes a temporary directory below `~/tmp`. `HOME`, all XDG directories, `XDG_RUNTIME_DIR` and `TMPDIR` are in it.
+- `env -i` gives the shell only the variables of the sandbox. GSettings use the keyfile backend in the sandbox, not dconf.
+- `dbus-run-session` starts a new session bus. The script stops before the first call when the address is empty or is the address of the bus of the user. It calls the shell only with `gdbus call --address <sandbox bus>`.
+- `gnome-shell --headless --wayland --no-x11 --virtual-monitor 1600x1400` has its own Wayland display, seat and keyboard map, and no access to real input devices.
+- At the end, also after a failure or an interrupt, the script stops the shell and every process that has the sandbox directory in its environment. Then it makes sure that none of these processes is still running.
+
+### What the shell tests do
+
+The sandbox has two extensions: `harava@repo.pet` from the package, and the test driver `harava-test-driver@repo.pet` from `extension/test/driver/`. The driver starts only when `HARAVA_SANDBOX=1`. It exports `RunTests` and `Eval` on the sandbox bus. It also owns `org.freedesktop.FileManager1` on that bus and records the calls, so "Open" starts no file manager.
+
+`PATH` of the sandbox has `extension/test/fake-harava` as `harava`. The fake answers with `extension/test/fixtures/`, writes each call to a log and removes nothing. A file `scenario` selects a fixture variant: `ok`, `below-target`, `critical`, `dry-run`, `paused`, `paused-forever`, `future-version` or `error`. A file `plan_id` replaces the plan ID, as a new dry run does. A file `busy` makes the commands that take the run lock fail.
+
+Each test clicks with a virtual pointer, as a person does. Before each click, a pick of the stage makes sure that the point is on the widget. Then the test compares the log of the fake with the expected commands, and examines the widgets, the dialogs and the notifications. The tests cover each control of the menu, the levels and the cards of each scenario, the notifications, the one scan for each crossing, the refused plan, the error rows, a missing binary, the gear that opens the real preferences window, and disable and enable, also during `clean` and with an open dialog.
+
+After the tests, the script searches the log of the shell for `JS ERROR`, critical GJS messages and unhandled promise rejections. An error with `harava` in its message or stack is a failure. Errors of other Shell components show only as information.
+
+### The preferences check
+
+`extension/test/prefs-launcher.js --check` opens the preferences window with the window class of the GNOME Shell 46 extension service, on the display of the sandbox shell. It starts with a fake that fails, clicks "Try again", and then changes settings: a volume switch, an age limit, a policy, the mode, a new path, the removal of a path, and the cancel of a standing rule and of a keep decision. It compares the log of the fake with the expected commands. Do not run the launcher in a real session: it calls the `harava` in `PATH`.
+
+### Not automated
+
+- The 10-minute timer.
+- "Open history file": it starts the default application for the file.
+- The lock screen.
+- The look of the menu. The tests save screenshots in the `shots` directory of the sandbox for a person to examine.
