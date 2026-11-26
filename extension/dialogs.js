@@ -41,6 +41,8 @@ function listView(lists) {
 // the cancel button, which also has the Escape key. Gives the dialog and a
 // promise of the value of the selected choice, or null for cancel. A dialog
 // that closes in a different way, for example at disable, also gives null.
+// When the dialog cannot get the input (another grab is active), the dialog
+// is null and the promise gives null.
 export function openDialog({title, description, lists = [], choices = [], cancelLabel = 'Cancel'}) {
     const dialog = new ModalDialog.ModalDialog({styleClass: 'harava-dialog'});
     dialog.contentLayout.add_child(new Dialog.MessageDialogContent({title, description}));
@@ -61,8 +63,9 @@ export function openDialog({title, description, lists = [], choices = [], cancel
         ...choices.map(choice => ({label: choice.label, action: () => finish(choice.value)})),
     ]);
     if (!dialog.open()) {
+        // The destroy handler gives null.
         dialog.destroy();
-        resolve(null);
+        return {dialog: null, answer};
     }
     return {dialog, answer};
 }

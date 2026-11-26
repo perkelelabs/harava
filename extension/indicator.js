@@ -491,12 +491,15 @@ class HaravaIndicator extends PanelMenu.Button {
     }
 
     // Opens a dialog (dialogs.js) and gives the selected value, or null.
+    // After a disable, it opens nothing and gives null.
     _ask(params) {
+        if (this._cancellable.is_cancelled())
+            return Promise.resolve(null);
         this.menu.close();
         this._dialog?.close();
         const {dialog, answer} = openDialog(params);
         this._dialog = dialog;
-        dialog.connect('destroy', () => {
+        dialog?.connect('destroy', () => {
             if (this._dialog === dialog)
                 this._dialog = null;
         });

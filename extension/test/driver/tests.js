@@ -807,6 +807,26 @@ const TESTS = [
         expect('not cleaning', ind()._cleaning, false);
     }],
 
+    ['a dialog that cannot get the input is not kept, and the next dialog opens', async driver => {
+        // As when another grab is active: ModalDialog.open() gives false.
+        const open = ModalDialog.ModalDialog.prototype.open;
+        ModalDialog.ModalDialog.prototype.open = () => false;
+        try {
+            const box = await openMenu(driver);
+            await clickButton(driver, box, 'More');
+            await clickText(driver, box, 'About');
+            await sleep(300);
+        } finally {
+            ModalDialog.ModalDialog.prototype.open = open;
+        }
+        expect('no dialog', dialogs().length, 0);
+        expect('no dialog is kept', ind()._dialog === null, true);
+        const box = await openMenu(driver);
+        await clickButton(driver, box, 'More');
+        await clickText(driver, box, 'About');
+        await choose(driver, await waitForDialog('about'), 'Close');
+    }],
+
     ['disable closes an open dialog and removes the notifications', async driver => {
         setScenario('below-target');
         await ind().refresh();
