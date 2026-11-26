@@ -11,6 +11,7 @@ pub mod gocache;
 pub mod model;
 pub mod paths;
 pub mod podman;
+pub mod report;
 pub mod run;
 pub mod state;
 pub mod usage;

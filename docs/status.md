@@ -1,0 +1,349 @@
+# JSON output: the contract with the extension
+
+The GNOME Shell extension reads three outputs of `harava`:
+
+- `harava status`: the state for the top bar and the menu.
+- `harava history --json [--limit N]`: the removal history.
+- `harava pending --json`: the plan of the last dry run.
+
+This file defines each field. The Rust types are in `src/report.rs` and `src/model.rs`. A test in `src/report.rs` reads the three examples in this file and makes sure that they agree with the types. Change this file, the types and the extension together.
+
+## General rules
+
+- The output is one JSON object on standard output. The exit code is 0. On an error, the exit code is 1 and standard error has the message.
+- Each object has all of its fields. A field with no value is `null`, never missing.
+- A size is a number of bytes (an integer).
+- A time is an RFC 3339 string in UTC, for example `"2026-11-26T11:42:00Z"`.
+- A path is an absolute path string.
+- `version` is the version of the format, now `1`. A new field does not change the version, so the extension ignores fields that it does not know. When a field changes its meaning or is removed, the version increases.
+
+## `harava status`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | integer | The format version. |
+| `harava_version` | string | The version of the `harava` binary. |
+| `free_bytes` | integer | Free space for a normal user on the file system of `$HOME`. |
+| `total_bytes` | integer | Size of the file system of `$HOME`. |
+| `target_free_percent` | integer | The free space target from the config (ADR 0003). |
+| `state` | string | `ok`: free space is at the target or more. `below_target_reclaimable`: below the target, and the automatic removal can remove `reclaimable_bytes`. `below_target_nothing_safe`: below the target, and nothing is safe to remove automatically. `paused`: the automatic removal is paused. `paused` has priority over the other values. |
+| `mode` | string | `dry-run` or `apply`. In `dry-run`, the automatic removal removes nothing and stores its plan as pending. |
+| `paused_until` | time or null | The end of the pause. `null` when there is no pause, and also when the pause has no end (`state` is then `paused`). |
+| `freed_today_bytes` | integer | Sum of the removals since 00:00 local time. Dry run lines are not included. |
+| `freed_total_bytes` | integer | Sum of all removals. Dry run lines are not included. |
+| `freed_since` | time or null | The time of the first removal that is not a dry run. |
+| `reclaimable_bytes` | integer | Size of the items that the automatic removal removes, from the last `scan` or `clean`. |
+| `suggested_bytes` | integer | Sum of `bytes` of all `suggestions`. |
+| `suggested_count` | integer | Number of suggested items. A group counts its members. |
+| `pending_count` | integer | Number of entries in the pending plan. 0 when there is no pending plan. |
+| `pending_bytes` | integer | Sum of `bytes` of the pending entries. |
+| `last_scan` | time or null | The end of the last `scan` or `clean`. The extension sends a notification when this value changes and there are new suggestions, or free space is below the target. |
+| `suggestions` | list of suggestion | The suggested removals, the largest first. |
+| `usage` | list of usage entry | "Where is the rest?": large places that harava does not clean, the largest first. |
+| `recent` | list of history entry | The last removals, the newest first. |
+
+### Suggestion
+
+A suggestion is one item, or a group of similar items. Similar items have the same parent directory, the same class and the same reason. A group has two or more members.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Stable ID, 16 hex characters. For an item: a hash of the path, device and inode. For a group: a hash of the parent directory, class and reason. |
+| `name` | string | Short name for the menu. For an item: the file name, the image name or the volume name. For a group: the common name prefix of the members, then `*`, for example `myapp-*`. |
+| `path` | string or null | For an item: its path, or `null` for an object with no path (an image, a container, a volume). For a group: the parent directory. |
+| `bytes` | integer | Size. For a group: the sum of the members. |
+| `newest_change` | time or null | The newest change time of the files (ADR 0005). `null` when the age is unknown, for example because a part cannot be read. For a group: the newest of the members, or `null` when one member has an unknown age. |
+| `kind` | string | `item` or `group`. |
+| `class` | string | The class, see "Values" below. |
+| `reason` | string | The reason code, see "Values" below. |
+| `reason_text` | string | The reason in English, for the menu. |
+| `age_days` | integer or null | Whole days since `newest_change`. `null` when the age is unknown. |
+| `group_decision` | boolean | `true` when the person can apply one decision to all similar items: one time with the member IDs, or as a standing rule with the group ID (see "Commands for decisions"). |
+| `action` | action or null | What `harava remove` runs for this item. `null` for a group, and when harava does not remove the item itself. |
+| `hint` | string or null | A text for the person, for example `kind delete cluster --name dev`. |
+| `members` | list of suggestion | For a group: the members, each of kind `item`. For an item: an empty list. |
+
+### Action
+
+An object with a `type` field. The other fields depend on the type.
+
+| `type` | Fields | Removal |
+|---|---|---|
+| `remove_tree` | `path`, `root` | harava removes the tree below the root. |
+| `remove_worktree` | `repository`, `worktree`, `branch` | `git worktree remove`, then the local branch is deleted. |
+| `podman_image_rm` | `id` | `podman image rm` |
+| `podman_container_rm` | `id` | `podman container rm` |
+| `podman_volume_rm` | `name` | `podman volume rm` |
+| `go_clean_cache` | none | `go clean -cache` |
+| `podman_unshare_rm` | `path`, `root` | Removal through `podman unshare`, for files that a subuid owns. |
+
+### Usage entry
+
+| Field | Type | Meaning |
+|---|---|---|
+| `kind` | string | `directory`, `podman_images` or `podman_volumes`. |
+| `path` | string or null | The directory for kind `directory`, else `null`. |
+| `bytes` | integer | Size. |
+
+### History entry
+
+The same object is in `recent`, in `harava history --json` and in each line of `~/.local/state/harava/history.jsonl`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `time` | time | The time of the removal. |
+| `name` | string | Short name, as in a suggestion. |
+| `path` | string or null | The path, or `null` for an object with no path. |
+| `class` | string | The class. |
+| `rule` | string | The reason code of the removal. |
+| `bytes` | integer | Bytes freed. In a dry run: the bytes that the removal would free. |
+| `trigger` | string | `auto`: a rule with a proof removed it. `manual`: a person selected it (`remove`, `approve`). |
+| `dry_run` | boolean | `true` for a removal that a dry run only listed. The freed sums do not include these lines. |
+
+### Example
+
+<!-- example: status -->
+```json
+{
+  "version": 1,
+  "harava_version": "0.1.0",
+  "free_bytes": 254000000000,
+  "total_bytes": 2000000000000,
+  "target_free_percent": 15,
+  "state": "below_target_reclaimable",
+  "mode": "dry-run",
+  "paused_until": null,
+  "freed_today_bytes": 0,
+  "freed_total_bytes": 52428800,
+  "freed_since": "2026-11-25T18:03:00Z",
+  "reclaimable_bytes": 18228445184,
+  "suggested_bytes": 12700000000,
+  "suggested_count": 3,
+  "pending_count": 2,
+  "pending_bytes": 18228445184,
+  "last_scan": "2026-11-26T11:42:00Z",
+  "suggestions": [
+    {
+      "id": "6f1c2a9e0b7d4e35",
+      "name": "myapp-cache",
+      "path": null,
+      "bytes": 8300000000,
+      "newest_change": "2026-11-11T10:00:00Z",
+      "kind": "item",
+      "class": "volume",
+      "reason": "volume_suggest",
+      "reason_text": "volume class is set to suggest",
+      "age_days": 15,
+      "group_decision": false,
+      "action": {"type": "podman_volume_rm", "name": "myapp-cache"},
+      "hint": null,
+      "members": []
+    },
+    {
+      "id": "c84d07e5a2f913b6",
+      "name": "myapp-*",
+      "path": "/home/user/tmp",
+      "bytes": 4400000000,
+      "newest_change": "2026-11-10T09:00:00Z",
+      "kind": "group",
+      "class": "unknown",
+      "reason": "large_unknown",
+      "reason_text": "large item with no known class",
+      "age_days": 16,
+      "group_decision": true,
+      "action": null,
+      "hint": null,
+      "members": [
+        {
+          "id": "1a2b3c4d5e6f7081",
+          "name": "myapp-data",
+          "path": "/home/user/tmp/myapp-data",
+          "bytes": 3200000000,
+          "newest_change": "2026-11-10T09:00:00Z",
+          "kind": "item",
+          "class": "unknown",
+          "reason": "large_unknown",
+          "reason_text": "large item with no known class",
+          "age_days": 16,
+          "group_decision": true,
+          "action": {"type": "remove_tree", "path": "/home/user/tmp/myapp-data", "root": "/home/user/tmp"},
+          "hint": null,
+          "members": []
+        },
+        {
+          "id": "9e8d7c6b5a4f3021",
+          "name": "myapp-logs",
+          "path": "/home/user/tmp/myapp-logs",
+          "bytes": 1200000000,
+          "newest_change": "2026-11-08T17:30:00Z",
+          "kind": "item",
+          "class": "unknown",
+          "reason": "large_unknown",
+          "reason_text": "large item with no known class",
+          "age_days": 17,
+          "group_decision": true,
+          "action": {"type": "remove_tree", "path": "/home/user/tmp/myapp-logs", "root": "/home/user/tmp"},
+          "hint": null,
+          "members": []
+        }
+      ]
+    }
+  ],
+  "usage": [
+    {"kind": "podman_volumes", "path": null, "bytes": 98000000000},
+    {"kind": "podman_images", "path": null, "bytes": 45000000000},
+    {"kind": "directory", "path": "/home/user/.cache", "bytes": 30000000000}
+  ],
+  "recent": [
+    {
+      "time": "2026-11-26T11:42:00Z",
+      "name": "tmpk2j4h1x9",
+      "path": "/home/user/tmp/tmpk2j4h1x9",
+      "class": "temporary",
+      "rule": "temp_name",
+      "bytes": 1048576000,
+      "trigger": "auto",
+      "dry_run": true
+    },
+    {
+      "time": "2026-11-25T18:03:00Z",
+      "name": "myapp-old-run",
+      "path": "/home/user/tmp/myapp-old-run",
+      "class": "unknown",
+      "rule": "small_unknown",
+      "bytes": 52428800,
+      "trigger": "manual",
+      "dry_run": false
+    }
+  ]
+}
+```
+
+## `harava history --json [--limit N]`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | integer | The format version. |
+| `entries` | list of history entry | The removals, the newest first. With `--limit N`, only the newest N. |
+
+<!-- example: history -->
+```json
+{
+  "version": 1,
+  "entries": [
+    {
+      "time": "2026-11-26T11:42:00Z",
+      "name": "tmpk2j4h1x9",
+      "path": "/home/user/tmp/tmpk2j4h1x9",
+      "class": "temporary",
+      "rule": "temp_name",
+      "bytes": 1048576000,
+      "trigger": "auto",
+      "dry_run": true
+    },
+    {
+      "time": "2026-11-25T18:03:00Z",
+      "name": "myapp-old-run",
+      "path": "/home/user/tmp/myapp-old-run",
+      "class": "unknown",
+      "rule": "small_unknown",
+      "bytes": 52428800,
+      "trigger": "manual",
+      "dry_run": false
+    }
+  ]
+}
+```
+
+## `harava pending --json`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | integer | The format version. |
+| `created` | time or null | The time of the dry run that made the plan. `null` when there is no pending plan. |
+| `count` | integer | Number of entries. |
+| `bytes` | integer | Sum of `bytes` of the entries. |
+| `entries` | list of plan entry | The entries. |
+
+### Plan entry
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id`, `name`, `path`, `bytes`, `newest_change` | | As in a suggestion, at the time of the plan. |
+| `action` | action | What the removal runs. |
+| `class` | string | The class. |
+| `reason` | string | The reason code. |
+| `reason_text` | string | The reason in English. |
+| `trigger` | string | `auto` (a rule with a proof) or `manual` (a person selected it). |
+| `evidence` | string or null | What the proof found, for example the path of the `CACHEDIR.TAG` file. `null` for a manual entry. |
+
+<!-- example: pending -->
+```json
+{
+  "version": 1,
+  "created": "2026-11-26T11:42:00Z",
+  "count": 2,
+  "bytes": 18228445184,
+  "entries": [
+    {
+      "id": "0d9c8b7a6f5e4d3c",
+      "name": "tmpk2j4h1x9",
+      "path": "/home/user/tmp/tmpk2j4h1x9",
+      "bytes": 1048576000,
+      "newest_change": "2026-11-24T08:00:00Z",
+      "action": {"type": "remove_tree", "path": "/home/user/tmp/tmpk2j4h1x9", "root": "/home/user/tmp"},
+      "class": "temporary",
+      "reason": "temp_name",
+      "reason_text": "name of a temporary-file program",
+      "trigger": "auto",
+      "evidence": "the name matches tmp followed by 8 characters"
+    },
+    {
+      "id": "5b4a39281706f5e4",
+      "name": "Go build cache",
+      "path": "/home/user/.cache/go-build",
+      "bytes": 17179869184,
+      "newest_change": "2026-11-26T09:00:00Z",
+      "action": {"type": "go_clean_cache"},
+      "class": "go_cache",
+      "reason": "go_cache_over_limit",
+      "reason_text": "Go build cache is larger than its limit",
+      "trigger": "auto",
+      "evidence": "16G is more than the limit 15G"
+    }
+  ]
+}
+```
+
+## Commands for decisions
+
+The extension does not change files. It calls these commands with an asynchronous `Gio.Subprocess`:
+
+| Menu choice | Command |
+|---|---|
+| Remove one item | `harava remove <ID>` |
+| Remove the shown members of a group, one time | `harava remove <MEMBER_ID>...` |
+| Remove the shown members, and similar items in the future | `harava remove --standing <GROUP_ID> <MEMBER_ID>...` |
+| Keep one item or the shown members | `harava keep <ID>... [--days N]` |
+| Keep similar items now and in the future | `harava keep --standing <GROUP_ID>` |
+| Cancel a keep decision | `harava unkeep <ID>` |
+| Show or cancel the standing rules | `harava rule list --json`, `harava rule cancel <RULE_ID>` |
+| Remove the items of the pending plan | `harava approve` |
+| Remove the items of the pending plan, and turn on the automatic removal | `harava approve --apply` |
+| Read or change a setting | `harava config get <KEY>`, `harava config set <KEY> <VALUE>` |
+
+- `remove` refuses a group ID. The extension gives the member IDs that it showed, so that a new similar item is not removed before a person sees it.
+- `remove` and `approve` remove in all modes, because a person selected the items. `--dry-run` does all checks and removes nothing. Before each removal, harava examines the item again. It skips an item that is no longer a suggestion (or no longer in the plan), that has a different ID, or that is newer than shown.
+- A standing rule is in the config. Its ID is the ID of the group that it was made from. A standing "remove" rule uses the age limit of the class. The next `clean` applies it.
+
+## Values
+
+`class`: `temporary`, `build_output`, `model_cache`, `model_files`, `worktree`, `git_repository`, `work_files`, `unknown`, `container_image`, `container`, `volume`, `go_cache`.
+
+`reason` of a keep rule. These are not in the output, because a kept item is not listed: `keep_file`, `keep_until`, `exception`, `standing_keep`, `keep_decision`, `live_process`, `container_mount`, `protected_name`.
+
+`reason` of a proof (automatic removal): `temp_name`, `cachedir_tag`, `cargo_target`, `node_modules`, `python_venv`, `go_build_cache`, `zig_cache`, `package_cache`, `hugging_face_cache`, `hauler_store`, `merged_pull_request`, `dangling_image`, `pullable_image`, `empty_anonymous_volume`, `go_cache_over_limit`, `standing_remove`.
+
+`reason` of a suggestion: `no_remote`, `local_remote`, `work_files`, `model_files_outside_cache`, `large_unknown`, `small_unknown`, `old`, `closed_pull_request`, `no_pull_request`, `uncommitted_changes`, `unpushed_commits`, `git_refused`, `pull_request_unknown`, `main_repository`, `age_unknown`, `no_signature`, `in_place_venv`, `local_only_image`, `stopped_container`, `volume_suggest`, `orphan_volume`, `kind_node`.
+
+The extension shows `reason_text`. It uses `reason` only to compare two values. A new reason code does not change the format version.

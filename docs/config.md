@@ -1,0 +1,76 @@
+# Config
+
+harava reads `~/.config/harava/config.json` (or `$XDG_CONFIG_HOME/harava/config.json`) at each start. When the file does not exist, harava uses the defaults. A key that the file does not have gets its default. A key that harava does not know is an error, so that a wrong name (for example of an exception) cannot be ignored without a message. The file has no secrets.
+
+The preferences window does not write the file. It uses `harava config`:
+
+```sh
+harava config get                      # the whole config
+harava config get age_days.temporary   # one value, as JSON
+harava config set mode apply
+harava config set roots.0.build_output_age_days 5
+harava config set exceptions '["~/tmp/data-*"]'
+```
+
+A key is a dotted path. A number selects an item of a list (`roots.0.policy`). The value is read as JSON when it is valid JSON, else as a string. `set` checks the complete new config, and writes nothing when it is not valid.
+
+## Keys
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `"dry-run"` | `dry-run`: the automatic removal (`clean`, the timer) lists what it would remove and removes nothing. `apply`: the automatic removal removes. `remove` and `approve` remove in all modes. |
+| `roots` | `[{"path": "~/tmp", "policy": "all", "build_output_age_days": null}]` | The directories whose top-level items harava examines. See "Roots". |
+| `age_days` | see "Age limits" | Age limits in days. |
+| `unknown_size_limit` | `"100M"` | An unknown item of this size or more is a "large unknown" suggestion. |
+| `go_cache_limit` | `"15G"` | `go clean -cache` runs when the Go build cache is larger than this. |
+| `target_free_percent` | `15` | The free space target, 1 to 90. It changes only what the user sees (ADR 0003). |
+| `exceptions` | `[]` | Glob patterns of paths to keep always, for example `~/tmp/data-*`. |
+| `standing_rules` | `[]` | Decisions for all similar suggestions. See "Standing rules". |
+| `volume_classes` | all `"suggest"` | `suggest` or `auto` for each class of container volume: `build_output`, `go_cache`, `zig_cache`, `package_cache`, `empty_anonymous`. |
+| `gh_accounts` | `[]` | A list of `{"remote": "github.com/example-org/*", "account": "example-user"}`. For a remote that matches the glob, `gh` gets the token of that account. |
+
+A size is a string with a binary unit `K`, `M`, `G` or `T` (powers of 1024), or a number of bytes.
+
+## Roots
+
+| Field | Meaning |
+|---|---|
+| `path` | An absolute path, or a path that starts with `~/`. It cannot be `/`, the home directory, a directory above it, or a directory in the tool storage (`~/.local/share/containers`, `~/.cache/go-build`, `~/go/pkg/mod`). |
+| `policy` | `all`: all rules. `worktrees`: worktree rules and build output. `build-output`: build output only. `suggest-only`: no automatic removal, only suggestions. |
+| `build_output_age_days` | The build output age in this root. `null` uses the default of the policy: 3 days for `all`, 7 days for the other policies. |
+
+No worktree root is in the defaults. Add one, for example `{"path": "~/src/worktrees", "policy": "worktrees", "build_output_age_days": null}`.
+
+## Age limits
+
+All values are 1 or more.
+
+| Key | Default | Applies to |
+|---|---|---|
+| `temporary` | 1 | Names of temporary-file programs. |
+| `model_cache` | 7 | Hugging Face caches and hauler stores. |
+| `package_cache` | 14 | Package download caches: Cargo registry, npm `_cacache`, pip or uv cache, Flatpak repository. |
+| `volume` | 7 | Build output and build caches in a container volume. |
+| `empty_volume` | 1 | An anonymous volume with zero regular files. |
+| `image` | 7 | Container images. The age is the ctime of the image directory in the image storage. |
+| `container` | 7 | Stopped containers. |
+| `unknown` | 14 | Unknown items. A standing "remove" rule uses it. |
+| `suggestion` | 7 | The minimum age of a suggestion. |
+| `worktree_without_pr` | 30 | A worktree with no pull request becomes a suggestion after this. |
+
+Build output and build caches below a root (Cargo output, `node_modules`, venv, Go build cache directory, Zig cache) use the build output age of the root.
+
+## Standing rules
+
+A person makes a standing rule from a group of suggestions with `harava remove --standing <GROUP_ID>` or `harava keep --standing <GROUP_ID>` (see [status.md](status.md)). The preferences window shows the rules, and `harava rule cancel <RULE_ID>` cancels a rule.
+
+| Field | Meaning |
+|---|---|
+| `id` | The ID of the group that the rule was made from. |
+| `decision` | `remove` or `keep`. |
+| `directory` | The parent directory of the group, an absolute path. |
+| `class` | The class of the group. |
+| `reason` | The reason of the group. It must be a suggestion reason. |
+| `created` | The time when the person made the rule. |
+
+A standing "remove" rule removes only items that are older than the age limit of their class.

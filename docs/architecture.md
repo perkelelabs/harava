@@ -1,0 +1,81 @@
+# Architecture
+
+## Two parts
+
+- `harava`, one Rust binary, has all the logic: it classifies, plans, removes and writes the state files. A systemd user timer runs `harava clean` one time each day.
+- The GNOME Shell extension in `extension/` only shows the output of `harava status` and calls `harava` commands (ADR 0001). It never removes a file, and it does not write `config.json`.
+
+The JSON of `harava status`, `harava history --json` and `harava pending --json` is the contract between the two parts. [status.md](status.md) defines it.
+
+## Module map
+
+All modules are in one crate. `src/lib.rs` declares all of them, so that a new module does not change `lib.rs`. `src/main.rs` only parses the command line and calls `commands::run`.
+
+| Module | File | Content | Owner area |
+|---|---|---|---|
+| `cli` | `src/cli.rs` | The command line (clap): commands and their arguments. | foundation |
+| `commands` | `src/commands.rs` | The body of each command, and the `Context` (paths, runner, mount table, time). | commands |
+| `config` | `src/config.rs` | `config.json`: schema, defaults, load, save, `get` and `set` by a dotted key. See [config.md](config.md). | foundation |
+| `paths` | `src/paths.rs` | Locations of the config file and the state files, from `HOME` and the XDG variables. | foundation |
+| `model` | `src/model.rs` | Shared types: `Class`, `Reason`, `Proof`, `Item`, `Subject`, `Suggestion`, `Action`, `PlanEntry`, `Plan`, `HistoryEntry`, `UsageEntry`. | foundation |
+| `report` | `src/report.rs` | The JSON output types `Status`, `HistoryReport`, `PendingReport`. | foundation |
+| `fsops` | `src/fsops.rs` | The safety core: the walk that measures an item, the remover, the mount table, atomic writes, free space. | foundation |
+| `run` | `src/run.rs` | Runs external commands (`gh`, `git`, `podman`, `go`) with captured output, environment overrides and a timeout. | foundation |
+| `classify` | `src/classify.rs` | The rules: keep rules, signatures, temporary names, suggestion conditions, process check. | classify |
+| `worktree` | `src/worktree.rs` | Linked git worktrees and the pull request state from `gh` (ADR 0004). | worktree |
+| `podman` | `src/podman.rs` | Podman images, containers and volumes. | podman and Go cache |
+| `gocache` | `src/gocache.rs` | The Go build cache of the user. | podman and Go cache |
+| `state` | `src/state.rs` | The state files, the lock, the history, the pending plan, keep decisions and the pause. | state |
+| `usage` | `src/usage.rs` | The usage summary ("Where is the rest?"). | usage |
+| `engine` | `src/engine.rs` | Plan then execute: one path for all removals. | engine |
+
+An agent changes the modules of its area. A change to a foundation module or to the JSON contract is a separate, small step that keeps the tree compiling (see AGENTS.md).
+
+## Data flow
+
+1. `harava scan` classifies all items in the roots and the caches. It writes the suggestions, the usage summary and the time of the scan. It removes nothing.
+2. `harava clean` classifies like `scan`, and then makes a plan: a list of `PlanEntry`, each with one `Action`. In mode `apply`, it executes the plan. In mode `dry-run`, or with `--dry-run`, it writes the plan to `pending.json` and removes nothing.
+3. `harava approve` executes the pending plan. `harava remove <ID>...` executes the suggestions that a person selected. These two commands remove in all modes, because a person selected the items. With `--dry-run`, they do all checks and remove nothing. Before each removal, harava examines the item again and skips an item that changed.
+4. Each executed entry, and each entry of a dry run, adds one line to `history.jsonl`. A dry run line has `"dry_run": true`.
+5. `harava status` reads the state files, the config and the free space, and prints the JSON for the extension. It does not scan.
+
+All removals go through `engine`, also the external commands. Each `Action` has one remover:
+
+| Action | Remover |
+|---|---|
+| `remove_tree` | `fsops::remove_tree` |
+| `remove_worktree` | `worktree` (`git worktree remove`, never `--force`) |
+| `podman_image_rm`, `podman_container_rm`, `podman_volume_rm`, `podman_unshare_rm` | `podman` |
+| `go_clean_cache` | `gocache` (`go clean -cache`) |
+
+Files are removed only below a configured root. The only exception is the caches outside the roots (the Go build cache and the Podman storage): harava removes them only through their own tool.
+
+## Safety core
+
+`fsops` applies these rules, and has a test for each:
+
+- The walk and the remover never follow a symbolic link. A link is measured and removed as a link.
+- They do not cross to another device, and they do not go into a mount point. A bind mount can have the same device number as its source, so harava also reads `/proc/self/mountinfo`. The remover also asks the kernel (`statx`) whether a directory is a mount root.
+- The remover removes only a path below the canonical root. It refuses a relative path, a path with `..`, the root itself, and a path through a symbolic link to outside the root. It opens each directory relative to its parent with `O_NOFOLLOW`.
+- In a dry run, the remover does all checks, counts the bytes and removes nothing.
+- The age of an item is the newest mtime or ctime of all its entries, the item directory included (ADR 0005). When a part cannot be read, the age is unknown and the item is a suggestion.
+
+## State files and the lock
+
+The state files are in `~/.local/state/harava/` (or `$XDG_STATE_HOME/harava/`). `paths::Paths` gives each location.
+
+| File | Content |
+|---|---|
+| `suggestions.json` | The suggestions of the last scan. |
+| `history.jsonl` | One `HistoryEntry` for each line. |
+| `pending.json` | The `Plan` of the last dry run. |
+| `keep.json` | Keep decisions from the menu, with their end dates. |
+| `usage.json` | The usage summary of the last scan. |
+| `pause` | The end time of a pause. |
+| `lock` | The lock file. |
+
+A run that classifies or changes state (`scan`, `clean`, `approve`, `remove`, `keep`) holds an exclusive lock on `lock`, so that two runs cannot occur at the same time. The state files are written with `fsops::write_atomic`, so a reader never sees a part of a file.
+
+## External commands
+
+`run::Runner` runs all external commands. A test gives the runner a `PATH` with fake commands; a test never runs the real `gh`, `podman` or `go`. The only network access is `gh`, to read the pull request state.
