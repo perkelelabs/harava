@@ -32,3 +32,15 @@ run *args:
 # Run the unit tests of the extension helpers. Needs gjs, not GNOME Shell.
 ext-unit:
     gjs -m extension/test/unit.js
+
+# Make the extension package target/harava@repo.pet.zip, with no test files.
+ext-pack:
+    mkdir -p target
+    rm -f target/harava@repo.pet.zip
+    cd extension && zip -q -r ../target/harava@repo.pet.zip . -x 'test/*'
+
+# Install the package to DIR, normally ~/.local/share/gnome-shell/extensions.
+ext-install dir: ext-pack
+    rm -rf "{{dir}}/harava@repo.pet"
+    mkdir -p "{{dir}}/harava@repo.pet"
+    unzip -q target/harava@repo.pet.zip -d "{{dir}}/harava@repo.pet"

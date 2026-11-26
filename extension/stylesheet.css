@@ -1,0 +1,173 @@
+/* Orange below the free space target, red below half of the target. */
+.harava-warning {
+  color: #ffa348;
+}
+
+.harava-critical {
+  color: #f66151;
+}
+
+.harava-panel-label {
+  margin-left: 2px;
+}
+
+.harava-menu {
+  min-width: 400px;
+}
+
+.harava-header-box,
+.harava-row-line,
+.harava-row-buttons,
+.harava-actions-box,
+.harava-card-box,
+.harava-clean-box {
+  spacing: 6px;
+}
+
+.harava-title {
+  font-weight: bold;
+}
+
+.harava-tag {
+  font-size: 0.8em;
+  font-weight: bold;
+  color: #ffa348;
+  border: 1px solid #ffa348;
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.harava-icon-button {
+  padding: 4px;
+  border-radius: 99px;
+}
+
+.harava-button {
+  padding: 4px 10px;
+  font-size: 0.9em;
+}
+
+.harava-destructive {
+  color: #f66151;
+}
+
+.harava-space-box {
+  spacing: 6px;
+}
+
+.harava-free {
+  font-weight: bold;
+}
+
+.harava-percent {
+  font-weight: bold;
+  font-size: 1.2em;
+}
+
+.harava-bar {
+  height: 10px;
+  color: #ffffff;
+  -harava-free-color: rgba(255, 255, 255, 0.12);
+  -harava-stripe-color: rgba(255, 255, 255, 0.25);
+  -harava-used-normal-color: #62a0ea;
+  -harava-used-warning-color: #ffa348;
+  -harava-used-critical-color: #f66151;
+}
+
+.harava-target {
+  color: #c0bfbc;
+}
+
+.harava-card-box {
+  padding: 8px;
+  border-radius: 8px;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.harava-dry-run .harava-card-box {
+  border: 1px solid #ffa348;
+}
+
+.harava-card-icon {
+  icon-size: 16px;
+}
+
+.harava-card-text {
+  spacing: 2px;
+}
+
+.harava-card-title {
+  font-weight: bold;
+}
+
+.harava-card-body,
+.harava-row-detail,
+.harava-stat-note,
+.harava-recent-time {
+  font-size: 0.85em;
+  color: #c0bfbc;
+}
+
+.harava-row-hint {
+  font-size: 0.85em;
+  font-family: monospace;
+}
+
+.harava-stats-box {
+  spacing: 12px;
+}
+
+.harava-stat {
+  spacing: 2px;
+}
+
+.harava-stat-title {
+  font-size: 0.75em;
+  font-weight: bold;
+  color: #c0bfbc;
+}
+
+.harava-stat-value {
+  font-weight: bold;
+}
+
+.harava-suggestion,
+.harava-usage {
+  spacing: 4px;
+}
+
+.harava-row-name {
+  font-weight: bold;
+}
+
+/* A long message wraps in the width of the menu. */
+.harava-error-text {
+  color: #f66151;
+  max-width: 368px;
+}
+
+.harava-clean-button {
+  font-weight: bold;
+}
+
+.harava-dialog-scroll {
+  max-height: 360px;
+  min-width: 420px;
+}
+
+.harava-dialog-list {
+  spacing: 6px;
+}
+
+.harava-dialog-list-header {
+  padding-top: 6px;
+}
+
+.harava-dialog-list-title {
+  font-weight: bold;
+}
+
+.harava-dialog-row {
+  spacing: 2px;
+  padding: 4px 0;
+}

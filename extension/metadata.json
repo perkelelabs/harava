@@ -1,0 +1,9 @@
+{
+  "uuid": "harava@repo.pet",
+  "name": "harava",
+  "description": "Shows the free disk space and the work of the harava disk cleaner: suggested removals, the dry run list and the history. Needs the harava command.",
+  "shell-version": [
+    "46"
+  ],
+  "version-name": "0.1.0"
+}
