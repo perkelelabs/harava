@@ -198,6 +198,9 @@ log_errors=no
 # An error block is the error line and the stack lines after it. A block of
 # the extension, the driver or the preferences has "harava" in a path of its
 # stack or in its message. Errors of other components are only shown.
+# A stack line is "name@file:///..." (JS ERROR, a rejected promise) or, after
+# a Gjs-CRITICAL such as "has been already disposed", the line
+# "== Stack trace for context ... ==" and the lines "#0 ... file:///...".
 error_blocks() {
   awk '
     function flush(  i, tag) {
@@ -209,7 +212,9 @@ error_blocks() {
     /JS ERROR|Gjs-CRITICAL|Gjs-Console-CRITICAL|Unhandled promise rejection/ {
       flush(); n = 1; lines[1] = $0; block = $0; next
     }
-    n > 0 && /@(file|resource):\/\// { lines[++n] = $0; block = block "\n" $0; next }
+    n > 0 && (/@(file|resource):\/\// || /^== Stack trace/ || /^#[0-9]+ /) {
+      lines[++n] = $0; block = block "\n" $0; next
+    }
     { flush() }
     END { flush() }
   ' "$1"

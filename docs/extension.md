@@ -120,7 +120,7 @@ The sandbox has two extensions: `harava@repo.pet` from the package, and the test
 
 Each test clicks with a virtual pointer, as a person does. Before each click, a pick of the stage makes sure that the point is on the widget. Then the test compares the log of the fake with the expected commands, and examines the widgets, the dialogs and the notifications. The tests cover each control of the menu, the levels and the cards of each scenario, the notifications, the one scan for each crossing, the refused plan, the error rows, a missing binary, the gear that opens the real preferences window, and disable and enable, also during `clean` and with an open dialog. The fake `clean` writes output after its sleep and records in `output.log` if the write failed, so that a test finds the pipes that a disable closed.
 
-After the tests, the script searches the log of the shell for `JS ERROR`, critical GJS messages and unhandled promise rejections. An error with `harava` in its message or stack is a failure. Errors of other Shell components show only as information.
+After the tests, the script searches the log of the shell for `JS ERROR`, critical GJS messages and unhandled promise rejections. The stack of a critical GJS message, for example "has been already disposed" after a use of a destroyed widget, is a part of the error. An error with `harava` in its message or stack is a failure. Errors of other Shell components show only as information.
 
 ### The preferences check
 
