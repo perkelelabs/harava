@@ -244,7 +244,7 @@ struct Facts {
     /// `None` for a detached HEAD.
     branch: Option<String>,
     /// Changes that are not committed. Untracked files count, ignored files
-    /// do not (A6).
+    /// do not, because `git worktree remove` removes them.
     dirty: bool,
     /// HEAD has commits that are on no remote-tracking branch and in no
     /// pull request head.
@@ -269,8 +269,8 @@ enum Rule<'a> {
     Nothing,
 }
 
-/// The rules of ADR 0004, C4 and A6. `age` is the age of the worktree in
-/// days, `None` when it is unknown.
+/// The rules of ADR 0004 and the suggestion ages of docs/worktrees.md. `age`
+/// is the age of the worktree in days, `None` when it is unknown.
 fn decide<'a>(facts: &'a Facts, age: Option<u64>, limits: &AgeLimits) -> Rule<'a> {
     let prs: &[PullRequest] = match &facts.prs {
         Prs::Lookup(PrLookup::Known(prs)) => prs,
@@ -507,7 +507,7 @@ fn delete_branch(runner: &Runner, repository: &Path, branch: &str, head: &str) -
 }
 
 /// The local branch names and the worktree directory names of a main
-/// repository, for the volume orphan rule (B6).
+/// repository, for the volume orphan rule.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepositoryNames {
     pub branches: BTreeSet<String>,
@@ -577,7 +577,7 @@ fn current_branch(runner: &Runner, worktree: &Path) -> Result<Option<String>, Ru
     }
 }
 
-/// Untracked files count as changes; ignored files do not (A6). The options
+/// Untracked files count as changes; ignored files do not. The options
 /// override a user config that hides untracked files or submodules.
 fn is_dirty(runner: &Runner, worktree: &Path) -> Result<bool, RunError> {
     let status = runner.run_ok(&git(

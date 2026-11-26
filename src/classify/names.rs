@@ -1,8 +1,8 @@
 //! Rules that look only at a name: temporary names (a proof), and the names
 //! of model files, work files and build output (suggestion reasons).
 
-/// True when the full name is a name that a temporary-file program makes
-/// (A2): `tmp` and 8 characters from `[a-z0-9_]` (Python `tempfile`),
+/// True when the full name is a name that a temporary-file program makes:
+/// `tmp` and 8 characters from `[a-z0-9_]` (Python `tempfile`),
 /// `pytest-of-*`, `container_images_storage*` or `buildah-cache-*`. The
 /// match is case-sensitive. Only a top-level item of a root can have this
 /// proof.
@@ -11,7 +11,7 @@ pub fn is_temporary_name(name: &str) -> bool {
 }
 
 /// True for the temporary names of Podman and Buildah. Their files can
-/// belong to a subuid, so `podman unshare` removes them (B11).
+/// belong to a subuid, so `podman unshare` removes them.
 pub fn needs_podman_unshare(name: &str) -> bool {
     name.starts_with("container_images_storage") || name.starts_with("buildah-cache-")
 }
@@ -57,7 +57,7 @@ pub fn is_work_file(name: &str) -> bool {
 
 /// True when a part of the name, split at `-`, `_` and `.`, is a usual
 /// name of build output, for example `myapp-target` or `build_debug`. A name
-/// is never a proof (B1): this only gives the suggestion reason
+/// is never a proof: this only gives the suggestion reason
 /// `no_signature`.
 pub fn looks_like_build_output(name: &str) -> bool {
     name.split(['-', '_', '.'])

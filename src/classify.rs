@@ -7,7 +7,7 @@
 //! [`classify_path`] examines one item again, so that `approve` and
 //! `remove` can check that it did not change.
 //!
-//! The rule order for each item (B3):
+//! The rule order for each item:
 //!
 //! 1. Keep rules: `.keep`, `.keep-until`, exceptions, standing "keep" rules,
 //!    keep decisions, a live process, a container mount, the `claude-`
@@ -288,7 +288,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// True when the policy of the root allows an automatic removal of this
-    /// class (B10).
+    /// class.
     fn allows(&self, class: Class) -> bool {
         match self.policy() {
             Policy::All => true,
@@ -518,7 +518,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// The last steps for a suggestion: standing rules (A3) and the minimum
+    /// The last steps for a suggestion: standing rules and the minimum
     /// age of a suggestion.
     fn decide_suggestion(
         &self,
@@ -570,7 +570,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// The suggestion conditions in their order (B3).
+    /// The suggestion conditions in their order.
     fn suggestion_reason(
         &self,
         name: &str,
@@ -674,7 +674,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// The removal action. `unshare` is true for the temporary directories
-    /// of Podman and Buildah, whose files can belong to a subuid (B11).
+    /// of Podman and Buildah, whose files can belong to a subuid.
     fn action(&self, path: &Path, unshare: bool) -> Action {
         let (path, root) = (path.to_owned(), self.root_path.clone());
         if unshare {
@@ -694,7 +694,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// The age limit of a class, for a standing "remove" rule (A3, C2).
+    /// The age limit of a class, for a standing "remove" rule.
     fn class_age_limit(&self, class: Class) -> u32 {
         let ages = &self.inputs.config.age_days;
         match class {

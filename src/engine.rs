@@ -1,4 +1,4 @@
-//! Plan then execute: one path for all removals (B7).
+//! Plan then execute: one path for all removals, also the external commands.
 //!
 //! Owner: the engine area. `clean` classifies the roots and the caches,
 //! makes a `model::Plan`, and executes it unless the run is a dry run (mode

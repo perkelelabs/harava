@@ -1,4 +1,4 @@
-//! The process check (B8): the files and directories that live processes
+//! The process check: the files and directories that live processes
 //! use. An item that holds one of them is kept.
 
 use std::collections::HashSet;

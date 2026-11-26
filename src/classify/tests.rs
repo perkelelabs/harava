@@ -146,7 +146,7 @@ impl RootScan {
     }
 }
 
-// Temporary names (A2).
+// Temporary names.
 
 #[test]
 fn a_temporary_name_is_removed_after_one_day() {
@@ -219,7 +219,7 @@ fn a_temporary_file_is_removed_like_a_directory() {
     assert_eq!(scan.automatic_paths(), vec![f.path("tmpabcd_123")]);
 }
 
-// Signatures: only the proven directory (B1, C3).
+// Signatures: only the proven directory, after the age limit of its class.
 
 #[test]
 fn cargo_output_in_a_project_is_removed_alone_after_the_root_age() {
@@ -345,7 +345,7 @@ fn a_symbolic_link_to_build_output_is_not_followed() {
     assert!(outside.join("CACHEDIR.TAG").exists());
 }
 
-// Model caches (A4, B2).
+// Model caches: only the cache directory, never its parent.
 
 #[test]
 fn a_hugging_face_cache_is_removed_and_not_its_parent() {
@@ -397,7 +397,7 @@ fn model_files_outside_a_cache_are_a_suggestion() {
     }
 }
 
-// Keep rules (B3, B8).
+// Keep rules, also the process and container checks.
 
 #[test]
 fn a_keep_file_at_the_top_keeps_the_item_and_its_build_output() {
@@ -527,7 +527,7 @@ fn a_container_bind_mount_keeps_the_items_that_it_touches() {
     assert_eq!(scan.automatic_paths(), vec![f.path("tmpcccccccc")]);
 }
 
-// Suggestion conditions (B3, C2).
+// Suggestion conditions.
 
 #[test]
 fn an_unknown_item_is_suggested_after_seven_days_with_its_size_class() {
@@ -644,7 +644,7 @@ fn an_unreadable_part_makes_the_age_unknown() {
     assert_eq!(suggestion.age_days, None);
 }
 
-// Standing rules (A3).
+// Standing rules.
 
 #[test]
 fn a_standing_remove_rule_removes_similar_items_after_the_class_age() {
@@ -692,7 +692,7 @@ fn a_standing_keep_rule_keeps_similar_items_and_their_build_output() {
     );
 }
 
-// Root policies (B10).
+// Root policies.
 
 #[test]
 fn a_build_output_root_removes_only_build_output_and_suggests_nothing() {
@@ -745,7 +745,7 @@ fn a_standing_remove_rule_does_not_remove_in_a_suggest_only_root() {
     assert!(scan.suggestion(&f.path("notes")).is_some());
 }
 
-// Worktrees (B10, ADR 0004).
+// Worktrees (ADR 0004).
 
 fn linked_worktree(f: &Fixture, main: &str, worktree: &str) {
     f.git_repo(
@@ -872,7 +872,7 @@ fn a_missing_root_gives_an_empty_result() {
     assert_eq!(f.scan(30), RootScan::default());
 }
 
-// Classify one item again (Item IDs).
+// Classify one item again, as before a removal.
 
 #[test]
 fn classify_path_gives_the_same_result_as_the_scan() {

@@ -380,7 +380,7 @@ impl Config {
     }
 }
 
-/// Tool storage that only its own tool removes (B11). A root cannot be one
+/// Tool storage that only its own tool removes. A root cannot be one
 /// of these or be in one.
 const TOOL_STORAGE: [&str; 3] = [
     "~/.local/share/containers",

@@ -1,6 +1,6 @@
 //! The signature table: content that proves that a directory is build
 //! output, a build cache, a package download cache or a model download
-//! cache (B1, C3, ADR 0002). The classifier uses it for the directories
+//! cache (ADR 0002). The classifier uses it for the directories
 //! below a root. The podman module uses it for volumes.
 //!
 //! A name alone is never a signature. A signature proves only the directory
@@ -70,7 +70,7 @@ const FLATPAK_LAYOUT: &[&str] = &[
     ".removed",
 ];
 
-/// The age limit that applies to a signature (C3).
+/// The age limit that applies to a signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgeClass {
     /// Build output and build caches: the build output age of the root, or
@@ -429,7 +429,7 @@ fn hugging_face_cache(dir: &DirVisit<'_>) -> Option<Signature> {
 }
 
 /// A hauler store (an OCI layout) next to a hauler manifest that can fill it
-/// again (A4, B2). The store is proven, never the directory of the manifest.
+/// again. The store is proven, never the directory of the manifest.
 fn hauler_store(dir: &DirVisit<'_>) -> Option<Signature> {
     let layout =
         has_file(dir, "oci-layout") && has_file(dir, "index.json") && has_dir(dir, "blobs");

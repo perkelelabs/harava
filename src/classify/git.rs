@@ -22,7 +22,7 @@ pub enum Remotes {
 /// What the classifier knows about a repository in a directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Repository {
-    /// Linked worktrees use this repository: it holds their commits (B3).
+    /// Linked worktrees use this repository: it holds their commits.
     pub main_repository: bool,
     /// `None` when the config cannot be read.
     pub remotes: Option<Remotes>,
