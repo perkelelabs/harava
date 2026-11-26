@@ -68,6 +68,8 @@ A keep rule protects the whole item, also the build output in it. harava examine
 
 The rules `exception`, `keep_decision` and `protected_name` also apply to a directory with a proof in an item. Then harava keeps only that directory.
 
+The rule `live_process` needs the processes in `/proc`. When harava cannot read `/proc`, or can read the open files of no process other than its own (for example with `hidepid`, `ProtectProc` or a PID namespace), it cannot know which items are in use. Then no removal is automatic: each removal that a proof or a standing rule allows is a suggestion with the reason `processes_unknown`, and its hint tells the problem.
+
 Exceptions:
 
 - An exception is a glob. A `~/` at the start is the home directory.

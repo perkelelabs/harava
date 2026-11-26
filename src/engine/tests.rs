@@ -63,7 +63,10 @@ impl World {
         let base = dir.path().canonicalize().unwrap();
         let home = base.join("home");
         let bin = base.join("bin");
-        for path in [&home, &bin, &base.join("proc"), &home.join("tmp")] {
+        // A process that harava can read, so that the process check is
+        // complete.
+        let process = base.join("proc/1/fd");
+        for path in [&home, &bin, &process, &home.join("tmp")] {
             fs::create_dir_all(path).unwrap();
         }
         write_script(

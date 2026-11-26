@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 
 use crate::classify::signature::{self, DirMatch};
-use crate::classify::{self, FileKey, Inputs, Verdict};
+use crate::classify::{self, HeldFiles, Inputs, Verdict};
 use crate::commands::Context;
 use crate::config::{Config, Root};
 use crate::fsops::{self, DirVisit, RemoveOptions};
@@ -118,7 +118,8 @@ pub struct Engine<'a> {
     /// The configured roots that exist, with their canonical paths.
     roots: Vec<(&'a Root, PathBuf)>,
     keep_ids: HashSet<ItemId>,
-    held: HashSet<FileKey>,
+    /// The files that live processes use, from all checks of this run.
+    held: HeldFiles,
     /// The error text when podman is not installed or failed.
     inventory: Result<Inventory, String>,
     bind_sources: Vec<PathBuf>,
@@ -150,7 +151,7 @@ impl<'a> Engine<'a> {
             _lock: lock,
             roots,
             keep_ids: HashSet::new(),
-            held: HashSet::new(),
+            held: HeldFiles::new(HashSet::new()),
             inventory: Err(String::new()),
             bind_sources: Vec::new(),
             tool_storage: Vec::new(),

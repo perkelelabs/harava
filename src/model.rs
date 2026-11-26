@@ -111,6 +111,7 @@ pub enum Reason {
     MergedOtherHead,
     MainRepository,
     LinkedWorktree,
+    ProcessesUnknown,
     GitRepository,
     AgeUnknown,
     NoSignature,
@@ -148,6 +149,7 @@ impl Reason {
             | MergedOtherHead
             | MainRepository
             | LinkedWorktree
+            | ProcessesUnknown
             | GitRepository
             | AgeUnknown
             | NoSignature
@@ -208,6 +210,7 @@ impl Reason {
             MergedOtherHead => "pull request is merged with another head commit",
             MainRepository => "main repository of linked worktrees",
             LinkedWorktree => "is or holds a linked git worktree",
+            ProcessesUnknown => "the running processes cannot be read",
             GitRepository => "holds a git repository",
             AgeUnknown => "a part cannot be read, the age is unknown",
             NoSignature => "looks like build output, but has no signature",

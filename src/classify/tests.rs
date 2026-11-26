@@ -25,7 +25,7 @@ struct Fixture {
     paths: Paths,
     config: Config,
     keep_ids: HashSet<ItemId>,
-    held: HashSet<FileKey>,
+    held: HeldFiles,
     bind_sources: Vec<PathBuf>,
     unreadable_worktrees: HashSet<PathBuf>,
     protected: Vec<PathBuf>,
@@ -50,7 +50,7 @@ fn fixture(policy: Policy) -> Fixture {
         home,
         config,
         keep_ids: HashSet::new(),
-        held: HashSet::new(),
+        held: HeldFiles::new(HashSet::new()),
         bind_sources: Vec::new(),
         unreadable_worktrees: HashSet::new(),
         protected: Vec::new(),
@@ -526,7 +526,7 @@ fn a_live_process_keeps_the_item_it_uses() {
     f.file("tmpaaaaaaaa/work/file", b"x");
     f.file("tmpbbbbbbbb/work/file", b"x");
     let proc_root = f.home.join("proc");
-    fs::create_dir_all(proc_root.join("42")).unwrap();
+    fs::create_dir_all(proc_root.join("42/fd")).unwrap();
     symlink(f.path("tmpaaaaaaaa/work"), proc_root.join("42/cwd")).unwrap();
     f.held = held_files(&proc_root);
     let scan = f.scan(2);
@@ -535,6 +535,48 @@ fn a_live_process_keeps_the_item_it_uses() {
         Some(Reason::LiveProcess)
     );
     assert_eq!(scan.automatic_paths(), vec![f.path("tmpbbbbbbbb")]);
+}
+
+#[test]
+fn unknown_processes_make_each_removal_a_suggestion() {
+    let mut f = fixture(Policy::All);
+    f.file("tmpaaaaaaaa/x", b"x");
+    f.cargo_target("myapp/target");
+    f.file("myapp-run1/notes.txt", b"x");
+    f.config.standing_rules.push(StandingRule::new(
+        Decision::Remove,
+        f.path(""),
+        Class::Unknown,
+        Reason::SmallUnknown,
+        Timestamp::now(),
+    ));
+    assert_eq!(f.scan(30).automatic.len(), 4);
+    f.held = held_files(&f.home.join("no-proc"));
+    let scan = f.scan(30);
+    assert!(scan.automatic.is_empty(), "{:?}", scan.automatic);
+    for (path, class) in [
+        ("tmpaaaaaaaa", Class::Temporary),
+        ("myapp/target", Class::BuildOutput),
+        ("myapp", Class::Unknown),
+        ("myapp-run1", Class::Unknown),
+    ] {
+        let found = scan
+            .suggestions
+            .iter()
+            .find(|s| s.subject.path.as_deref() == Some(f.path(path).as_path()))
+            .unwrap_or_else(|| panic!("{path} is a suggestion"));
+        assert_eq!(
+            (found.class, found.reason),
+            (class, Reason::ProcessesUnknown)
+        );
+        assert!(found.action.is_some(), "{path}");
+        assert!(found.hint.as_deref().unwrap().contains("no-proc"), "{path}");
+        assert!(!found.group_decision, "{path}");
+    }
+    assert!(matches!(
+        f.recheck("tmpaaaaaaaa", 30),
+        Verdict::Suggestion(_)
+    ));
 }
 
 #[test]

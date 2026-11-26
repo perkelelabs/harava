@@ -42,7 +42,7 @@ use crate::model::{
 use crate::paths::Paths;
 
 pub use names::{is_temporary_name, needs_podman_unshare};
-pub use process::{FileKey, held_files};
+pub use process::{FileKey, HeldFiles, held_files};
 use signature::{DirMatch, Signature};
 
 /// How deep the classifier searches for signatures, model files and work
@@ -85,8 +85,9 @@ pub struct Inputs<'a> {
     /// The item IDs of the keep decisions from the menu that did not end.
     pub keep_ids: &'a HashSet<ItemId>,
     /// The files and directories that live processes use, from
-    /// [`held_files`].
-    pub held: &'a HashSet<FileKey>,
+    /// [`held_files`]. When it has a problem, no removal is automatic: each
+    /// one is a suggestion with the reason `processes_unknown`.
+    pub held: &'a HeldFiles,
     /// The source paths of the bind mounts of running containers.
     pub bind_sources: &'a [PathBuf],
     /// Linked worktrees that the worktree module cannot examine, for example
@@ -428,6 +429,9 @@ impl<'a> Scanner<'a> {
             self.decide_worktree_root_item(walk, survey, &mut result);
         } else {
             self.decide_item(name, walk, survey, &mut result);
+        }
+        if let Some(problem) = self.inputs.held.problem() {
+            result.demote(problem, self.inputs.now);
         }
         result.add_to(scan);
     }
@@ -871,6 +875,26 @@ impl ItemResult {
             bytes: item.bytes,
             reason,
         });
+    }
+
+    /// Makes each automatic removal a suggestion, because the live-process
+    /// check could not run. A standing rule cannot apply to such a
+    /// suggestion, thus it has no group decision.
+    fn demote(&mut self, problem: &str, now: Timestamp) {
+        for entry in self.automatic.drain(..) {
+            let mut suggestion = Suggestion::item(
+                entry.subject,
+                entry.class,
+                Reason::ProcessesUnknown,
+                Some(entry.action),
+                now,
+            );
+            suggestion.group_decision = false;
+            suggestion.hint = Some(format!(
+                "harava cannot see which files running processes use: {problem}"
+            ));
+            self.suggestions.push(suggestion);
+        }
     }
 
     fn append(&mut self, mut other: ItemResult) {

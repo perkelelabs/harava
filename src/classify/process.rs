@@ -20,22 +20,86 @@ pub type FileKey = (u64, u64);
 /// here: this can only keep more items, never fewer.
 ///
 /// A process that harava cannot read (another user, or it stopped during
-/// the check) is ignored.
-pub fn held_files(proc_root: &Path) -> HashSet<FileKey> {
-    let mut held = Held::default();
-    let Ok(listing) = fs::read_dir(proc_root) else {
-        return held.keys;
+/// the check) is ignored. When harava cannot read `proc_root`, or can read
+/// the open files of no process other than its own (`hidepid`,
+/// `ProtectProc`, a PID namespace), the result tells the problem.
+pub fn held_files(proc_root: &Path) -> HeldFiles {
+    let listing = match fs::read_dir(proc_root) {
+        Ok(listing) => listing,
+        Err(error) => {
+            return HeldFiles::unknown(format!("cannot read {}: {error}", proc_root.display()));
+        }
     };
+    let own = std::process::id().to_string();
+    let mut held = Held::default();
+    let mut readable = false;
     for entry in listing.filter_map(Result::ok) {
         let name = entry.file_name();
-        let is_pid = name
+        let Some(pid) = name
             .to_str()
-            .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()));
-        if is_pid {
-            held.process(&entry.path());
+            .filter(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()))
+        else {
+            continue;
+        };
+        readable |= held.process(&entry.path()) && pid != own;
+    }
+    if !readable {
+        return HeldFiles::unknown(format!(
+            "{} shows the open files of no other process",
+            proc_root.display()
+        ));
+    }
+    HeldFiles::new(held.keys)
+}
+
+/// The files and directories that live processes use, from
+/// [`held_files`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldFiles {
+    keys: HashSet<FileKey>,
+    /// Why the set can be incomplete. Then no removal is automatic.
+    problem: Option<String>,
+}
+
+impl HeldFiles {
+    /// A complete set.
+    pub fn new(keys: HashSet<FileKey>) -> Self {
+        Self {
+            keys,
+            problem: None,
         }
     }
-    held.keys
+
+    /// The processes cannot be read: the set is empty, and `problem` tells
+    /// why.
+    pub fn unknown(problem: impl Into<String>) -> Self {
+        Self {
+            keys: HashSet::new(),
+            problem: Some(problem.into()),
+        }
+    }
+
+    pub fn contains(&self, key: &FileKey) -> bool {
+        self.keys.contains(key)
+    }
+
+    pub fn insert(&mut self, key: FileKey) {
+        self.keys.insert(key);
+    }
+
+    /// `None` when harava could read the processes.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    /// Adds the files of a later check. A problem of one check stays, so
+    /// that a set that was incomplete one time never allows a removal.
+    pub fn extend(&mut self, other: HeldFiles) {
+        self.keys.extend(other.keys);
+        if self.problem.is_none() {
+            self.problem = other.problem;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -46,18 +110,20 @@ struct Held {
 }
 
 impl Held {
-    fn process(&mut self, pid_dir: &Path) {
+    /// Returns true when the open files of the process could be read.
+    fn process(&mut self, pid_dir: &Path) -> bool {
         self.link(&pid_dir.join("cwd"));
-        if let Ok(fds) = fs::read_dir(pid_dir.join("fd")) {
-            for fd in fds.filter_map(Result::ok) {
-                self.link(&fd.path());
-            }
+        let fds = fs::read_dir(pid_dir.join("fd"));
+        let readable = fds.is_ok();
+        for fd in fds.into_iter().flatten().filter_map(Result::ok) {
+            self.link(&fd.path());
         }
         if let Ok(maps) = fs::read_to_string(pid_dir.join("maps")) {
             for line in maps.lines() {
                 self.mapping(line);
             }
         }
+        readable
     }
 
     /// A `cwd` or `fd` link: the file that it points to, and the directories
@@ -135,7 +201,7 @@ mod tests {
         fs::write(root.join("open/data.bin"), b"x").unwrap();
         fs::write(root.join("mapped/lib/model.gguf"), b"x").unwrap();
         let proc_root = base.join("proc");
-        fs::create_dir_all(proc_root.join("100")).unwrap();
+        fs::create_dir_all(proc_root.join("100/fd")).unwrap();
         fs::create_dir_all(proc_root.join("200/fd")).unwrap();
         fs::create_dir_all(proc_root.join("300")).unwrap();
         fs::create_dir_all(proc_root.join("self")).unwrap();
@@ -155,6 +221,7 @@ mod tests {
         symlink(root.join("idle"), proc_root.join("self/cwd")).unwrap();
 
         let held = held_files(&proc_root);
+        assert_eq!(held.problem(), None);
         for path in [
             "busy",
             "busy/sub",
@@ -169,8 +236,33 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_proc_root_holds_nothing() {
+    fn a_problem_of_one_check_stays_when_checks_are_added() {
+        let mut held = HeldFiles::new(HashSet::from([(1, 2)]));
+        held.extend(HeldFiles::unknown("cannot read /proc"));
+        held.extend(HeldFiles::new(HashSet::from([(3, 4)])));
+        assert!(held.contains(&(1, 2)) && held.contains(&(3, 4)));
+        assert_eq!(held.problem(), Some("cannot read /proc"));
+    }
+
+    #[test]
+    fn a_proc_root_that_cannot_be_read_makes_the_check_unknown() {
         let dir = TempDir::new().unwrap();
-        assert!(held_files(&dir.path().join("no-proc")).is_empty());
+        let missing = held_files(&dir.path().join("no-proc"));
+        assert!(missing.problem().unwrap().contains("no-proc"));
+        assert!(!missing.contains(&key(dir.path())));
+    }
+
+    #[test]
+    fn a_proc_root_with_no_readable_process_makes_the_check_unknown() {
+        let dir = TempDir::new().unwrap();
+        let proc_root = dir.path().join("proc");
+        // As with `hidepid` or `ProtectProc`: the directories of the
+        // processes are not there, or their open files cannot be read.
+        fs::create_dir_all(proc_root.join("100")).unwrap();
+        fs::create_dir_all(proc_root.join("self/fd")).unwrap();
+        fs::create_dir_all(proc_root.join(std::process::id().to_string()).join("fd")).unwrap();
+        assert!(held_files(&proc_root).problem().is_some());
+        fs::create_dir_all(proc_root.join("99999999/fd")).unwrap();
+        assert_eq!(held_files(&proc_root).problem(), None);
     }
 }
