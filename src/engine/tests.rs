@@ -1138,6 +1138,47 @@ fn a_root_that_becomes_a_link_to_home_after_the_config_check_is_skipped() {
 }
 
 #[test]
+fn a_dry_run_reports_the_parts_for_podman_unshare_as_a_failure_with_no_podman() {
+    let mut w = World::new();
+    w.without_podman();
+    w.file("tmp/build/locked/file", b"x")
+        .file("tmp/build/other", b"y");
+    let locked = w.path("tmp/build/locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&locked).is_ok() {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        return; // root can read the directory: nothing to test
+    }
+    let entry = tree_entry(&w, "tmp/build");
+    let summary = with_engine(&w, |engine| {
+        engine.execute(vec![Checked::Execute(entry)], true)
+    });
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let Outcome::Failed(why) = &summary.results[0].outcome else {
+        panic!("{summary:?}");
+    };
+    assert!(why.contains("podman is not installed"), "{why}");
+    assert!(w.history().is_empty());
+    assert!(w.exists("tmp/build/other"));
+
+    // A temporary directory of Buildah goes only through podman unshare.
+    fs::remove_dir_all(w.path("tmp/build")).unwrap();
+    w.file("tmp/buildah-cache-1000/layer/x", b"x");
+    let output = w.run("harava clean").unwrap();
+    assert!(output.contains("~/tmp/buildah-cache-1000"), "{output}");
+    assert!(output.contains("podman is not installed"), "{output}");
+    let pending = w.pending();
+    assert!(
+        pending
+            .entries
+            .iter()
+            .all(|entry| entry.action == Action::GoCleanCache),
+        "{:#?}",
+        pending.entries
+    );
+}
+
+#[test]
 fn a_permission_failure_is_removed_with_podman_unshare() {
     let w = World::new();
     w.file("tmp/build/locked/file", b"x")

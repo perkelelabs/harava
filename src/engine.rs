@@ -890,10 +890,13 @@ impl<'a> Engine<'a> {
             .unwrap_or_default();
         let stayed = removal.failed.len() + removal.not_entered.len();
         let mut note = format!("{stayed} parts stayed, for example {first}");
+        // A dry run must not list an entry that `approve` can remove only in
+        // part, for example with no podman for `podman unshare`.
+        let refused_in_dry_run = dry_run && unshare_error.is_some();
         if let Some(error) = unshare_error {
             note.push_str(&format!("; {error}"));
         }
-        if removal.bytes > 0 {
+        if removal.bytes > 0 && !refused_in_dry_run {
             Outcome::Removed {
                 bytes: removal.bytes,
                 note: Some(note),

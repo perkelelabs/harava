@@ -117,7 +117,7 @@ Before the command, harava examines the path. It refuses the removal when one of
 
 In the namespace, the remover does all the checks of the remover of harava again (see [architecture.md](architecture.md)): it opens each directory relative to its parent with `O_NOFOLLOW` and checks the inode, it does not cross to another device, it asks the kernel (`statx`) whether a directory is a mount root, and it reads the mount table of the namespace. The namespace of Podman can have mounts that the mount table of harava does not show, for example the storage of a build that runs. When a part stays, the removal is a failure that names the first part.
 
-A dry run runs the same command with `--dry-run`: the checks run in the namespace too, and nothing is removed.
+A dry run runs the same command with `--dry-run`: the checks run in the namespace too, and nothing is removed. When podman is not installed or `podman unshare` fails, the dry run reports the item as a failure, and the item is not in the pending plan: `approve` could remove it only in part.
 
 This replaces `podman unshare rm -rf --one-file-system`. That command uses the mount table of harava, which is not the mount table of the namespace, and `--one-file-system` compares only device numbers, thus `rm` can go into a bind mount that has the device number of its source.
 
