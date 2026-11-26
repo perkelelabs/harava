@@ -191,14 +191,23 @@ pub fn clean(ctx: &Context, args: &CleanArgs, out: &mut dyn Write) -> anyhow::Re
         // The plan of a large home takes minutes. Each entry is examined
         // again with the processes, mounts and keep decisions of now.
         engine.refresh()?;
-        let checked =
-            scan.plan
-                .entries
-                .iter()
-                .map(|planned| match engine.recheck_planned(planned) {
-                    Ok(fresh) => Checked::Execute(fresh),
-                    Err(why) => Checked::Skip(planned.clone(), why),
-                });
+        // `pause` does not wait for the run lock, thus a pause can start
+        // during the removals. A pause file that cannot be read also stops
+        // them.
+        let mut paused = false;
+        let checked = scan.plan.entries.iter().map(|planned| {
+            paused = paused || !matches!(state::load_pause(&ctx.paths, ctx.now), Ok(None));
+            if paused {
+                return Checked::Skip(
+                    planned.clone(),
+                    "the automatic removal is paused now".to_owned(),
+                );
+            }
+            match engine.recheck_planned(planned) {
+                Ok(fresh) => Checked::Execute(fresh),
+                Err(why) => Checked::Skip(planned.clone(), why),
+            }
+        });
         engine.execute(checked, false)
     };
     let suggestions = engine::regroup(

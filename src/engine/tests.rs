@@ -635,6 +635,45 @@ fn apply_mode_removes_the_automatic_items_unless_paused_or_locked() {
 }
 
 #[test]
+fn a_pause_during_clean_stops_the_removals_that_follow() {
+    let mut w = World::new();
+    w.standard_tree();
+    w.run("harava config set mode apply").unwrap();
+    // The file of a pause that never ends.
+    state::save_pause(&w.ctx.paths, state::Pause::Forever).unwrap();
+    let saved = w.base.join("pause.json");
+    fs::rename(w.ctx.paths.pause_file(), &saved).unwrap();
+    // git starts the pause when it removes the merged worktree. The image
+    // and the Go build cache come after the worktree in the plan.
+    write_script(
+        &w.bin,
+        "git",
+        &format!(
+            "case \"$*\" in *' worktree remove '*) /bin/cp '{saved}' '{pause}' ;; esac\n\
+             exec '{git}' \"$@\"\n",
+            saved = saved.display(),
+            pause = w.ctx.paths.pause_file().display(),
+            git = which("git").display(),
+        ),
+    );
+    let output = w.run("harava clean").unwrap();
+    assert!(output.contains("Removed 6 items"), "{output}");
+    assert!(
+        output.contains("the automatic removal is paused now"),
+        "{output}"
+    );
+    assert!(!w.exists("tmp/feature-x"));
+    assert!(!w.log("go.log").contains("clean -cache"));
+    assert!(
+        !w.podman
+            .log()
+            .iter()
+            .any(|line| line.starts_with("image rm"))
+    );
+    assert_eq!(w.history().len(), 6);
+}
+
+#[test]
 fn scan_saves_the_suggestions_and_the_usage_and_removes_nothing() {
     let mut w = World::new();
     w.standard_tree();

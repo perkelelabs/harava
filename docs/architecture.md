@@ -37,7 +37,7 @@ An agent changes the modules of its area. A change to a foundation module or to 
 2. `harava clean` makes the plan in the same way, and also writes the suggestions and the usage summary. The systemd timer runs it.
    - In mode `dry-run`, or with `--dry-run`, each remover does only its checks. The entries that pass go to `pending.json`, with the `plan_id` (a hash of the entries).
    - In mode `apply`, harava reads the processes, the container mounts and the keep decisions again after the plan, examines each entry again right before its removal, and removes it. The old pending plan goes away.
-   - During a pause, `clean` removes nothing and does not change `pending.json`. It tells this in its output.
+   - During a pause, `clean` removes nothing and does not change `pending.json`. It tells this in its output. In mode `apply`, `clean` reads the pause again before the check of each entry: when a pause starts during the removals, it skips the entries that remain.
 3. `harava approve --plan <PLAN_ID>` executes the pending plan, but only when its ID is the ID that the person saw. `harava remove <ID>...` executes the suggestions that a person selected. These two commands remove in all modes, because a person selected the items. With `--dry-run`, they do all checks and remove nothing. Before each removal, harava examines the item again and skips an item that changed (see "Engine").
 4. Each executed entry, and each entry of a dry run, adds one line to `history.jsonl`. A dry run line has `"dry_run": true`. `approve` and `remove` write the trigger `manual`, `clean` writes `auto`.
 5. `harava status` reads the state files, the config and the free space, and prints the JSON for the extension. It does not scan.
