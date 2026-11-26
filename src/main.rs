@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -11,7 +12,8 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("harava: {error:#}");
+            // `eprintln!` panics when standard error is closed.
+            let _ = writeln!(std::io::stderr(), "harava: {error:#}");
             ExitCode::FAILURE
         }
     }

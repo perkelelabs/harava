@@ -24,11 +24,12 @@ pub enum Command {
     /// Removes nothing.
     Scan,
     /// Make the removal plan and execute it. In dry-run mode, store the plan
-    /// as pending and remove nothing.
+    /// as pending and remove nothing. During a pause, remove nothing.
     Clean(CleanArgs),
-    /// Show the pending plan of the last dry run.
+    /// Show the pending plan of the last dry run and its plan ID.
     Pending(JsonArgs),
-    /// Remove the items of the pending plan, in all modes.
+    /// Remove the items of the pending plan, in all modes. Give the plan ID
+    /// that `harava pending` showed: a different plan is refused.
     Approve(ApproveArgs),
     /// Remove suggestions, in all modes. A one-time group decision gives the
     /// member IDs that the menu showed.
@@ -69,6 +70,11 @@ pub struct JsonArgs {
 
 #[derive(Debug, Args)]
 pub struct ApproveArgs {
+    /// The plan ID from `harava pending`. harava refuses the approval when
+    /// a later dry run replaced the plan, so that only a list that a person
+    /// saw is removed.
+    #[arg(long, value_name = "PLAN_ID")]
+    pub plan: String,
     /// Also change the mode to apply, which turns on the automatic removal.
     #[arg(long)]
     pub apply: bool,
@@ -231,10 +237,18 @@ mod tests {
     }
 
     #[test]
-    fn approve_apply_and_dry_run_do_not_go_together() {
-        assert!(parse("harava approve --apply").is_ok());
-        assert!(parse("harava approve --dry-run").is_ok());
-        assert!(parse("harava approve --apply --dry-run").is_err());
+    fn approve_needs_the_plan_and_apply_and_dry_run_do_not_go_together() {
+        let Command::Approve(args) = parse("harava approve --plan 0123abcd --apply").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(args.plan, "0123abcd");
+        assert!(args.apply);
+        assert!(parse("harava approve --plan 0123abcd --dry-run").is_ok());
+        assert!(parse("harava approve --plan 0123abcd --apply --dry-run").is_err());
+        let error = parse("harava approve").unwrap_err().to_string();
+        assert!(error.contains("--plan"), "{error}");
+        assert!(parse("harava approve --apply").is_err());
     }
 
     #[test]

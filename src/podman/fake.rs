@@ -100,6 +100,11 @@ impl FakePodman {
         Runner::new().with_path(dir)
     }
 
+    /// The directory of the fake script, for a `PATH` with more fakes.
+    pub fn bin_dir(&self) -> &Path {
+        self.dir.path()
+    }
+
     fn log_path(&self) -> PathBuf {
         self.dir.path().join("log")
     }

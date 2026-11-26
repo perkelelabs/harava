@@ -4,13 +4,18 @@
 //! output to `out`, so that tests can read it. Human output is short text;
 //! `--json` output follows docs/status.md.
 //!
-//! The commands that read, change and write state (`scan`, `clean`,
-//! `approve`, `remove`, `keep`, `unkeep`, `rule cancel`) take the lock in
-//! `state` first. `pause` and `resume` do not: they only replace or remove
-//! the pause file, and a pause must also work while a long `clean` runs.
+//! The commands that read, change and write state or the config (`scan`,
+//! `clean`, `approve`, `remove`, `keep`, `unkeep`, `rule cancel`,
+//! `config set`) take the lock in `state` first.
+//! `pause` and `resume` do not: they only replace or remove the pause file,
+//! and a pause must also work while a long `clean` runs.
+//!
+//! The human output goes through [`HumanOutput`]: when the reader closed
+//! the pipe, the command still finishes its removals and its state files.
 
-use std::io::Write;
-use std::path::Path;
+use std::collections::HashSet;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail, ensure};
 use jiff::tz::TimeZone;
@@ -22,19 +27,23 @@ use crate::cli::{
     PauseFor, RemoveArgs, RuleCommand, UnkeepArgs,
 };
 use crate::config::{Config, StandingRule};
+use crate::engine::{self, Checked, Engine, Outcome, Summary};
 use crate::fsops::{self, DiskSpace, MountTable};
-use crate::model::{Decision, DiskState, HistoryEntry, Plan, Suggestion};
+use crate::model::{
+    Decision, DiskState, HistoryEntry, ItemId, Mode, Plan, PlanEntry, Reason, Suggestion,
+    SuggestionKind, Trigger, UsageEntry,
+};
 use crate::paths::Paths;
 use crate::report::{FORMAT_VERSION, HistoryReport, PendingReport, RuleReport, Status};
 use crate::run::Runner;
-use crate::state::{self, KeepDecision, Pause, RunLock};
+use crate::state::{self, KeepDecision, LastScan, Pause, RunLock};
 
 /// The number of history entries in `recent` of `harava status`.
 pub const RECENT_COUNT: usize = 10;
 
 /// Everything that a command reads from the environment. Tests make one for
-/// a temporary home directory, a fake `PATH`, an injected mount table and a
-/// fixed time.
+/// a temporary home directory, a fake `PATH`, an injected mount table, a
+/// fake `/proc` and a fixed time.
 #[derive(Debug, Clone)]
 pub struct Context {
     pub paths: Paths,
@@ -42,6 +51,8 @@ pub struct Context {
     pub mounts: MountTable,
     pub now: Timestamp,
     pub time_zone: TimeZone,
+    /// `/proc`, for the files that live processes use.
+    pub proc_root: PathBuf,
 }
 
 impl Context {
@@ -52,6 +63,7 @@ impl Context {
             mounts: MountTable::from_proc()?,
             now: Timestamp::now(),
             time_zone: TimeZone::system(),
+            proc_root: PathBuf::from("/proc"),
         })
     }
 
@@ -64,6 +76,10 @@ impl Context {
 }
 
 pub fn run(ctx: &Context, command: &Command, out: &mut dyn Write) -> anyhow::Result<()> {
+    let out = &mut HumanOutput {
+        inner: out,
+        closed: false,
+    };
     match command {
         Command::Scan => scan(ctx, out),
         Command::Clean(args) => clean(ctx, args, out),
@@ -81,24 +97,419 @@ pub fn run(ctx: &Context, command: &Command, out: &mut dyn Write) -> anyhow::Res
     }
 }
 
-fn not_implemented(command: &str) -> anyhow::Result<()> {
-    bail!("{command} is not implemented yet")
+/// The output of a command. When the reader closed the pipe, for example
+/// a menu that stopped reading during the lock screen, the output is
+/// dropped and the command goes on: a removal must not stop half done.
+struct HumanOutput<'a> {
+    inner: &'a mut dyn Write,
+    closed: bool,
 }
 
-pub fn scan(_ctx: &Context, _out: &mut dyn Write) -> anyhow::Result<()> {
-    not_implemented("scan")
+impl Write for HumanOutput<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.closed {
+            return Ok(buf.len());
+        }
+        match self.inner.write(buf) {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                self.closed = true;
+                Ok(buf.len())
+            }
+            other => other,
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.inner.flush() {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                self.closed = true;
+                Ok(())
+            }
+            other => other,
+        }
+    }
 }
 
-pub fn clean(_ctx: &Context, _args: &CleanArgs, _out: &mut dyn Write) -> anyhow::Result<()> {
-    not_implemented("clean")
+/// `scan`: classifies everything and saves the suggestions and the usage
+/// summary. Removes nothing and does not change the pending plan.
+pub fn scan(ctx: &Context, out: &mut dyn Write) -> anyhow::Result<()> {
+    let lock = RunLock::acquire(&ctx.paths)?;
+    let config = Config::load(&ctx.paths)?;
+    let engine = Engine::new(ctx, &config, &lock)?;
+    let mut scan = engine.plan();
+    let usage = engine.usage(&mut scan.notes);
+    save_scan(ctx, scan.suggestions.clone(), scan.plan.bytes(), &usage)?;
+    writeln!(
+        out,
+        "Scan: {} can be removed automatically. {} suggested.",
+        count_and_size(scan.plan.entries.len(), scan.plan.bytes()),
+        suggested(&scan.suggestions)
+    )?;
+    write_notes(out, &scan.notes)
 }
 
-pub fn approve(_ctx: &Context, _args: &ApproveArgs, _out: &mut dyn Write) -> anyhow::Result<()> {
-    not_implemented("approve")
+/// `clean [--dry-run]`: makes the plan and executes it. In mode `dry-run` or
+/// with `--dry-run`, the removers only do their checks, and the plan goes
+/// to `pending.json`. During a pause, it removes nothing and does not
+/// change the pending plan. It also saves the suggestions and the usage
+/// summary, as `scan` does.
+pub fn clean(ctx: &Context, args: &CleanArgs, out: &mut dyn Write) -> anyhow::Result<()> {
+    let lock = RunLock::acquire(&ctx.paths)?;
+    let config = Config::load(&ctx.paths)?;
+    let mut engine = Engine::new(ctx, &config, &lock)?;
+    let scan = engine.plan();
+    let mut notes = scan.notes;
+    let usage = engine.usage(&mut notes);
+    let planned_bytes = scan.plan.bytes();
+    let planned_count = scan.plan.entries.len();
+
+    if let Some(pause) = state::load_pause(&ctx.paths, ctx.now)? {
+        save_scan(ctx, scan.suggestions, planned_bytes, &usage)?;
+        let until = match pause.until() {
+            Some(until) => format!("until {}", ctx.local(until)),
+            None => "until harava resume".to_owned(),
+        };
+        writeln!(
+            out,
+            "The automatic removal is paused {until}: removed nothing. {} can be removed.",
+            count_and_size(planned_count, planned_bytes)
+        )?;
+        return write_notes(out, &notes);
+    }
+
+    let dry_run = args.dry_run || config.mode == Mode::DryRun;
+    let summary = if dry_run {
+        engine.execute(scan.plan.entries.into_iter().map(Checked::Execute), true)
+    } else {
+        // The plan of a large home takes minutes. Each entry is examined
+        // again with the processes, mounts and keep decisions of now.
+        engine.refresh()?;
+        let checked =
+            scan.plan
+                .entries
+                .iter()
+                .map(|planned| match engine.recheck_planned(planned) {
+                    Ok(fresh) => Checked::Execute(fresh),
+                    Err(why) => Checked::Skip(planned.clone(), why),
+                });
+        engine.execute(checked, false)
+    };
+    let suggestions = engine::regroup(
+        &scan.suggestions,
+        &HashSet::new(),
+        summary.suggestions.clone(),
+        ctx.now,
+    );
+    notes.extend(summary.notes.iter().cloned());
+    // The state files first: an error of the output must not stop them.
+    let pending = dry_run.then(|| Plan {
+        created: ctx.now,
+        entries: summary.removed().map(|(entry, _)| entry.clone()).collect(),
+    });
+    match &pending {
+        Some(plan) if !plan.entries.is_empty() => state::save_pending(&ctx.paths, plan)?,
+        // A dry run that finds nothing, and a removal in mode apply, make the
+        // plan of an earlier dry run old.
+        _ => state::clear_pending(&ctx.paths)?,
+    }
+    let reclaimable = match &pending {
+        Some(plan) => plan.bytes(),
+        // The entries that failed are still there, and still proven.
+        None => summary
+            .results
+            .iter()
+            .filter(|result| matches!(result.outcome, Outcome::Failed(_)))
+            .map(|result| result.entry.subject.bytes)
+            .sum(),
+    };
+    let suggested_text = suggested(&suggestions);
+    save_scan(ctx, suggestions, reclaimable, &usage)?;
+
+    match &pending {
+        Some(plan) => {
+            write_problems(ctx, out, &summary)?;
+            writeln!(
+                out,
+                "Dry run: {} would be removed. Nothing was removed.",
+                count_and_size(plan.entries.len(), plan.bytes())
+            )?;
+            if !plan.entries.is_empty() {
+                writeln!(out, "Examine the list with: harava pending")?;
+                writeln!(
+                    out,
+                    "Remove these items with: harava approve --plan {}",
+                    plan.id()
+                )?;
+            }
+        }
+        None => write_summary(ctx, out, &summary)?,
+    }
+    writeln!(out, "{suggested_text} suggested.")?;
+    write_notes(out, &notes)
 }
 
-pub fn remove(_ctx: &Context, _args: &RemoveArgs, _out: &mut dyn Write) -> anyhow::Result<()> {
-    not_implemented("remove")
+/// `approve --plan <PLAN_ID> [--apply] [--dry-run]`: removes the entries of
+/// the pending plan, in all modes. It refuses a plan with another ID, and
+/// skips each entry that changed after the plan.
+pub fn approve(ctx: &Context, args: &ApproveArgs, out: &mut dyn Write) -> anyhow::Result<()> {
+    let lock = RunLock::acquire(&ctx.paths)?;
+    let plan = state::load_pending(&ctx.paths)?
+        .context("there is no pending plan: in dry-run mode, harava clean makes one")?;
+    let id = plan.id();
+    ensure!(
+        args.plan == id,
+        "the pending plan is {id}, not {}: a later dry run replaced the list. \
+         Examine it with harava pending, then approve its ID",
+        args.plan
+    );
+    let config = Config::load(&ctx.paths)?;
+    let engine = Engine::new(ctx, &config, &lock)?;
+    let checked = plan
+        .entries
+        .iter()
+        .map(|planned| match engine.recheck_planned(planned) {
+            // A person approved the list.
+            Ok(fresh) => Checked::Execute(PlanEntry {
+                trigger: Trigger::Manual,
+                ..fresh
+            }),
+            Err(why) => Checked::Skip(planned.clone(), why),
+        });
+    let summary = engine.execute(checked, args.dry_run);
+    if !args.dry_run {
+        state::clear_pending(&ctx.paths)?;
+        let removed_bytes = summary
+            .removed()
+            .map(|(entry, _)| entry.subject.bytes)
+            .sum();
+        update_last_scan(
+            ctx,
+            &HashSet::new(),
+            summary.suggestions.clone(),
+            removed_bytes,
+        )?;
+        if args.apply {
+            let mut config = Config::load(&ctx.paths)?;
+            config.mode = Mode::Apply;
+            config.save(&ctx.paths)?;
+        }
+    }
+    write_summary(ctx, out, &summary)?;
+    if args.apply {
+        writeln!(
+            out,
+            "The mode is now apply: harava clean removes the proven items automatically."
+        )?;
+    }
+    Ok(())
+}
+
+/// `remove <ID>... [--standing <GROUP_ID>] [--dry-run]`: removes suggestions
+/// that a person selected, in all modes. Each item must still be a
+/// suggestion (or removed automatically now) and not newer than shown.
+pub fn remove(ctx: &Context, args: &RemoveArgs, out: &mut dyn Write) -> anyhow::Result<()> {
+    let lock = RunLock::acquire(&ctx.paths)?;
+    let scan = state::load_last_scan(&ctx.paths)?
+        .context("there are no suggestions yet: run harava scan first")?;
+    let mut ids: Vec<&str> = Vec::new();
+    for id in &args.ids {
+        if !ids.contains(&id.as_str()) {
+            ids.push(id);
+        }
+    }
+    let items = ids
+        .iter()
+        .map(|id| scan.item(id).cloned())
+        .collect::<anyhow::Result<Vec<Suggestion>>>()?;
+    for item in &items {
+        refuse_without_action(ctx, item)?;
+    }
+    if let Some(id) = args.standing.as_deref()
+        && let Some(found) = scan.find(id)
+    {
+        // A standing "remove" rule is for items that harava removes itself.
+        for member in std::slice::from_ref(found).iter().chain(&found.members) {
+            if member.kind == SuggestionKind::Item {
+                refuse_without_action(ctx, member)?;
+            }
+        }
+    }
+    let rule = args
+        .standing
+        .as_deref()
+        .map(|id| scan.standing_rule(id, Decision::Remove, ctx.now))
+        .transpose()?;
+    if let Some(rule) = &rule {
+        let place = ctx.paths.display(&rule.directory);
+        if args.dry_run {
+            writeln!(out, "Dry run: the standing rule for {place} is not saved.")?;
+        } else {
+            add_standing_rule(ctx, rule)?;
+            writeln!(
+                out,
+                "The next clean removes old similar items in {place} ({}, {}): standing rule {}.",
+                code(rule.class),
+                code(rule.reason),
+                rule.id
+            )?;
+        }
+    }
+    if items.is_empty() {
+        return Ok(());
+    }
+    let config = Config::load(&ctx.paths)?;
+    let engine = Engine::new(ctx, &config, &lock)?;
+    let checked = items
+        .iter()
+        .map(|item| match engine.recheck_suggestion(item) {
+            Ok(entry) => Checked::Execute(entry),
+            Err(why) => {
+                let action = item.action.clone().expect("refused above when missing");
+                let entry =
+                    PlanEntry::manual(item.subject.clone(), action, item.class, item.reason);
+                Checked::Skip(entry, why)
+            }
+        });
+    let summary = engine.execute(checked, args.dry_run);
+    if !args.dry_run {
+        let removed: HashSet<ItemId> = summary
+            .removed()
+            .map(|(entry, _)| entry.subject.id.clone())
+            .collect();
+        update_last_scan(ctx, &removed, summary.suggestions.clone(), 0)?;
+    }
+    write_summary(ctx, out, &summary)
+}
+
+/// Refuses a suggestion that harava does not remove itself, with the text
+/// that tells the person what to do.
+fn refuse_without_action(ctx: &Context, item: &Suggestion) -> anyhow::Result<()> {
+    if item.action.is_some() {
+        return Ok(());
+    }
+    let place = place(&ctx.paths, item.subject.path.as_deref(), &item.subject.name);
+    let hint = item
+        .hint
+        .as_deref()
+        .unwrap_or("harava has no removal for it");
+    if item.reason == Reason::KindNode {
+        bail!(
+            "harava does not remove {place}, because the kind state must stay correct. \
+             Run: {hint}"
+        );
+    }
+    bail!("harava does not remove {place}: {hint}")
+}
+
+/// Writes the suggestions, the reclaimable bytes and the usage summary of a
+/// scan.
+fn save_scan(
+    ctx: &Context,
+    suggestions: Vec<Suggestion>,
+    reclaimable_bytes: u64,
+    usage: &[UsageEntry],
+) -> anyhow::Result<()> {
+    state::save_last_scan(
+        &ctx.paths,
+        &LastScan {
+            time: ctx.now,
+            reclaimable_bytes,
+            suggestions,
+        },
+    )?;
+    state::save_usage(&ctx.paths, usage)
+}
+
+/// After `approve` or `remove`: the last scan without the removed items,
+/// with the items that became suggestions, and with less reclaimable space.
+fn update_last_scan(
+    ctx: &Context,
+    removed: &HashSet<ItemId>,
+    new_suggestions: Vec<Suggestion>,
+    reclaimed_bytes: u64,
+) -> anyhow::Result<()> {
+    let Some(mut scan) = state::load_last_scan(&ctx.paths)? else {
+        return Ok(());
+    };
+    if removed.is_empty() && new_suggestions.is_empty() && reclaimed_bytes == 0 {
+        return Ok(());
+    }
+    scan.suggestions = engine::regroup(&scan.suggestions, removed, new_suggestions, ctx.now);
+    scan.reclaimable_bytes = scan.reclaimable_bytes.saturating_sub(reclaimed_bytes);
+    state::save_last_scan(&ctx.paths, &scan)
+}
+
+/// One line for each entry, then the sum.
+fn write_summary(ctx: &Context, out: &mut dyn Write, summary: &Summary) -> anyhow::Result<()> {
+    for result in &summary.results {
+        let entry = &result.entry;
+        let place = place(
+            &ctx.paths,
+            entry.subject.path.as_deref(),
+            &entry.subject.name,
+        );
+        match &result.outcome {
+            Outcome::Removed { bytes, note } => {
+                let verb = if summary.dry_run {
+                    "Would remove"
+                } else {
+                    "Removed"
+                };
+                let note = note
+                    .as_deref()
+                    .map(|n| format!(": {n}"))
+                    .unwrap_or_default();
+                writeln!(out, "{verb} {place} ({}){note}", human_bytes(*bytes))?;
+            }
+            Outcome::Skipped(why) => writeln!(out, "Skipped {place}: {why}")?,
+            Outcome::Failed(error) => writeln!(out, "Failed {place}: {error}")?,
+        }
+    }
+    let count = summary.removed().count();
+    let bytes = summary.removed_bytes();
+    if summary.dry_run {
+        writeln!(
+            out,
+            "Dry run: {} would be removed. Nothing was removed.",
+            count_and_size(count, bytes)
+        )?;
+    } else {
+        writeln!(out, "Removed {}.", count_and_size(count, bytes))?;
+    }
+    write_notes(out, &summary.notes)
+}
+
+/// The lines for the entries that were skipped or failed, for the dry run
+/// of `clean`: `harava pending` lists the others.
+fn write_problems(ctx: &Context, out: &mut dyn Write, summary: &Summary) -> anyhow::Result<()> {
+    for result in &summary.results {
+        let entry = &result.entry;
+        let place = place(
+            &ctx.paths,
+            entry.subject.path.as_deref(),
+            &entry.subject.name,
+        );
+        match &result.outcome {
+            Outcome::Removed { .. } => {}
+            Outcome::Skipped(why) => writeln!(out, "Skipped {place}: {why}")?,
+            Outcome::Failed(error) => writeln!(out, "Failed {place}: {error}")?,
+        }
+    }
+    Ok(())
+}
+
+fn write_notes(out: &mut dyn Write, notes: &[String]) -> anyhow::Result<()> {
+    for note in notes {
+        writeln!(out, "Note: {note}")?;
+    }
+    Ok(())
+}
+
+/// For example `3 items, 1.2G`.
+fn suggested(rows: &[Suggestion]) -> String {
+    let count = rows.iter().map(|row| row.member_ids().len()).sum();
+    let bytes = rows.iter().map(|row| row.subject.bytes).sum();
+    count_and_size(count, bytes)
 }
 
 /// `pending [--json]`: the plan of the last dry run.
@@ -135,7 +546,11 @@ pub fn pending(ctx: &Context, args: &JsonArgs, out: &mut dyn Write) -> anyhow::R
         )?;
     }
     if !plan.entries.is_empty() {
-        writeln!(out, "Remove these items with: harava approve")?;
+        writeln!(
+            out,
+            "Remove these items with: harava approve --plan {}",
+            plan.id()
+        )?;
     }
     Ok(())
 }
@@ -447,16 +862,18 @@ fn history_line(ctx: &Context, entry: &HistoryEntry) -> String {
 }
 
 /// `config get [KEY]` prints the JSON value. `config set KEY VALUE` checks
-/// the new config and writes it.
+/// the new config and writes it. Each command that writes the config holds
+/// the lock, so that a parallel change (for example a cancelled standing
+/// rule) is not lost.
 pub fn config(ctx: &Context, command: &ConfigCommand, out: &mut dyn Write) -> anyhow::Result<()> {
-    let config = Config::load(&ctx.paths)?;
     match command {
         ConfigCommand::Get { key } => {
-            let value = config.get(key.as_deref().unwrap_or(""))?;
+            let value = Config::load(&ctx.paths)?.get(key.as_deref().unwrap_or(""))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&value)?)?;
         }
         ConfigCommand::Set { key, value } => {
-            config
+            let _lock = RunLock::acquire(&ctx.paths)?;
+            Config::load(&ctx.paths)?
                 .with_value(key, value, &ctx.paths)?
                 .save(&ctx.paths)?;
         }
@@ -505,8 +922,7 @@ fn human_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Class, ItemId, Reason, UsageEntry};
-    use crate::state::LastScan;
+    use crate::model::Class;
     use serde_json::Value;
     use tempfile::TempDir;
 
@@ -519,6 +935,7 @@ mod tests {
             mounts: MountTable::default(),
             now: "2026-11-26T12:00:00Z".parse().unwrap(),
             time_zone: TimeZone::UTC,
+            proc_root: home.path().join("no-proc"),
         }
     }
 
@@ -891,12 +1308,25 @@ mod tests {
             run_line(&ctx, "harava config get mode").unwrap(),
             "\"apply\"\n"
         );
+        let _other_run = RunLock::acquire(&ctx.paths).unwrap();
+        let error = run_line(&ctx, "harava config set mode dry-run").unwrap_err();
+        assert!(error.to_string().contains("another harava run is active"));
     }
 
     #[test]
-    fn a_stub_command_fails_with_a_message() {
+    fn approve_needs_a_pending_plan_and_its_id() {
         let home = TempDir::new().unwrap();
-        let error = run_line(&context(&home), "harava scan").unwrap_err();
-        assert!(error.to_string().contains("not implemented"));
+        let ctx = context(&home);
+        let error = run_line(&ctx, "harava approve --plan 0123456789abcdef").unwrap_err();
+        assert!(error.to_string().contains("no pending plan"), "{error}");
+        write_example_state(&ctx.paths);
+        let error = run_line(&ctx, "harava approve --plan 0123456789abcdef").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("the pending plan is 72927672ff034c7b, not 0123456789abcdef"),
+            "{error}"
+        );
+        assert!(ctx.paths.pending_file().exists());
     }
 }

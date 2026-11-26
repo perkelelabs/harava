@@ -1,0 +1,970 @@
+//! Tests of the engine, also from end to end through the commands: a
+//! temporary home directory, a real git repository with a bare origin, and
+//! fake `gh`, `podman` and `go` commands. A test never runs the real `gh`,
+//! `podman` or `go`, and never touches the real home directory.
+//!
+//! A test cannot set the ctime of a file, and the age is the newest of the
+//! mtime and the ctime (ADR 0005). Thus all files are new, and the time of
+//! the context is 40 days later.
+
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+use serde_json::json;
+
+use super::*;
+use crate::commands::{self, Context};
+use crate::fsops::MountTable;
+use crate::model::{Mode, Subject, Trigger, UsageKind};
+use crate::paths::Paths;
+use crate::podman::fake::{self, FakePodman};
+use crate::report::{PendingReport, Status};
+use crate::run::Runner;
+use crate::testutil::{exec_tempdir, write_script};
+
+const DAYS: i64 = 40;
+const CONFIG: &str = r#"{"roots": [{"path": "~/tmp", "policy": "all"}], "unknown_size_limit": "1M", "go_cache_limit": "4K"}"#;
+const GO_README: &str = "This directory holds cached build artifacts from the Go build command.\n";
+
+/// An executable in the `PATH` of the test process.
+fn which(name: &str) -> PathBuf {
+    env::split_paths(&env::var_os("PATH").expect("PATH is set"))
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("{name} is not in PATH"))
+}
+
+/// A reader that closed the pipe, for example a menu that stopped reading.
+struct ClosedPipe;
+
+impl Write for ClosedPipe {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+struct World {
+    _dir: tempfile::TempDir,
+    base: PathBuf,
+    home: PathBuf,
+    bin: PathBuf,
+    podman: FakePodman,
+    ctx: Context,
+}
+
+impl World {
+    /// An empty home with the config [`CONFIG`], a `git` that logs its
+    /// calls, a `go` with a Go build cache of 64K, a `gh` with no pull
+    /// requests and a podman with no objects.
+    fn new() -> Self {
+        let dir = exec_tempdir();
+        let base = dir.path().canonicalize().unwrap();
+        let home = base.join("home");
+        let bin = base.join("bin");
+        for path in [&home, &bin, &base.join("proc"), &home.join("tmp")] {
+            fs::create_dir_all(path).unwrap();
+        }
+        write_script(
+            &bin,
+            "git",
+            &format!(
+                "echo \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+                base.join("git.log").display(),
+                which("git").display()
+            ),
+        );
+        let world = Self {
+            ctx: Context {
+                paths: Paths::for_home(&home),
+                runner: Runner::new(),
+                mounts: MountTable::default(),
+                now: Timestamp::now() + SignedDuration::from_hours(24 * DAYS),
+                time_zone: TimeZone::UTC,
+                proc_root: base.join("proc"),
+            },
+            podman: FakePodman::new(),
+            _dir: dir,
+            base,
+            home,
+            bin,
+        };
+        let mut world = world;
+        world.set_gocache(".cache/go-build");
+        world.gh(&[]);
+        world.set_podman(fake::podman(&world.base, json!([]), json!([]), json!([])));
+        world.write_config(CONFIG);
+        world
+    }
+
+    fn write_config(&self, text: &str) {
+        let file = self.ctx.paths.config_file();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    /// A Go build cache of 64K at this path below home, and a fake `go`
+    /// that gives it for `go env GOCACHE`.
+    fn set_gocache(&self, relative: &str) {
+        self.file(&format!("{relative}/README"), GO_README.as_bytes())
+            .file(&format!("{relative}/0a/0a1b-d"), &[7u8; 64 << 10]);
+        write_script(
+            &self.bin,
+            "go",
+            &format!(
+                "printf '%s\\n' \"$*\" >> '{}'\n\
+                 case \"$*\" in\n\
+                 'env GOCACHE') echo '{}' ;;\n\
+                 'clean -cache') ;;\n\
+                 *) exit 2 ;;\n\
+                 esac\n",
+                self.base.join("go.log").display(),
+                self.path(relative).display()
+            ),
+        );
+    }
+
+    /// Uses this fake podman, with the answers for the usage and the
+    /// removals added.
+    fn set_podman(&mut self, podman: FakePodman) {
+        let df = json!([
+            {"Type": "Images", "RawSize": 5i64 << 30},
+            {"Type": "Local Volumes", "RawSize": 0},
+        ]);
+        let podman = podman
+            .json("system df --format json", df)
+            .ok("image rm -- *")
+            .ok("unshare rm -rf --one-file-system -- *");
+        podman.runner();
+        let path = env::join_paths([self.bin.as_path(), podman.bin_dir()]).unwrap();
+        self.ctx.runner = Runner::new()
+            .with_path(path)
+            .with_env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .with_env("GIT_CONFIG_NOSYSTEM", "1")
+            .with_env("GIT_CEILING_DIRECTORIES", &self.base)
+            .with_env("GH_TOKEN", "");
+        self.podman = podman;
+    }
+
+    /// A fake `gh`: each branch in `merged` has a merged pull request with
+    /// that head commit. Other branches have no pull request.
+    fn gh(&self, merged: &[(&str, &str)]) {
+        let mut cases = String::new();
+        for (index, (branch, head)) in merged.iter().enumerate() {
+            cases.push_str(&format!(
+                "  *'--head {branch} '*) printf '%s\\n' '[{{\"number\":{n},\"state\":\"MERGED\",\
+                 \"headRefOid\":\"{head}\",\"mergedAt\":\"2026-11-20T10:00:00Z\",\
+                 \"url\":\"https://github.com/example-org/example/pull/{n}\"}}]' ;;\n",
+                n = index + 1
+            ));
+        }
+        write_script(
+            &self.bin,
+            "gh",
+            &format!(
+                "printf '%s\\n' \"$*\" >> '{}'\n\
+                 case \"$*\" in\n{cases}  'pr list '*) printf '%s\\n' '[]' ;;\n\
+                 *) exit 2 ;;\n\
+                 esac\n",
+                self.base.join("gh.log").display()
+            ),
+        );
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.home.join(relative)
+    }
+
+    fn file(&self, relative: &str, content: &[u8]) -> &Self {
+        let path = self.path(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+        self
+    }
+
+    fn cargo_target(&self, relative: &str) -> &Self {
+        self.file(&format!("{relative}/.rustc_info.json"), b"{}")
+            .file(&format!("{relative}/debug/app"), &[1u8; 20_000])
+    }
+
+    fn exists(&self, relative: &str) -> bool {
+        fs::symlink_metadata(self.path(relative)).is_ok()
+    }
+
+    /// Runs one command line, for example `harava clean`.
+    fn run(&self, line: &str) -> anyhow::Result<String> {
+        let mut out = Vec::new();
+        self.run_to(line, &mut out)?;
+        Ok(String::from_utf8(out)?)
+    }
+
+    fn run_to(&self, line: &str, out: &mut dyn Write) -> anyhow::Result<()> {
+        use clap::Parser;
+        let cli = crate::cli::Cli::try_parse_from(line.split_whitespace())?;
+        commands::run(&self.ctx, &cli.command, out)
+    }
+
+    fn status(&self) -> Status {
+        serde_json::from_str(&self.run("harava status").unwrap()).unwrap()
+    }
+
+    fn pending(&self) -> PendingReport {
+        serde_json::from_str(&self.run("harava pending --json").unwrap()).unwrap()
+    }
+
+    fn history(&self) -> Vec<HistoryEntry> {
+        state::read_history(&self.ctx.paths, None).unwrap()
+    }
+
+    fn log(&self, name: &str) -> String {
+        fs::read_to_string(self.base.join(name)).unwrap_or_default()
+    }
+
+    /// Runs the real git for the test setup, with a fixed identity and no
+    /// user config.
+    fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let output = Command::new(which("git"))
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "init.defaultBranch=main"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", &self.base)
+            .env("GIT_AUTHOR_NAME", "Example User")
+            .env("GIT_AUTHOR_EMAIL", "user@example.com")
+            .env("GIT_COMMITTER_NAME", "Example User")
+            .env("GIT_COMMITTER_EMAIL", "user@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn commit(&self, dir: &Path, name: &str) -> String {
+        fs::write(dir.join(name), name).unwrap();
+        self.git(dir, &["add", name]);
+        self.git(dir, &["commit", "-q", "-m", name]);
+        self.git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// `~/src/myrepo`, with `~/src/origin.git` as its push URL and a GitHub
+    /// URL for `gh`. Git ignores `target/`.
+    fn repository(&self) -> PathBuf {
+        let src = self.path("src");
+        fs::create_dir_all(&src).unwrap();
+        self.git(&src, &["init", "-q", "--bare", "origin.git"]);
+        self.git(&src, &["init", "-q", "myrepo"]);
+        let main = src.join("myrepo");
+        let url = "https://github.com/example-org/example.git";
+        self.git(&main, &["remote", "add", "origin", url]);
+        let push = src.join("origin.git");
+        let push = push.to_str().unwrap();
+        self.git(&main, &["remote", "set-url", "--push", "origin", push]);
+        fs::write(main.join(".gitignore"), "target/\n").unwrap();
+        self.git(&main, &["add", ".gitignore"]);
+        self.git(&main, &["commit", "-q", "-m", "ignore"]);
+        self.git(&main, &["push", "-q", "origin", "main"]);
+        main
+    }
+
+    /// A linked worktree `~/tmp/<branch>` on a new branch with one commit,
+    /// pushed. Returns its head commit.
+    fn worktree(&self, main: &Path, branch: &str) -> String {
+        let path = self.path("tmp").join(branch);
+        let text = path.to_str().unwrap();
+        self.git(main, &["worktree", "add", "-q", "-b", branch, text]);
+        let head = self.commit(&path, &format!("{branch}.txt"));
+        self.git(&path, &["push", "-q", "origin", branch]);
+        head
+    }
+
+    fn branch_exists(&self, main: &Path, branch: &str) -> bool {
+        Command::new(which("git"))
+            .arg("-C")
+            .arg(main)
+            .args(["rev-parse", "--verify", "--quiet"])
+            .arg(format!("refs/heads/{branch}"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+
+    /// The tree of the end-to-end tests. Its plan has 8 entries:
+    /// `tmpk2j4h1x9`, `tmplink0001`, `myapp/target`, `venv1`,
+    /// `webapp/node_modules`, the merged worktree `feature-x`, a dangling
+    /// image and the Go build cache. The 5 suggested items are `myapp`,
+    /// `notes` and `webapp` (one group of small unknown items), `big-data`
+    /// (a large unknown item) and the kind cluster `dev`. Returns the main
+    /// repository of the worktree.
+    fn standard_tree(&mut self) -> PathBuf {
+        self.file("outside/precious/keep.txt", b"keep me");
+        let precious = self.path("outside/precious");
+        self.file("tmp/tmpk2j4h1x9/data.bin", &[3u8; 8000]);
+        symlink(&precious, self.path("tmp/tmpk2j4h1x9/escape")).unwrap();
+        symlink(&precious, self.path("tmp/tmplink0001")).unwrap();
+        self.file("tmp/myapp/src/main.rs", b"fn main() {}")
+            .cargo_target("tmp/myapp/target")
+            .file("tmp/venv1/pyvenv.cfg", b"home = /usr/bin\n")
+            .file("tmp/venv1/bin/python", b"#!")
+            .file("tmp/venv1/lib/python3.12/site-packages/x.py", b"x = 1")
+            .file("tmp/webapp/index.js", b"main()")
+            .file("tmp/webapp/node_modules/.package-lock.json", b"{}")
+            .file("tmp/webapp/node_modules/pkg/index.js", b"exports.a = 1")
+            .file("tmp/notes/todo.txt", b"buy milk")
+            .file("tmp/big-data/blob.bin", &[5u8; 2 << 20])
+            .file("tmp/shared/.keep", b"")
+            .cargo_target("tmp/shared/target")
+            .cargo_target("tmp/mounted/target")
+            .file("tmp/tmpbusy0001/run.txt", b"busy");
+        // A process works in tmpbusy0001.
+        let process = self.base.join("proc/4242");
+        fs::create_dir_all(&process).unwrap();
+        symlink(self.path("tmp/tmpbusy0001"), process.join("cwd")).unwrap();
+
+        let main = self.repository();
+        let head = self.worktree(&main, "feature-x");
+        self.cargo_target("tmp/feature-x/target");
+        self.gh(&[("feature-x", &head)]);
+
+        let records = self.base.join("storage/overlay-images");
+        for id in [fake::id('d'), fake::id('a')] {
+            fs::create_dir_all(records.join(id)).unwrap();
+        }
+        let mounted = self.path("tmp/mounted");
+        let images = json!([
+            fake::dangling_image(&fake::id('d')),
+            fake::image(&fake::id('a'), &["docker.io/library/alpine:3.20"], 2),
+        ]);
+        // A running container mounts ~/tmp/mounted.
+        let containers = json!([
+            fake::container(
+                &fake::id('c'),
+                "builder",
+                "running",
+                &fake::id('a'),
+                json!([fake::bind_mount(mounted.to_str().unwrap())]),
+                Timestamp::now() - SignedDuration::from_hours(1),
+            ),
+            fake::kind_node(&fake::id('e'), "dev", "exited", &fake::id('a'), json!([])),
+        ]);
+        let podman = fake::podman(&self.base, images, containers, json!([]));
+        self.set_podman(podman);
+        main
+    }
+}
+
+/// Sets the mtime of a file to one hour from now. The item is then newer
+/// than in the plan, but still old for the time of the context.
+fn touch_later(path: &Path) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(3600))
+        .unwrap();
+}
+
+/// The files of [`World::standard_tree`], also the target of the links.
+const STANDARD_FILES: [&str; 13] = [
+    "tmp/tmpk2j4h1x9/data.bin",
+    "tmp/tmplink0001",
+    "tmp/myapp/target/debug/app",
+    "tmp/myapp/src/main.rs",
+    "tmp/venv1/pyvenv.cfg",
+    "tmp/webapp/node_modules/pkg/index.js",
+    "tmp/notes/todo.txt",
+    "tmp/big-data/blob.bin",
+    "tmp/shared/target/debug/app",
+    "tmp/mounted/target/debug/app",
+    "tmp/tmpbusy0001/run.txt",
+    "tmp/feature-x/target/debug/app",
+    "outside/precious/keep.txt",
+];
+
+/// The place of each entry: the path below home, or the name.
+fn places(w: &World, entries: &[PlanEntry]) -> Vec<String> {
+    let mut places: Vec<String> = entries
+        .iter()
+        .map(|entry| match &entry.subject.path {
+            Some(path) => w.ctx.paths.display(path),
+            None => entry.subject.name.clone(),
+        })
+        .collect();
+    places.sort();
+    places
+}
+
+#[test]
+fn dry_run_clean_lists_the_plan_and_approve_removes_exactly_the_planned_items() {
+    let mut w = World::new();
+    let main = w.standard_tree();
+
+    // The default mode is dry-run: clean removes nothing.
+    let output = w.run("harava clean").unwrap();
+    assert!(output.contains("Dry run: 8 items"), "{output}");
+    for file in STANDARD_FILES {
+        assert!(w.exists(file), "{file} must stay after a dry run");
+    }
+    assert!(!w.log("git.log").contains("worktree remove"));
+    assert!(!w.log("go.log").contains("clean -cache"));
+    assert!(w.podman.log().iter().all(|line| !line.contains(" rm ")));
+
+    let pending = w.pending();
+    let image = pending
+        .entries
+        .iter()
+        .find(|entry| matches!(entry.action, Action::PodmanImageRm { .. }))
+        .expect("the dangling image is planned");
+    let mut expected = vec![
+        "~/.cache/go-build".to_owned(),
+        "~/tmp/feature-x".to_owned(),
+        "~/tmp/myapp/target".to_owned(),
+        "~/tmp/tmpk2j4h1x9".to_owned(),
+        "~/tmp/tmplink0001".to_owned(),
+        "~/tmp/venv1".to_owned(),
+        "~/tmp/webapp/node_modules".to_owned(),
+        image.subject.name.clone(),
+    ];
+    expected.sort();
+    assert_eq!(places(&w, &pending.entries), expected);
+    let plan_id = pending.plan_id.clone().expect("a plan ID");
+    assert!(output.contains(&format!("harava approve --plan {plan_id}")));
+    let history = w.history();
+    assert_eq!(history.len(), 8);
+    assert!(
+        history
+            .iter()
+            .all(|line| line.dry_run && line.trigger == Trigger::Auto)
+    );
+    let status = w.status();
+    assert_eq!(
+        (status.pending_count, status.pending_bytes),
+        (8, pending.bytes)
+    );
+    assert_eq!(status.reclaimable_bytes, pending.bytes);
+    assert_eq!(status.freed_total_bytes, 0);
+    assert_eq!(status.suggested_count, 5, "{:#?}", status.suggestions);
+    assert!(
+        status
+            .usage
+            .iter()
+            .any(|row| row.kind == UsageKind::PodmanImages)
+    );
+
+    // A wrong plan ID is refused, and nothing is removed.
+    let error = w.run("harava approve --plan 0000000000000000").unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains(&format!("the pending plan is {plan_id}")),
+        "{text}"
+    );
+    assert!(w.exists("tmp/tmpk2j4h1x9"));
+    assert!(w.ctx.paths.pending_file().exists());
+
+    // An item that changed after the plan is skipped.
+    touch_later(&w.path("tmp/webapp/node_modules/pkg/index.js"));
+    let output = w.run(&format!("harava approve --plan {plan_id}")).unwrap();
+    assert!(
+        output.contains("Skipped ~/tmp/webapp/node_modules: it changed after the plan"),
+        "{output}"
+    );
+    assert!(output.contains("Removed 7 items"), "{output}");
+    for gone in [
+        "tmp/tmpk2j4h1x9",
+        "tmp/tmplink0001",
+        "tmp/myapp/target",
+        "tmp/venv1",
+        "tmp/feature-x",
+    ] {
+        assert!(!w.exists(gone), "{gone} must be removed");
+    }
+    for file in [
+        "outside/precious/keep.txt",
+        "tmp/myapp/src/main.rs",
+        "tmp/webapp/node_modules/pkg/index.js",
+        "tmp/notes/todo.txt",
+        "tmp/big-data/blob.bin",
+        "tmp/shared/target/debug/app",
+        "tmp/mounted/target/debug/app",
+        "tmp/tmpbusy0001/run.txt",
+    ] {
+        assert!(w.exists(file), "{file} must stay");
+    }
+    assert!(!w.branch_exists(&main, "feature-x"));
+    assert!(w.branch_exists(&main, "main"));
+    assert!(w.log("git.log").contains("worktree remove"));
+    assert!(w.log("go.log").contains("clean -cache"));
+    let image_rm = format!("image rm -- {}", fake::id('d'));
+    assert!(w.podman.log().contains(&image_rm), "{:?}", w.podman.log());
+
+    let history = w.history();
+    let removals: Vec<&HistoryEntry> = history.iter().filter(|line| !line.dry_run).collect();
+    assert_eq!(removals.len(), 7);
+    assert!(removals.iter().all(|line| line.trigger == Trigger::Manual));
+    let status = w.status();
+    assert_eq!(status.pending_count, 0);
+    assert_eq!(status.mode, Mode::DryRun);
+    let freed: u64 = removals.iter().map(|line| line.bytes).sum();
+    assert_eq!(status.freed_total_bytes, freed);
+    let node_modules = pending
+        .entries
+        .iter()
+        .find(|entry| entry.subject.name == "node_modules")
+        .unwrap();
+    assert_eq!(status.reclaimable_bytes, node_modules.subject.bytes);
+    let error = w
+        .run(&format!("harava approve --plan {plan_id}"))
+        .unwrap_err();
+    assert!(error.to_string().contains("no pending plan"), "{error}");
+}
+
+#[test]
+fn apply_mode_removes_the_automatic_items_unless_paused_or_locked() {
+    let mut w = World::new();
+    let main = w.standard_tree();
+    w.run("harava config set mode apply").unwrap();
+
+    w.run("harava pause forever").unwrap();
+    let output = w.run("harava clean").unwrap();
+    assert!(
+        output.contains("paused until harava resume: removed nothing"),
+        "{output}"
+    );
+    for file in STANDARD_FILES {
+        assert!(w.exists(file), "{file} must stay during a pause");
+    }
+    assert!(w.history().is_empty());
+    assert!(!w.ctx.paths.pending_file().exists());
+    assert!(w.status().reclaimable_bytes > 0);
+    w.run("harava resume").unwrap();
+
+    {
+        let _other_run = RunLock::acquire(&w.ctx.paths).unwrap();
+        let error = w.run("harava clean").unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("another harava run is active"), "{text}");
+        assert!(w.exists("tmp/tmpk2j4h1x9"));
+    }
+
+    let output = w.run("harava clean").unwrap();
+    assert!(output.contains("Removed 8 items"), "{output}");
+    for gone in [
+        "tmp/tmpk2j4h1x9",
+        "tmp/tmplink0001",
+        "tmp/myapp/target",
+        "tmp/webapp/node_modules",
+        "tmp/feature-x",
+    ] {
+        assert!(!w.exists(gone), "{gone} must be removed");
+    }
+    assert!(!w.branch_exists(&main, "feature-x"));
+    assert!(w.exists("outside/precious/keep.txt"));
+    assert!(w.exists("tmp/myapp/src/main.rs"));
+    assert!(w.exists("tmp/mounted/target/debug/app"));
+    let history = w.history();
+    assert_eq!(history.len(), 8);
+    assert!(
+        history
+            .iter()
+            .all(|line| !line.dry_run && line.trigger == Trigger::Auto)
+    );
+    let status = w.status();
+    assert_eq!((status.reclaimable_bytes, status.pending_count), (0, 0));
+    let freed: u64 = history.iter().map(|line| line.bytes).sum();
+    assert!(freed > 0);
+    assert_eq!(status.freed_total_bytes, freed);
+
+    // `--dry-run` removes nothing, also in apply mode. The fake go and the
+    // fake podman remove nothing, thus the Go build cache and the image
+    // are in the plan again.
+    w.file("tmp/tmpzzzzzzzz/x", b"x");
+    let output = w.run("harava clean --dry-run").unwrap();
+    assert!(output.contains("Dry run: 3 items"), "{output}");
+    assert!(w.exists("tmp/tmpzzzzzzzz/x"));
+    assert!(
+        w.pending()
+            .entries
+            .iter()
+            .any(|e| e.subject.name == "tmpzzzzzzzz")
+    );
+}
+
+#[test]
+fn scan_saves_the_suggestions_and_the_usage_and_removes_nothing() {
+    let mut w = World::new();
+    w.standard_tree();
+    let output = w.run("harava scan").unwrap();
+    assert!(
+        output.contains("8 items") && output.contains("5 items"),
+        "{output}"
+    );
+    for file in STANDARD_FILES {
+        assert!(w.exists(file), "{file} must stay after a scan");
+    }
+    assert!(!w.ctx.paths.pending_file().exists());
+    assert!(w.history().is_empty());
+    let status = w.status();
+    assert_eq!(status.suggested_count, 5);
+    assert!(status.reclaimable_bytes > 0);
+    assert!(status.last_scan.is_some());
+    assert!(!status.usage.is_empty());
+}
+
+#[test]
+fn a_closed_output_pipe_does_not_stop_clean_or_approve() {
+    let mut w = World::new();
+    w.standard_tree();
+    w.run_to("harava clean", &mut ClosedPipe).unwrap();
+    let plan_id = w.pending().plan_id.unwrap();
+    assert_eq!(w.history().len(), 8);
+    assert!(state::load_last_scan(&w.ctx.paths).unwrap().is_some());
+
+    let line = format!("harava approve --plan {plan_id} --apply");
+    w.run_to(&line, &mut ClosedPipe).unwrap();
+    assert!(!w.exists("tmp/tmpk2j4h1x9"));
+    assert!(!w.ctx.paths.pending_file().exists());
+    assert_eq!(w.history().iter().filter(|line| !line.dry_run).count(), 8);
+    assert_eq!(Config::load(&w.ctx.paths).unwrap().mode, Mode::Apply);
+}
+
+/// The ID of the suggested item with this name in the last scan.
+fn suggestion_id(w: &World, name: &str) -> String {
+    let scan = state::load_last_scan(&w.ctx.paths).unwrap().unwrap();
+    scan.items()
+        .find(|item| item.subject.name == name)
+        .unwrap_or_else(|| panic!("no suggestion {name}: {:#?}", scan.suggestions))
+        .subject
+        .id
+        .to_string()
+}
+
+#[test]
+fn remove_checks_each_suggestion_again_and_keeps_an_unpushed_branch() {
+    let mut w = World::new();
+    let main = w.standard_tree();
+    w.worktree(&main, "feature-y");
+    let local = w.commit(&w.path("tmp/feature-y"), "local-only.txt");
+    w.run("harava scan").unwrap();
+
+    let kind = suggestion_id(&w, "kind cluster dev");
+    let error = w.run(&format!("harava remove {kind}")).unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("Run: kind delete cluster --name dev"),
+        "{text}"
+    );
+
+    let myapp = suggestion_id(&w, "myapp");
+    let output = w.run(&format!("harava remove --dry-run {myapp}")).unwrap();
+    assert!(output.contains("Would remove ~/tmp/myapp"), "{output}");
+    assert!(w.exists("tmp/myapp/src/main.rs"));
+    assert!(w.history().iter().all(|line| line.dry_run));
+
+    let notes = suggestion_id(&w, "notes");
+    touch_later(&w.path("tmp/notes/todo.txt"));
+    let output = w.run(&format!("harava remove {notes}")).unwrap();
+    assert!(
+        output.contains("Skipped ~/tmp/notes: it changed after the scan"),
+        "{output}"
+    );
+    assert!(w.exists("tmp/notes/todo.txt"));
+
+    let worktree = suggestion_id(&w, "feature-y");
+    let output = w.run(&format!("harava remove {myapp} {worktree}")).unwrap();
+    assert!(output.contains("Removed 2 items"), "{output}");
+    assert!(output.contains("the branch feature-y stays"), "{output}");
+    assert!(!w.exists("tmp/myapp"));
+    assert!(!w.exists("tmp/feature-y"));
+    assert!(w.branch_exists(&main, "feature-y"));
+    assert_eq!(w.git(&main, &["rev-parse", "refs/heads/feature-y"]), local);
+    let removals: Vec<HistoryEntry> = w
+        .history()
+        .into_iter()
+        .filter(|line| !line.dry_run)
+        .collect();
+    assert_eq!(removals.len(), 2);
+    assert!(removals.iter().all(|line| line.trigger == Trigger::Manual));
+
+    let scan = state::load_last_scan(&w.ctx.paths).unwrap().unwrap();
+    assert!(scan.find(&myapp).is_none());
+    assert!(scan.find(&worktree).is_none());
+    assert!(scan.find(&notes).is_some());
+    let error = w.run(&format!("harava remove {myapp}")).unwrap_err();
+    assert!(error.to_string().contains("no suggestion"), "{error}");
+}
+
+#[test]
+fn a_suggestion_with_no_action_is_refused_also_as_a_standing_rule_but_can_be_kept() {
+    let w = World::new();
+    let main = w.repository();
+    w.worktree(&main, "feature-d");
+    fs::write(w.path("tmp/feature-d/draft.txt"), "work").unwrap();
+    w.run("harava scan").unwrap();
+    let id = suggestion_id(&w, "feature-d");
+    for line in [
+        format!("harava remove {id}"),
+        format!("harava remove --standing {id}"),
+    ] {
+        let error = w.run(&line).unwrap_err().to_string();
+        assert!(error.contains("commit or discard the changes"), "{error}");
+    }
+    assert!(
+        Config::load(&w.ctx.paths)
+            .unwrap()
+            .standing_rules
+            .is_empty()
+    );
+    assert!(w.exists("tmp/feature-d/draft.txt"));
+    w.run(&format!("harava keep --standing {id}")).unwrap();
+    assert_eq!(Config::load(&w.ctx.paths).unwrap().standing_rules.len(), 1);
+}
+
+#[test]
+fn remove_standing_saves_the_rule_and_removes_only_the_shown_members() {
+    let mut w = World::new();
+    w.standard_tree();
+    w.run("harava scan").unwrap();
+    let notes = suggestion_id(&w, "notes");
+    let output = w
+        .run(&format!("harava remove --standing {notes} {notes}"))
+        .unwrap();
+    assert!(output.contains("standing rule"), "{output}");
+    assert!(output.contains("Removed 1 item"), "{output}");
+    assert!(!w.exists("tmp/notes"));
+    assert!(w.exists("tmp/webapp/index.js"));
+    let config = Config::load(&w.ctx.paths).unwrap();
+    assert_eq!(config.standing_rules.len(), 1);
+}
+
+#[test]
+fn the_real_go_build_cache_in_a_root_goes_only_through_go() {
+    let w = World::new();
+    w.set_gocache("tmp/gostuff/go-build");
+    w.file("tmp/gostuff/notes.txt", b"x");
+    let output = w.run("harava clean").unwrap();
+    assert!(
+        output.contains("is or holds the storage of a tool"),
+        "{output}"
+    );
+    let pending = w.pending();
+    assert_eq!(pending.entries.len(), 1, "{:#?}", pending.entries);
+    assert_eq!(pending.entries[0].action, Action::GoCleanCache);
+    let scan = state::load_last_scan(&w.ctx.paths).unwrap().unwrap();
+    assert_eq!(scan.items().count(), 0, "{:#?}", scan.suggestions);
+}
+
+#[test]
+fn a_podman_failure_is_a_note_and_the_roots_are_still_examined() {
+    let mut w = World::new();
+    w.set_podman(FakePodman::new().fail("info --format json", 125, "Error: no storage"));
+    w.file("tmp/tmpk2j4h1x9/x", b"x");
+    let output = w.run("harava clean").unwrap();
+    assert!(output.contains("Note: podman:"), "{output}");
+    assert!(output.contains("Dry run: 2 items"), "{output}");
+}
+
+/// An engine for the tests below.
+fn with_engine<T>(w: &World, f: impl FnOnce(&Engine<'_>) -> T) -> T {
+    let config = Config::load(&w.ctx.paths).unwrap();
+    let lock = RunLock::acquire(&w.ctx.paths).unwrap();
+    let engine = Engine::new(&w.ctx, &config, &lock).unwrap();
+    f(&engine)
+}
+
+fn tree_entry(w: &World, relative: &str) -> PlanEntry {
+    let path = w.path(relative);
+    PlanEntry::manual(
+        Subject {
+            id: ItemId::for_path(&path, 0, 0),
+            name: relative.to_owned(),
+            path: Some(path.clone()),
+            bytes: 4096,
+            newest_change: None,
+        },
+        Action::RemoveTree {
+            path,
+            root: w.path("tmp"),
+        },
+        Class::Unknown,
+        Reason::SmallUnknown,
+    )
+}
+
+#[test]
+fn a_permission_failure_is_removed_with_podman_unshare() {
+    let w = World::new();
+    w.file("tmp/build/locked/file", b"x")
+        .file("tmp/build/other", b"y");
+    let locked = w.path("tmp/build/locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&locked).is_ok() {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        return; // root can read the directory: nothing to test
+    }
+    let entry = tree_entry(&w, "tmp/build");
+    let unshare = format!(
+        "unshare rm -rf --one-file-system -- {}",
+        w.path("tmp/build").display()
+    );
+
+    let summary = with_engine(&w, |engine| {
+        engine.execute(vec![Checked::Execute(entry.clone())], true)
+    });
+    let Outcome::Removed { note, .. } = &summary.results[0].outcome else {
+        panic!("{summary:?}");
+    };
+    assert!(note.as_deref().unwrap().contains("podman unshare"));
+    assert!(w.exists("tmp/build/other"), "a dry run removes nothing");
+    assert!(!w.podman.log().contains(&unshare));
+
+    let summary = with_engine(&w, |engine| {
+        engine.execute(vec![Checked::Execute(entry)], false)
+    });
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(
+        summary.results[0].outcome,
+        Outcome::Removed { .. }
+    ));
+    assert!(w.podman.log().contains(&unshare), "{:?}", w.podman.log());
+    assert!(!w.exists("tmp/build/other"));
+    let history = w.history();
+    assert_eq!(
+        history.iter().map(|line| line.dry_run).collect::<Vec<_>>(),
+        [false, true]
+    );
+}
+
+#[test]
+fn a_podman_temporary_name_goes_to_podman_unshare_and_a_dry_run_runs_nothing() {
+    let w = World::new();
+    w.file("tmp/buildah-cache-7/layer", b"x");
+    let entry = tree_entry(&w, "tmp/buildah-cache-7");
+    let unshare = format!(
+        "unshare rm -rf --one-file-system -- {}",
+        w.path("tmp/buildah-cache-7").display()
+    );
+    let summary = with_engine(&w, |engine| {
+        engine.execute(vec![Checked::Execute(entry.clone())], true)
+    });
+    assert!(matches!(
+        summary.results[0].outcome,
+        Outcome::Removed { .. }
+    ));
+    assert!(!w.podman.log().contains(&unshare));
+    assert!(w.history()[0].dry_run);
+
+    with_engine(&w, |engine| {
+        engine.execute(vec![Checked::Execute(entry)], false)
+    });
+    assert!(w.podman.log().contains(&unshare), "{:?}", w.podman.log());
+}
+
+#[test]
+fn a_worktree_that_git_does_not_remove_becomes_a_suggestion() {
+    let w = World::new();
+    let main = w.repository();
+    let head = w.worktree(&main, "feature-z");
+    fs::write(w.path("tmp/feature-z/new.txt"), "work").unwrap();
+    let worktree = w.path("tmp/feature-z");
+    let entry = PlanEntry::manual(
+        Subject {
+            id: ItemId::for_path(&worktree, 0, 0),
+            name: "feature-z".into(),
+            path: Some(worktree.clone()),
+            bytes: 4096,
+            newest_change: None,
+        },
+        Action::RemoveWorktree {
+            repository: main.clone(),
+            worktree,
+            branch: "feature-z".into(),
+            head,
+        },
+        Class::Worktree,
+        Reason::NoPullRequest,
+    );
+    let summary = with_engine(&w, |engine| {
+        engine.execute(vec![Checked::Execute(entry)], false)
+    });
+    assert!(matches!(summary.results[0].outcome, Outcome::Failed(_)));
+    assert_eq!(summary.suggestions.len(), 1);
+    assert_eq!(summary.suggestions[0].reason, Reason::UncommittedChanges);
+    assert_eq!(summary.suggestions[0].action, None);
+    assert!(w.exists("tmp/feature-z/new.txt"));
+    assert!(w.branch_exists(&main, "feature-z"));
+    assert!(w.history().is_empty());
+}
+
+#[test]
+fn only_a_volume_below_a_volumes_directory_gives_tool_storage() {
+    let volume = |mount_point: &str| podman::Volume {
+        name: "myapp-cache".into(),
+        mount_point: mount_point.into(),
+        created: String::new(),
+        anonymous: false,
+        plain: true,
+    };
+    assert_eq!(
+        volume_directory(&volume(
+            "/h/.local/share/containers/storage/volumes/v/_data"
+        )),
+        Some(PathBuf::from("/h/.local/share/containers/storage/volumes"))
+    );
+    assert_eq!(volume_directory(&volume("/h/data")), None);
+    assert_eq!(volume_directory(&volume("/h/other/v/_data")), None);
+}
+
+#[test]
+fn an_unknown_age_is_accepted_only_when_it_was_shown_unknown() {
+    let time: Timestamp = "2026-11-20T00:00:00Z".parse().unwrap();
+    let later: Timestamp = "2026-11-21T00:00:00Z".parse().unwrap();
+    assert!(!is_newer(Some(time), Some(time)));
+    assert!(is_newer(Some(later), Some(time)));
+    assert!(!is_newer(Some(time), Some(later)));
+    assert!(is_newer(None, Some(time)));
+    assert!(!is_newer(None, None));
+    assert!(!is_newer(Some(time), None));
+}
+
+#[test]
+fn regroup_drops_and_adds_items_and_groups_again() {
+    let now: Timestamp = "2026-11-26T12:00:00Z".parse().unwrap();
+    let item = |name: &str| {
+        let path = PathBuf::from(format!("/h/tmp/{name}"));
+        let subject = Subject {
+            id: ItemId::for_path(&path, 1, 1),
+            name: name.to_owned(),
+            path: Some(path),
+            bytes: 10,
+            newest_change: Some(now),
+        };
+        Suggestion::item(subject, Class::Unknown, Reason::Old, None, now)
+    };
+    let rows = group_suggestions(vec![item("a1"), item("a2"), item("a3")], now);
+    assert_eq!(rows.len(), 1);
+    let drop: HashSet<ItemId> = [item("a1").subject.id].into();
+    let rows = regroup(&rows, &drop, vec![item("a4")], now);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, SuggestionKind::Group);
+    let ids = rows[0].member_ids();
+    assert_eq!(ids.len(), 3);
+    assert!(!ids.contains(&&item("a1").subject.id));
+    assert!(ids.contains(&&item("a4").subject.id));
+}

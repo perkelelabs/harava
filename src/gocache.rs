@@ -39,7 +39,17 @@ pub enum GoCacheError {
 /// The location of the Go build cache. `None` when the cache is off
 /// (`GOCACHE=off`) or the value is not an absolute path.
 pub fn locate(runner: &Runner) -> Result<Option<PathBuf>, RunError> {
-    let value = runner.run_ok(&go(&["env", "GOCACHE"], ENV_TIMEOUT))?;
+    env_path(runner, "GOCACHE")
+}
+
+/// The location of the Go module cache (`go env GOMODCACHE`). harava does
+/// not clean it, but a removal in a root must not remove it either.
+pub fn locate_module_cache(runner: &Runner) -> Result<Option<PathBuf>, RunError> {
+    env_path(runner, "GOMODCACHE")
+}
+
+fn env_path(runner: &Runner, name: &str) -> Result<Option<PathBuf>, RunError> {
+    let value = runner.run_ok(&go(&["env", name], ENV_TIMEOUT))?;
     let path = PathBuf::from(value.trim());
     Ok(path.is_absolute().then_some(path))
 }

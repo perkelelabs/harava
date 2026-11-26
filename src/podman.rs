@@ -27,7 +27,7 @@ mod remove;
 mod rules;
 
 #[cfg(test)]
-mod fake;
+pub(crate) mod fake;
 
 pub use inventory::{Container, Image, Inventory, KIND_LABEL, Mount, MountKind, Volume, usage};
 pub use remove::{execute, remove_container, remove_image, remove_unshare, remove_volume};
