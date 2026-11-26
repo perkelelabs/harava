@@ -108,9 +108,11 @@
   color: #c0bfbc;
 }
 
+/* A long hint, for example a git command, wraps in the width of the menu. */
 .harava-row-hint {
   font-size: 0.85em;
   font-family: monospace;
+  max-width: 368px;
 }
 
 .harava-stats-box {

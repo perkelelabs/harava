@@ -34,7 +34,7 @@ The extension reads `harava status` when the menu opens and every 10 minutes.
 | Status card | Shows when `state` is not `ok`. Below the target with items to remove, it has a "Clean now" button. |
 | Dry run card | Shows in `dry-run` mode when the pending plan has items. It opens the list of `harava pending --json`. "Remove these" runs `harava approve --plan <PLAN_ID>`. "Remove and turn on automatic removal" runs `harava approve --plan <PLAN_ID> --apply`. A second dialog asks before the removal. |
 | FREED TODAY, TOTAL FREED, RECLAIMABLE | Values from `harava status`. |
-| Suggested removals | One row for each suggestion or group, with the size, the reason, the age and the class. |
+| Suggested removals | One row for each suggestion or group, with the size, the reason, the age and the class. A row shows the `hint` of the item, or of the first 3 members of a group. An item with no `action` gets no removal choice, because harava does not remove it (for example a worktree with a detached HEAD). A group with such a member shows how many members harava cannot remove, and offers only "Keep 7d", "Keep all N" and "Open". |
 | Where is the rest? | The `usage` list. A directory row has "Open" and "Add as cleaning path". |
 | RECENT ACTIVITY | The last 4 removals. "Show all" opens the history of `harava history --json --limit 500`, in the groups Today, Yesterday, This week (from Monday) and Older. |
 | "Clean now" | Runs `harava clean`. A spinner shows until the command stops. In `dry-run` mode, `clean` only makes the plan. |
@@ -48,8 +48,8 @@ The commands are in [status.md](status.md), "Commands for decisions".
 
 | Row button | Command |
 |---|---|
-| "Remove" of an item | A dialog asks. Then `harava remove <ID>`. |
-| "Remove all N" of a group | A dialog shows the members and asks. "Remove these N" runs `harava remove <MEMBER_ID>...` with the members that the dialog showed. |
+| "Remove" of an item | Only when the item has an `action`. A dialog asks. Then `harava remove <ID>`. |
+| "Remove all N" of a group | Only when each member has an `action`. A dialog shows the members and asks. "Remove these N" runs `harava remove <MEMBER_ID>...` with the members that the dialog showed. |
 | "Remove now and later" | Only when `group_decision` is `true`. `harava remove --standing <GROUP_ID> <MEMBER_ID>...`. For a single item, the two IDs are the ID of the item. |
 | "Keep" of an item | `harava keep <ID>`, with no dialog. With `group_decision`, a dialog offers "Keep this item" and "Keep now and later". |
 | "Keep all N" of a group | A dialog offers "Keep these N" (`harava keep <MEMBER_ID>...`) and "Keep now and later" (`harava keep --standing <GROUP_ID>`). |
@@ -116,7 +116,7 @@ The tests never use the session of the person who runs them. A nested shell open
 
 The sandbox has two extensions: `harava@repo.pet` from the package, and the test driver `harava-test-driver@repo.pet` from `extension/test/driver/`. The driver starts only when `HARAVA_SANDBOX=1`. It exports `RunTests` and `Eval` on the sandbox bus. It also owns `org.freedesktop.FileManager1` on that bus and records the calls, so "Open" starts no file manager.
 
-`PATH` of the sandbox has `extension/test/fake-harava` as `harava`. The fake answers with `extension/test/fixtures/`, writes each call to a log and removes nothing. A file `scenario` selects a fixture variant: `ok`, `below-target`, `critical`, `dry-run`, `paused`, `paused-forever`, `future-version`, `error`, or a status that is not correct: `not-an-object`, `no-version` or `no-fields`. A file `plan_id` replaces the plan ID, as a new dry run does. A file `busy` makes the commands that take the run lock fail.
+`PATH` of the sandbox has `extension/test/fake-harava` as `harava`. The fake answers with `extension/test/fixtures/`, writes each call to a log and removes nothing. A file `scenario` selects a fixture variant: `ok`, `below-target`, `critical`, `dry-run`, `paused`, `paused-forever`, `future-version`, `worktree-group`, `error`, or a status that is not correct: `not-an-object`, `no-version` or `no-fields`. A file `plan_id` replaces the plan ID, as a new dry run does. A file `busy` makes the commands that take the run lock fail.
 
 Each test clicks with a virtual pointer, as a person does. Before each click, a pick of the stage makes sure that the point is on the widget. Then the test compares the log of the fake with the expected commands, and examines the widgets, the dialogs and the notifications. The tests cover each control of the menu, the levels and the cards of each scenario, the notifications, the one scan for each crossing, the refused plan, the error rows, a missing binary, the gear that opens the real preferences window, and disable and enable, also during `clean` and with an open dialog. The fake `clean` writes output after its sleep and records in `output.log` if the write failed, so that a test finds the pipes that a disable closed.
 

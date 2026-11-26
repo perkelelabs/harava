@@ -24,6 +24,8 @@ const GROUP = '3240e10a2d591cd1';
 const MEMBERS = '1a2b3c4d5e6f7081 9e8d7c6b5a4f3021';
 const SCRATCH = '4d3c2b1a09f8e7d6';
 const PLAN = '5e2f8c1a9b7d4630';
+// The members of the group in fixtures/scenarios/worktree-group.jq.
+const WORKTREES = '0a1b2c3d4e5f6071 1b2c3d4e5f607182';
 
 // Helpers for time.
 
@@ -447,6 +449,24 @@ const TESTS = [
         const fresh = notifications().filter(notification => !before.has(notification));
         expect('notifications', fresh.map(n => [n.title, n.body]), [['harava keep failed',
             `harava keep ${VOLUME}: another harava run is active`]]);
+    }],
+
+    ['a group with a member that harava cannot remove offers no removal', async driver => {
+        setScenario('worktree-group');
+        const submenu = await openSubmenu(driver, /^Suggested removals/);
+        const group = row(submenu, 'feature-* (2)');
+        await shot(driver, 'menu-worktree-group', ind().menu.actor);
+        expect('no removal', isShown(group, isButton(/^Remove/)), false);
+        findLabel(group, 'harava cannot remove 1 of these 2 items.');
+        findLabel(group, 'feature-b: git -C /home/user/src/myapp worktree remove ' +
+            '/home/user/src/worktrees/feature-b');
+        findButton(group, 'Keep 7d');
+        await clickButton(driver, group, 'Keep all 2');
+        const dialog = await waitForDialog('keep the group');
+        expect('buttons', dialogContent(dialog).buttons, ['Cancel', 'Keep these 2', 'Keep now and later']);
+        await choose(driver, dialog, 'Keep these 2');
+        await waitForCall(`keep ${WORKTREES}`);
+        expect('actions', actions(), [`keep ${WORKTREES}`]);
     }],
 
     ['Keep 7d of a group keeps the shown members for 7 days', async driver => {

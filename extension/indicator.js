@@ -5,7 +5,6 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
-import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as Animation from 'resource:///org/gnome/shell/ui/animation.js';
@@ -23,7 +22,7 @@ import {
 import {HaravaMissingError, isCancelled, runHarava, runHaravaJson} from './harava.js';
 import {
     SpaceBar, StatColumn, button, hbox, iconButton, label, recentRow,
-    spacer, staticItem, suggestionRow, usageRow, vbox,
+    spacer, staticItem, suggestionRow, usageRow, vbox, wrap,
 } from './rows.js';
 
 const REFRESH_SECONDS = 10 * 60;
@@ -37,12 +36,6 @@ const RECENT_ROWS = 4;
 const HISTORY_LIMIT = 500;
 const LEVEL_CLASSES = {warning: 'harava-warning', critical: 'harava-critical'};
 const HOME = GLib.get_home_dir();
-
-function wrap(widget) {
-    widget.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-    widget.clutter_text.line_wrap = true;
-    return widget;
-}
 
 function details(...parts) {
     return parts.filter(part => part).join(' · ');

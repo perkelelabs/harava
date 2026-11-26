@@ -13,6 +13,8 @@ import {
 } from './format.js';
 
 const HOME = GLib.get_home_dir();
+// The hints of the members that a group row shows, at most.
+const MEMBER_HINTS = 3;
 
 export function label(text, styleClass, params = {}) {
     const widget = new St.Label({
@@ -22,6 +24,14 @@ export function label(text, styleClass, params = {}) {
         ...params,
     });
     widget.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+    return widget;
+}
+
+// A label that shows all of its text on more lines, also a long path.
+export function wrap(widget) {
+    widget.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+    widget.clutter_text.line_wrap = true;
+    widget.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
     return widget;
 }
 
@@ -142,10 +152,15 @@ function details(...parts) {
 }
 
 // One row of "Suggested removals". `on` has: remove, keep, keepDays, open.
-// A group row offers the decision for all members.
+// A group row offers the decision for all members. The row offers the
+// removal only when harava can remove each item: an item with no action
+// (for example a worktree with a detached HEAD) needs the person, and its
+// hint tells what to do.
 export function suggestionRow(suggestion, on) {
     const isGroup = suggestion.kind === 'group';
     const count = suggestion.members.length;
+    const manual = suggestion.members.filter(member => member.action === null).length;
+    const removable = isGroup ? manual === 0 : suggestion.action !== null;
     const name = isGroup ? `${suggestion.name} (${count})` : suggestion.name;
     const where = isGroup && suggestion.path ? `in ${tildePath(suggestion.path, HOME)}` : null;
 
@@ -158,19 +173,22 @@ export function suggestionRow(suggestion, on) {
             classLabel(suggestion.class), where), 'harava-row-detail'),
     ]);
     if (suggestion.hint)
-        box.add_child(label(suggestion.hint, 'harava-row-hint'));
+        box.add_child(wrap(label(suggestion.hint, 'harava-row-hint')));
+    if (manual > 0)
+        box.add_child(label(`harava cannot remove ${manual} of these ${count} items.`, 'harava-row-detail'));
+    const hinted = suggestion.members.filter(member => member.hint);
+    for (const member of hinted.slice(0, MEMBER_HINTS))
+        box.add_child(wrap(label(`${member.name}: ${member.hint}`, 'harava-row-hint')));
+    if (hinted.length > MEMBER_HINTS)
+        box.add_child(label(`and ${hinted.length - MEMBER_HINTS} more hints`, 'harava-row-hint'));
 
     const buttons = hbox('harava-row-buttons');
-    if (isGroup) {
-        buttons.add_child(button(`Remove all ${count}`, () => on.remove(suggestion), 'harava-destructive'));
-        buttons.add_child(button('Keep 7d', () => on.keepDays(suggestion, 7)));
-        buttons.add_child(button(`Keep all ${count}`, () => on.keep(suggestion)));
-    } else {
-        if (suggestion.action !== null)
-            buttons.add_child(button('Remove', () => on.remove(suggestion), 'harava-destructive'));
-        buttons.add_child(button('Keep 7d', () => on.keepDays(suggestion, 7)));
-        buttons.add_child(button('Keep', () => on.keep(suggestion)));
+    if (removable) {
+        buttons.add_child(button(isGroup ? `Remove all ${count}` : 'Remove',
+            () => on.remove(suggestion), 'harava-destructive'));
     }
+    buttons.add_child(button('Keep 7d', () => on.keepDays(suggestion, 7)));
+    buttons.add_child(button(isGroup ? `Keep all ${count}` : 'Keep', () => on.keep(suggestion)));
     if (suggestion.path !== null)
         buttons.add_child(button('Open', () => on.open(suggestion)));
     box.add_child(buttons);
