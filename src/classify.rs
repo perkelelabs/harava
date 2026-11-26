@@ -36,7 +36,8 @@ use jiff::tz::TimeZone;
 use crate::config::{Config, Policy, Root};
 use crate::fsops::{self, DirVisit, EntryKind, MountTable, Visit, Walk};
 use crate::model::{
-    Action, Class, Decision, Item, ItemId, PlanEntry, Proof, Reason, Subject, Suggestion, age_days,
+    self, Action, Class, Decision, Item, ItemId, PlanEntry, Proof, Reason, Subject, Suggestion,
+    age_days,
 };
 use crate::paths::Paths;
 
@@ -45,7 +46,9 @@ pub use process::{FileKey, held_files};
 use signature::{DirMatch, Signature};
 
 /// How deep the classifier searches for signatures, model files and work
-/// files below an item or a worktree. Depth 0 is the item itself.
+/// files below an item or a worktree. Depth 0 is the item itself. Below a
+/// directory with a signature, the classifier searches for git
+/// repositories to the same depth.
 pub const SIGNATURE_DEPTH: usize = 4;
 
 /// How deep the classifier searches for worktrees below a top-level item of
@@ -54,6 +57,12 @@ pub const WORKTREE_DEPTH: usize = 2;
 
 /// The name prefix of the live temporary directories of a coding agent.
 const PROTECTED_PREFIX: &str = "claude-";
+
+/// The hint of a suggestion that is or holds a linked worktree. Only `git`
+/// removes a worktree correctly, and only `git` can refuse when the
+/// worktree has work in it.
+const LINKED_WORKTREE_HINT: &str = "remove the linked worktree with git worktree remove, \
+     then harava examines the rest of the item again";
 
 /// Everything that the classifier reads, other than the files below the
 /// root.
@@ -348,10 +357,12 @@ impl<'a> Scanner<'a> {
 
         let worktree_mode = self.policy() == Policy::Worktrees;
         let mut survey = Survey::new(worktree_mode);
+        // The search for git repositories below a signature goes deeper
+        // than the search for signatures.
         let depth = if worktree_mode {
-            WORKTREE_DEPTH + SIGNATURE_DEPTH
+            WORKTREE_DEPTH + 2 * SIGNATURE_DEPTH
         } else {
-            SIGNATURE_DEPTH
+            2 * SIGNATURE_DEPTH
         };
         let walk = match fsops::walk(path, self.inputs.mounts, depth, |dir| survey.visit(dir)) {
             Ok(walk) => walk,
@@ -389,7 +400,7 @@ impl<'a> Scanner<'a> {
         for proven in &survey.proven {
             if let Some(dir) = marked.remove(&proven.path) {
                 let source = ProofSource::Signature(proven.signature.clone());
-                self.decide_proven(&dir, &source, false, &mut nested);
+                self.decide_proven(&dir, &source, false, &proven.git, &mut nested);
             }
         }
 
@@ -421,12 +432,17 @@ impl<'a> Scanner<'a> {
             }
         };
         let unshare = names::needs_podman_unshare(name);
+        let git = &survey.git;
+        // A repository in the item stops the proof of the whole item (ADR
+        // 0002). In an `all` or `suggest-only` root the item is then an item
+        // suggestion. A `build-output` root has no item suggestions, thus
+        // `decide_proven` makes the suggestion.
         if let Some(own) = &own
             && self.allows(own.class())
-            && !survey.git.main_repository
+            && (!git.repository || self.policy() == Policy::BuildOutput)
         {
             let mut whole = ItemResult::default();
-            self.decide_proven(&item, own, unshare, &mut whole);
+            self.decide_proven(&item, own, unshare, git, &mut whole);
             if whole.automatic.is_empty() && whole.kept.is_empty() {
                 result.append(nested);
             }
@@ -441,12 +457,12 @@ impl<'a> Scanner<'a> {
         let removed: u64 = nested.automatic.iter().map(|e| e.subject.bytes).sum();
         let remaining = item.bytes.saturating_sub(removed);
         let own_class = own.as_ref().map(ProofSource::class);
-        let (class, reason) = self.suggestion_reason(name, top, &survey, remaining, own_class);
+        let kind = self.suggestion_reason(name, top, &survey, remaining, own_class);
         let mut subject = Subject::from_item(&item);
         subject.bytes = remaining;
-        let action = self.action(&item.path, unshare);
+        let removal = self.removal(&item.path, unshare, git);
         let mut whole = ItemResult::default();
-        self.decide_suggestion(&item, subject, class, reason, action, &mut whole);
+        self.decide_suggestion(&item, subject, kind, removal, &mut whole);
         if whole.kept.is_empty() {
             result.append(nested);
         }
@@ -484,7 +500,7 @@ impl<'a> Scanner<'a> {
             for proven in survey.proven.iter().filter(|p| p.unit == index) {
                 if let Some(dir) = marked.remove(&proven.path) {
                     let source = ProofSource::Signature(proven.signature.clone());
-                    self.decide_proven(&dir, &source, false, result);
+                    self.decide_proven(&dir, &source, false, &proven.git, result);
                 }
             }
             // A `worktrees` root gives no item suggestions, thus a worktree
@@ -502,12 +518,14 @@ impl<'a> Scanner<'a> {
     }
 
     /// A directory with a proof: automatic when old enough, a suggestion
-    /// when its age is unknown, else nothing.
+    /// when its age is unknown, else nothing. `git` tells the repositories
+    /// below the directory: one of them makes the directory a suggestion.
     fn decide_proven(
         &self,
         dir: &Item,
         source: &ProofSource,
         unshare: bool,
+        git: &GitSummary,
         result: &mut ItemResult,
     ) {
         if !self.allows(source.class()) {
@@ -517,34 +535,38 @@ impl<'a> Scanner<'a> {
             result.keep(dir, reason);
             return;
         }
-        let action = self.action(&dir.path, unshare);
+        let subject = Subject::from_item(dir);
+        if let Some(kind) = git.suggestion() {
+            let removal = self.removal(&dir.path, unshare, git);
+            self.decide_suggestion(dir, subject, kind, removal, result);
+            return;
+        }
         match dir.age_days(self.inputs.now) {
             Some(age) if age >= u64::from(self.age_limit(source)) => {
                 result.automatic.push(PlanEntry::automatic(
-                    Subject::from_item(dir),
-                    action,
+                    subject,
+                    self.action(&dir.path, unshare),
                     source.class(),
                     source.proof(),
                 ));
             }
             Some(_) => {}
             None => {
-                let subject = Subject::from_item(dir);
-                let class = source.class();
-                self.decide_suggestion(dir, subject, class, Reason::AgeUnknown, action, result);
+                let kind = (source.class(), Reason::AgeUnknown);
+                let removal = self.removal(&dir.path, unshare, git);
+                self.decide_suggestion(dir, subject, kind, removal, result);
             }
         }
     }
 
     /// The last steps for a suggestion: standing rules and the minimum
-    /// age of a suggestion.
+    /// age of a suggestion. `kind` is the class and the reason.
     fn decide_suggestion(
         &self,
         item: &Item,
         subject: Subject,
-        class: Class,
-        reason: Reason,
-        action: Action,
+        (class, reason): (Class, Reason),
+        removal: Removal,
         result: &mut ItemResult,
     ) {
         let config = self.inputs.config;
@@ -563,28 +585,27 @@ impl<'a> Scanner<'a> {
         }
         let age = item.age_days(self.inputs.now);
         if let Some(rule) = rule(Decision::Remove)
+            && let Some(action) = &removal.action
+            && model::standing_rule_allowed(class)
             && self.policy() != Policy::SuggestOnly
-            && !matches!(reason, Reason::MainRepository | Reason::AgeUnknown)
+            && reason != Reason::AgeUnknown
             && age.is_some_and(|age| age >= u64::from(self.class_age_limit(class)))
         {
             let proof = Proof::new(Reason::StandingRemove, format!("standing rule {}", rule.id))
                 .expect("standing_remove is a proof");
             result
                 .automatic
-                .push(PlanEntry::automatic(subject, action, class, proof));
+                .push(PlanEntry::automatic(subject, action.clone(), class, proof));
             return;
         }
         // When a part cannot be read, the newest change of the readable
         // part is still a lower limit: a new item is not suggested.
         let lower_limit = age_days(item.newest_change, self.inputs.now);
         if lower_limit.is_none_or(|age| age >= u64::from(config.age_days.suggestion)) {
-            result.suggestions.push(Suggestion::item(
-                subject,
-                class,
-                reason,
-                Some(action),
-                self.inputs.now,
-            ));
+            let mut suggestion =
+                Suggestion::item(subject, class, reason, removal.action, self.inputs.now);
+            suggestion.hint = removal.hint;
+            result.suggestions.push(suggestion);
         }
     }
 
@@ -597,15 +618,8 @@ impl<'a> Scanner<'a> {
         bytes: u64,
         own_class: Option<Class>,
     ) -> (Class, Reason) {
-        let git = &survey.git;
-        if git.main_repository {
-            return (Class::GitRepository, Reason::MainRepository);
-        }
-        if git.no_remote {
-            return (Class::GitRepository, Reason::NoRemote);
-        }
-        if git.local_remote {
-            return (Class::GitRepository, Reason::LocalRemote);
+        if let Some(kind) = survey.git.suggestion() {
+            return kind;
         }
         if survey.work_files {
             return (Class::WorkFiles, Reason::WorkFiles);
@@ -691,8 +705,24 @@ impl<'a> Scanner<'a> {
             .any(|form| form.ancestors().any(|p| self.exceptions.is_match(p)))
     }
 
-    /// The removal action. `unshare` is true for the temporary directories
-    /// of Podman and Buildah, whose files can belong to a subuid.
+    /// How a person can remove the item at `path`. `unshare` is true for the
+    /// temporary directories of Podman and Buildah, whose files can belong
+    /// to a subuid. An item that is or holds a linked worktree has no
+    /// action: only the worktree module removes a worktree.
+    fn removal(&self, path: &Path, unshare: bool, git: &GitSummary) -> Removal {
+        if git.linked_worktree {
+            Removal {
+                action: None,
+                hint: Some(LINKED_WORKTREE_HINT.to_owned()),
+            }
+        } else {
+            Removal {
+                action: Some(self.action(path, unshare)),
+                hint: None,
+            }
+        }
+    }
+
     fn action(&self, path: &Path, unshare: bool) -> Action {
         let (path, root) = (path.to_owned(), self.root_path.clone());
         if unshare {
@@ -755,6 +785,14 @@ impl ProofSource {
             Self::Signature(signature) => signature.proof(),
         }
     }
+}
+
+/// How a person can remove a suggestion: an action, or a hint when harava
+/// does not remove it itself.
+#[derive(Debug)]
+struct Removal {
+    action: Option<Action>,
+    hint: Option<String>,
 }
 
 /// The results of one top-level item, before they go to the [`RootScan`].
@@ -889,16 +927,57 @@ struct Unit {
 #[derive(Debug, Clone)]
 struct ProvenDir {
     path: PathBuf,
+    depth: usize,
     unit: usize,
     signature: Signature,
+    /// The repositories below the directory.
+    git: GitSummary,
 }
 
-/// Git facts of all repositories in an item.
+/// Git facts of all repositories in an item or below a directory.
 #[derive(Debug, Clone, Copy, Default)]
 struct GitSummary {
+    /// A `.git` entry, a bare repository or a linked worktree.
+    repository: bool,
     main_repository: bool,
+    linked_worktree: bool,
     no_remote: bool,
     local_remote: bool,
+}
+
+impl GitSummary {
+    fn add(&mut self, dir: &DirVisit<'_>) {
+        if !git::is_repository(dir) {
+            return;
+        }
+        self.repository = true;
+        if let Some(repository) = git::examine(dir) {
+            self.main_repository |= repository.main_repository;
+            self.linked_worktree |= repository.linked_worktree;
+            self.no_remote |= repository.remotes == Some(git::Remotes::None);
+            self.local_remote |= repository.remotes == Some(git::Remotes::LocalOnly);
+        }
+    }
+
+    /// The suggestion class and reason of an item with a repository in it.
+    /// A remote on the network does not tell that all work is pushed, thus
+    /// each repository is a suggestion.
+    fn suggestion(&self) -> Option<(Class, Reason)> {
+        let reason = if self.main_repository {
+            Reason::MainRepository
+        } else if self.linked_worktree {
+            Reason::LinkedWorktree
+        } else if self.no_remote {
+            Reason::NoRemote
+        } else if self.local_remote {
+            Reason::LocalRemote
+        } else if self.repository {
+            Reason::GitRepository
+        } else {
+            return None;
+        };
+        Some((Class::GitRepository, reason))
+    }
 }
 
 /// The visitor of the walk: it collects the facts of one top-level item.
@@ -908,6 +987,9 @@ struct Survey {
     /// worktrees in a `worktrees` root.
     units: Vec<Unit>,
     proven: Vec<ProvenDir>,
+    /// The top-level item has a signature.
+    top_proven: bool,
+    /// All repositories in the item, also those below a signature.
     git: GitSummary,
     work_files: bool,
     model_files: bool,
@@ -919,6 +1001,7 @@ impl Survey {
             worktree_mode,
             units: Vec::new(),
             proven: Vec::new(),
+            top_proven: false,
             git: GitSummary::default(),
             work_files: false,
             model_files: false,
@@ -929,11 +1012,37 @@ impl Survey {
         if dir.depth > 0 && dir.path.file_name().is_some_and(|name| name == ".git") {
             return Visit::SkipBelow;
         }
+        if let Some(visit) = self.visit_below_signature(dir) {
+            return visit;
+        }
         if self.worktree_mode {
             self.visit_in_worktree_root(dir)
         } else {
             self.visit_in_item(dir)
         }
+    }
+
+    /// Below a directory with a signature, the walk only looks for git
+    /// repositories, to [`SIGNATURE_DEPTH`] levels below that directory. A
+    /// repository there makes the signature a suggestion. Returns `None`
+    /// for a directory that is not below a signature.
+    fn visit_below_signature(&mut self, dir: &DirVisit<'_>) -> Option<Visit> {
+        let signature_depth = if self.top_proven {
+            0
+        } else {
+            let proven = self
+                .proven
+                .iter_mut()
+                .find(|proven| dir.path.starts_with(&proven.path))?;
+            proven.git.add(dir);
+            proven.depth
+        };
+        self.git.add(dir);
+        Some(if dir.depth - signature_depth >= SIGNATURE_DEPTH {
+            Visit::SkipBelow
+        } else {
+            Visit::Continue
+        })
     }
 
     fn visit_in_item(&mut self, dir: &DirVisit<'_>) -> Visit {
@@ -946,28 +1055,31 @@ impl Survey {
             });
         }
         if let Some(DirMatch::Signature(signature)) = found {
-            if dir.depth > 0 {
-                self.proven.push(ProvenDir {
-                    path: dir.path.to_owned(),
-                    unit: 0,
-                    signature,
-                });
+            if dir.depth == 0 {
+                self.top_proven = true;
+                return Visit::Continue;
             }
-            return Visit::Mark;
+            self.proven.push(ProvenDir {
+                path: dir.path.to_owned(),
+                depth: dir.depth,
+                unit: 0,
+                signature,
+                git: GitSummary::default(),
+            });
+            return Visit::MarkAndContinue;
         }
-        if let Some(repository) = git::examine(dir) {
-            let git = &mut self.git;
-            git.main_repository |= repository.main_repository;
-            git.no_remote |= repository.remotes == Some(git::Remotes::None);
-            git.local_remote |= repository.remotes == Some(git::Remotes::LocalOnly);
-        }
+        self.git.add(dir);
         for entry in dir.entries.iter().filter(|e| e.kind == EntryKind::File) {
             if let Some(name) = entry.name.to_str() {
                 self.work_files |= names::is_work_file(name);
                 self.model_files |= names::is_model_file(name);
             }
         }
-        Visit::Continue
+        if dir.depth >= SIGNATURE_DEPTH {
+            Visit::SkipBelow
+        } else {
+            Visit::Continue
+        }
     }
 
     fn visit_in_worktree_root(&mut self, dir: &DirVisit<'_>) -> Visit {
@@ -982,10 +1094,12 @@ impl Survey {
             {
                 self.proven.push(ProvenDir {
                     path: dir.path.to_owned(),
+                    depth: dir.depth,
                     unit,
                     signature,
+                    git: GitSummary::default(),
                 });
-                return Visit::Mark;
+                return Visit::MarkAndContinue;
             }
             return if depth >= SIGNATURE_DEPTH {
                 Visit::SkipBelow

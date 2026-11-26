@@ -564,6 +564,9 @@ fn an_unknown_item_is_suggested_after_seven_days_with_its_size_class() {
     assert_eq!(small.age_days, Some(7));
 }
 
+const NETWORK_REMOTE: &str =
+    "[remote \"origin\"]\n\turl = https://github.com/example-org/myapp.git\n";
+
 #[test]
 fn git_repositories_are_suggested_by_their_remotes() {
     let f = fixture(Policy::All);
@@ -572,10 +575,7 @@ fn git_repositories_are_suggested_by_their_remotes() {
         "local-remote",
         "[remote \"origin\"]\n\turl = /srv/backup/myapp.git\n",
     );
-    f.git_repo(
-        "clone",
-        "[remote \"origin\"]\n\turl = https://github.com/example-org/myapp.git\n",
-    );
+    f.git_repo("clone", NETWORK_REMOTE);
     f.file("clone/run.log", b"x");
     let scan = f.scan(30);
     assert_eq!(
@@ -588,29 +588,178 @@ fn git_repositories_are_suggested_by_their_remotes() {
     );
     assert_eq!(
         scan.suggestion(&f.path("clone")),
-        Some((Class::WorkFiles, Reason::WorkFiles))
+        Some((Class::GitRepository, Reason::GitRepository)),
+        "a network remote does not tell that all work is pushed"
     );
 }
 
 #[test]
 fn a_main_repository_of_linked_worktrees_is_never_automatic() {
     let f = fixture(Policy::All);
-    f.git_repo(
-        "tmpk2j4h1x9",
-        "[remote \"origin\"]\n\turl = https://github.com/example-org/myapp.git\n",
-    );
+    f.git_repo("tmpk2j4h1x9", NETWORK_REMOTE);
     f.file("tmpk2j4h1x9/.git/worktrees/feature/HEAD", b"x");
     f.cargo_target("tmpk2j4h1x9/target");
+    // A signature on the item, with the main repository next to it and
+    // lower down.
+    f.file("proj/CACHEDIR.TAG", TAG);
+    f.git_repo("proj/repo", NETWORK_REMOTE);
+    f.file("proj/repo/.git/worktrees/feature/HEAD", b"x");
+    f.file("deep/CACHEDIR.TAG", TAG);
+    f.git_repo("deep/src/myapp", NETWORK_REMOTE);
+    f.file("deep/src/myapp/.git/worktrees/feature/HEAD", b"x");
     let scan = f.scan(30);
     assert_eq!(
         scan.automatic_paths(),
         vec![f.path("tmpk2j4h1x9/target")],
-        "only the build output in it"
+        "only the build output next to the repository"
+    );
+    for name in ["tmpk2j4h1x9", "proj", "deep"] {
+        assert_eq!(
+            scan.suggestion(&f.path(name)),
+            Some((Class::GitRepository, Reason::MainRepository)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_git_repository_below_a_signature_makes_the_proof_a_suggestion() {
+    let f = fixture(Policy::All);
+    f.file("web/node_modules/.package-lock.json", b"{}")
+        .file("web/node_modules/left-pad/index.js", b"x");
+    f.git_repo("web/node_modules/@scope/patched-dep", NETWORK_REMOTE);
+    f.file("api/node_modules/.package-lock.json", b"{}");
+    f.file("api/package.json", b"{}");
+    let scan = f.scan(30);
+    assert_eq!(scan.automatic_paths(), vec![f.path("api/node_modules")]);
+    let node_modules = f.path("web/node_modules");
+    assert_eq!(
+        scan.suggestion(&node_modules),
+        Some((Class::GitRepository, Reason::GitRepository))
     );
     assert_eq!(
-        scan.suggestion(&f.path("tmpk2j4h1x9")),
-        Some((Class::GitRepository, Reason::MainRepository))
+        scan.suggestion(&f.path("web")),
+        Some((Class::GitRepository, Reason::GitRepository))
     );
+    assert!(matches!(
+        f.recheck("web/node_modules", 30),
+        Verdict::Suggestion(_)
+    ));
+}
+
+#[test]
+fn a_git_repository_deep_below_a_signature_is_found() {
+    let f = fixture(Policy::All);
+    // The signature is at the deepest level of the search, and the
+    // repository is four levels below it.
+    f.file("a/b/c/d/cache/CACHEDIR.TAG", TAG);
+    f.git_repo("a/b/c/d/cache/e/f/g/repo", "[core]\n");
+    let scan = f.scan(30);
+    assert!(scan.automatic.is_empty());
+    assert_eq!(
+        scan.suggestion(&f.path("a/b/c/d/cache")),
+        Some((Class::GitRepository, Reason::NoRemote))
+    );
+}
+
+#[test]
+fn a_temporary_name_with_a_repository_in_it_is_a_suggestion() {
+    let f = fixture(Policy::All);
+    f.git_repo("tmpab12cd34", NETWORK_REMOTE);
+    f.file("tmpbare0001/mirror.git/HEAD", b"ref: refs/heads/main\n")
+        .file("tmpbare0001/mirror.git/config", b"[core]\n\tbare = true\n")
+        .dir("tmpbare0001/mirror.git/objects")
+        .dir("tmpbare0001/mirror.git/refs");
+    f.file("tmpwork0001/run.log", b"x")
+        .file("tmpwork0001/setup.sh", b"x");
+    let scan = f.scan(30);
+    assert_eq!(scan.automatic_paths(), vec![f.path("tmpwork0001")]);
+    assert_eq!(
+        scan.suggestion(&f.path("tmpab12cd34")),
+        Some((Class::GitRepository, Reason::GitRepository))
+    );
+    assert_eq!(
+        scan.suggestion(&f.path("tmpbare0001")),
+        Some((Class::GitRepository, Reason::NoRemote))
+    );
+}
+
+#[test]
+fn a_temporary_item_with_a_linked_worktree_in_it_is_a_suggestion_with_no_action() {
+    let f = fixture(Policy::All);
+    linked_worktree(&f, "myapp", "tmpab12cd34/feature");
+    f.file("tmpab12cd34/feature/notes.txt", b"not committed");
+    let scan = f.scan(30);
+    assert!(scan.automatic.is_empty(), "{:?}", scan.automatic);
+    let item = scan
+        .suggestions
+        .iter()
+        .find(|s| s.subject.path.as_deref() == Some(f.path("tmpab12cd34").as_path()))
+        .unwrap();
+    assert_eq!(
+        (item.class, item.reason),
+        (Class::GitRepository, Reason::LinkedWorktree)
+    );
+    assert_eq!(item.action, None);
+    assert!(
+        item.hint
+            .as_deref()
+            .unwrap()
+            .contains("git worktree remove")
+    );
+    assert!(!item.group_decision);
+}
+
+#[test]
+fn a_linked_worktree_never_gets_a_remove_tree_action() {
+    let f = fixture(Policy::SuggestOnly);
+    linked_worktree(&f, "myapp", "myapp-feature");
+    linked_worktree(&f, "other", "proj/feature");
+    let scan = f.scan(30);
+    for name in ["myapp-feature", "proj"] {
+        let found = scan
+            .suggestions
+            .iter()
+            .find(|s| s.subject.path.as_deref() == Some(f.path(name).as_path()))
+            .unwrap_or_else(|| panic!("{name} is a suggestion"));
+        assert_eq!(found.reason, Reason::LinkedWorktree, "{name}");
+        assert_eq!(found.action, None, "{name}");
+        assert!(found.hint.is_some(), "{name}");
+    }
+}
+
+#[test]
+fn a_build_output_root_keeps_build_output_with_a_repository_in_it() {
+    let f = fixture(Policy::BuildOutput);
+    f.file("myapp/node_modules/.package-lock.json", b"{}");
+    f.git_repo("myapp/node_modules/@scope/dep", NETWORK_REMOTE);
+    f.file("cache/CACHEDIR.TAG", TAG);
+    f.git_repo("cache/a/b/repo", NETWORK_REMOTE);
+    let scan = f.scan(30);
+    assert!(scan.automatic.is_empty(), "{:?}", scan.automatic);
+    for path in ["myapp/node_modules", "cache"] {
+        assert_eq!(
+            scan.suggestion(&f.path(path)),
+            Some((Class::GitRepository, Reason::GitRepository)),
+            "{path}"
+        );
+    }
+    assert!(scan.suggestion(&f.path("myapp")).is_none());
+}
+
+#[test]
+fn a_worktrees_root_keeps_build_output_with_a_repository_in_it() {
+    let f = fixture(Policy::Worktrees);
+    linked_worktree(&f, "myapp/main", "myapp/feature-a");
+    f.file("myapp/feature-a/node_modules/.package-lock.json", b"{}");
+    f.git_repo("myapp/feature-a/node_modules/@scope/dep", "[core]\n");
+    let scan = f.scan(30);
+    assert!(scan.automatic.is_empty(), "{:?}", scan.automatic);
+    assert_eq!(
+        scan.suggestion(&f.path("myapp/feature-a/node_modules")),
+        Some((Class::GitRepository, Reason::NoRemote))
+    );
+    assert_eq!(scan.worktrees.len(), 1);
 }
 
 #[test]
@@ -672,6 +821,44 @@ fn a_standing_remove_rule_removes_similar_items_after_the_class_age() {
         scan.suggestion(&f.path("other")),
         Some((Class::WorkFiles, Reason::WorkFiles)),
         "another reason is not similar"
+    );
+}
+
+#[test]
+fn a_standing_remove_rule_never_removes_a_git_repository() {
+    let mut f = fixture(Policy::All);
+    f.git_repo("clone", NETWORK_REMOTE);
+    f.git_repo("no-remote", "[core]\n");
+    linked_worktree(&f, "myapp", "proj/feature");
+    for (class, reason) in [
+        (Class::Unknown, Reason::SmallUnknown),
+        (Class::GitRepository, Reason::GitRepository),
+        (Class::GitRepository, Reason::NoRemote),
+        (Class::GitRepository, Reason::LinkedWorktree),
+        (Class::GitRepository, Reason::MainRepository),
+    ] {
+        f.config.standing_rules.push(StandingRule::new(
+            Decision::Remove,
+            f.path(""),
+            class,
+            reason,
+            Timestamp::now(),
+        ));
+    }
+    let scan = f.scan(60);
+    assert!(scan.automatic.is_empty(), "{:?}", scan.automatic);
+    let reasons: Vec<_> = ["clone", "no-remote", "proj", "myapp"]
+        .into_iter()
+        .map(|name| scan.suggestion(&f.path(name)))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            Some((Class::GitRepository, Reason::GitRepository)),
+            Some((Class::GitRepository, Reason::NoRemote)),
+            Some((Class::GitRepository, Reason::LinkedWorktree)),
+            Some((Class::GitRepository, Reason::MainRepository)),
+        ]
     );
 }
 
@@ -841,17 +1028,18 @@ fn a_worktree_that_the_worktree_module_cannot_read_gets_the_item_rules() {
     f.unreadable_worktrees.insert(f.path("tmpk2j4h1x9"));
     let scan = f.scan(30);
     assert!(scan.worktrees.is_empty());
-    // The temporary name is not a proof for a worktree: it is a suggestion,
-    // and the build output in it goes as usual.
+    // The temporary name is not a proof for a worktree. It is a suggestion
+    // that only git removes, and the build output in it goes as usual.
     assert_eq!(scan.automatic_paths(), vec![f.path("tmpk2j4h1x9/target")]);
     assert_eq!(
         scan.suggestion(&f.path("tmpk2j4h1x9")),
-        Some((Class::Unknown, Reason::SmallUnknown))
+        Some((Class::GitRepository, Reason::LinkedWorktree))
     );
-    assert!(matches!(
-        f.recheck("tmpk2j4h1x9", 30),
-        Verdict::Suggestion(_)
-    ));
+    let Verdict::Suggestion(found) = f.recheck("tmpk2j4h1x9", 30) else {
+        panic!("the worktree is a suggestion");
+    };
+    assert_eq!(found.action, None);
+    assert!(found.hint.unwrap().contains("git worktree remove"));
 }
 
 #[test]

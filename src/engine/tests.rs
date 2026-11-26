@@ -717,12 +717,16 @@ fn a_suggestion_with_no_action_is_refused_also_as_a_standing_rule_but_can_be_kep
     fs::write(w.path("tmp/feature-d/draft.txt"), "work").unwrap();
     w.run("harava scan").unwrap();
     let id = suggestion_id(&w, "feature-d");
-    for line in [
-        format!("harava remove {id}"),
-        format!("harava remove --standing {id}"),
-    ] {
+    let error = w.run(&format!("harava remove {id}")).unwrap_err();
+    assert!(
+        error.to_string().contains("commit or discard the changes"),
+        "{error}"
+    );
+    // A person decides about each worktree, thus it has no standing rule.
+    for decision in ["remove", "keep"] {
+        let line = format!("harava {decision} --standing {id}");
         let error = w.run(&line).unwrap_err().to_string();
-        assert!(error.contains("commit or discard the changes"), "{error}");
+        assert!(error.contains("cannot have a standing rule"), "{error}");
     }
     assert!(
         Config::load(&w.ctx.paths)
@@ -731,8 +735,10 @@ fn a_suggestion_with_no_action_is_refused_also_as_a_standing_rule_but_can_be_kep
             .is_empty()
     );
     assert!(w.exists("tmp/feature-d/draft.txt"));
-    w.run(&format!("harava keep --standing {id}")).unwrap();
-    assert_eq!(Config::load(&w.ctx.paths).unwrap().standing_rules.len(), 1);
+    w.run(&format!("harava keep {id}")).unwrap();
+    let keeps = state::load_keeps(&w.ctx.paths, w.ctx.now).unwrap();
+    assert_eq!(keeps.len(), 1);
+    assert_eq!(keeps[0].id.to_string(), id);
 }
 
 #[test]

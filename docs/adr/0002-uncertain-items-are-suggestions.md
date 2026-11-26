@@ -7,8 +7,8 @@ A removal is final, and a developer directory can contain work that exists nowhe
 ## Decision
 
 - Only these proofs allow an automatic removal, and only when the item is older than the age limit of its class (the Go build cache has a size limit instead):
-  - A content signature of build output or a cache, for example a `CACHEDIR.TAG` file with the correct header, a `pyvenv.cfg` with the venv layout, or the `README` of the Go build cache. harava removes only the directory that has the signature, not the item that contains it.
-  - A name that a temporary-file program makes: `tmp` followed by 8 characters from `[a-z0-9_]` (Python `tempfile`), `pytest-of-*`, `container_images_storage*` or `buildah-cache-*`. The pattern must match the full name of a top-level item.
+  - A content signature of build output or a cache, for example a `CACHEDIR.TAG` file with the correct header, a `pyvenv.cfg` with the venv layout, or the `README` of the Go build cache. harava removes only the directory that has the signature, not the item that contains it. A signature does not apply when the directory, or a directory below it, holds a git repository, a bare repository or a linked worktree.
+  - A name that a temporary-file program makes: `tmp` followed by 8 characters from `[a-z0-9_]` (Python `tempfile`), `pytest-of-*`, `container_images_storage*` or `buildah-cache-*`. The pattern must match the full name of a top-level item. The proof does not apply when the item holds a git repository, a bare repository or a linked worktree: then the item is a suggestion.
   - The layout of a model download cache: a Hugging Face cache directory `models--*` with `snapshots/`, or a hauler store next to the hauler manifest that can fill it again. harava removes only the cache directory.
   - A merged pull request of a worktree (ADR 0004).
   - A container image that is dangling, or that no container uses and that has a registry digest, so that it can be pulled again.

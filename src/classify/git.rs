@@ -24,6 +24,10 @@ pub enum Remotes {
 pub struct Repository {
     /// Linked worktrees use this repository: it holds their commits.
     pub main_repository: bool,
+    /// The directory is a linked worktree: its git directory has a
+    /// `commondir` file. A submodule has a `.git` file too, but no
+    /// `commondir`.
+    pub linked_worktree: bool,
     /// `None` when the config cannot be read.
     pub remotes: Option<Remotes>,
 }
@@ -47,17 +51,20 @@ pub fn examine(dir: &DirVisit<'_>) -> Option<Repository> {
         let git_dir = dir.path.join(".git");
         return Some(Repository {
             main_repository: has_entries(&git_dir.join("worktrees")),
+            linked_worktree: false,
             remotes: remotes(&git_dir.join("config")),
         });
     }
     if let Some(gitdir) = linked_worktree_gitdir(dir) {
         return Some(Repository {
             main_repository: false,
+            linked_worktree: fs::symlink_metadata(gitdir.join("commondir")).is_ok(),
             remotes: remotes(&common_dir(&gitdir).join("config")),
         });
     }
     is_bare_repository(dir).then(|| Repository {
         main_repository: has_entries(&dir.path.join("worktrees")),
+        linked_worktree: false,
         remotes: remotes(&dir.path.join("config")),
     })
 }

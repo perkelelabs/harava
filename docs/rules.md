@@ -82,15 +82,18 @@ A linked worktree is a directory with a `.git` file that starts with `gitdir:`.
 
 The worktree module removes the worktree or makes a suggestion ([worktrees.md](worktrees.md)). The classifier applies the build output rules to the worktree as usual.
 
+In the other cases, the worktree module does not decide about a linked worktree: a top-level linked worktree in a `suggest-only` root, and a linked worktree below the top level of an item in an `all` or `suggest-only` root. Then the item is a suggestion with the reason `linked_worktree` (see "Suggestion conditions"). The suggestion has no action, only a hint: remove the worktree with `git worktree remove`, because `git` refuses when the worktree has work in it.
+
 ### 3. Proofs
 
 A proof is a temporary name, a content signature or a model download cache. A name pattern alone is never a proof. The only exception is the temporary names below.
 
-- harava searches for signatures in the item and in the four directory levels below it. It does not search below a directory that has a signature.
+- harava searches for signatures in the item and in the four directory levels below it. It does not search for signatures below a directory that has a signature.
+- Below a directory with a signature, harava searches only for git repositories, in the four directory levels below that directory. A git repository (a `.git` entry or a bare repository) or a linked worktree there makes the directory a suggestion with the class `git_repository`, not a removal. The reason comes from the repository, as in "Suggestion conditions". For example, a `node_modules` with a dependency that is a git checkout is a suggestion.
 - A signature proves only the directory that has it, never its parent.
 - A directory that is a git repository never has a signature: it has a `.git` entry, or it is a bare repository (`HEAD`, `objects/` and `refs/`). A directory with such a repository directly in it also has no signature. Thus a `CACHEDIR.TAG` in a source directory cannot remove the source.
 - When a proof applies to the top-level item, harava removes the whole item. When a proof applies to a directory in the item, harava removes only that directory.
-- harava never removes the main repository of linked worktrees automatically, also when it has a temporary name. Its `.git` directory holds the commits of the worktrees. harava removes the build output in it as usual.
+- harava never removes the main repository of linked worktrees automatically, also when it has a temporary name or a signature. Its `.git` directory holds the commits of the worktrees. harava removes the build output next to it as usual.
 
 When a proof applies:
 
@@ -111,6 +114,7 @@ When a proof applies:
 - The pattern must match the full name. The case of the letters must be the same.
 - Only a top-level item can have this proof. A file can have it too.
 - The reason is `temp_name`, the class is `temporary`, and the age limit is `age_days.temporary` (1 day).
+- The proof does not apply when harava finds a git repository, a bare repository or a linked worktree in the item (the search is the same as for the suggestion conditions). Then the item is a suggestion with the class `git_repository`. Logs and scripts do not stop the proof.
 - harava removes `container_images_storage*` and `buildah-cache-*` with `podman unshare` (action `podman_unshare_rm`), because a subuid can own files in them (see [containers.md](containers.md)). When harava cannot read a part of them, their age is unknown, and they are suggestions.
 
 #### Signatures
@@ -153,8 +157,10 @@ An item with no proof is a suggestion when it is older than `age_days.suggestion
 | Reason | Class | Condition |
 |---|---|---|
 | `main_repository` | `git_repository` | The item contains the main repository of linked worktrees: its `.git/worktrees/` directory is not empty. |
+| `linked_worktree` | `git_repository` | The item is or contains a linked worktree, and the worktree module does not decide about it (see "Linked worktrees"). The suggestion has no action. |
 | `no_remote` | `git_repository` | A git repository in the item has no remote. |
 | `local_remote` | `git_repository` | All remotes of a git repository in the item are paths on this machine or `file:` URLs. |
+| `git_repository` | `git_repository` | The item contains a git repository with a remote on the network, or a `.git` entry that harava cannot read. A remote does not tell that all commits are pushed. |
 | `work_files` | `work_files` | The item has logs, results or scripts: `*.log`, `*.csv`, `*.sh`, or `*.json` with `result` in the name. |
 | `model_files_outside_cache` | `model_files` | The item has model files: `*.safetensors`, `*.gguf`, `*.onnx` or `*.tar.zst`. |
 | `in_place_venv` | `build_output` | The item is a Python venv with other files in it. |
@@ -163,9 +169,10 @@ An item with no proof is a suggestion when it is older than `age_days.suggestion
 | `large_unknown` | `unknown` | The item is `unknown_size_limit` (100M) or larger. |
 | `small_unknown` | `unknown` | All other items. |
 
-- harava searches for git repositories, work files and model files in the item and in the four directory levels below it. It does not search in a directory that has a signature. The case of the letters in a file name is not important. A top-level file can also be a work file or a model file.
+- harava searches for git repositories, work files and model files in the item and in the four directory levels below it. It does not search for work files and model files in a directory that has a signature, but it searches for git repositories there (see "Proofs"). The case of the letters in a file name is not important. A top-level file can also be a work file or a model file.
 - The size of a suggestion does not include the directories in it that harava removes automatically. For example, `myapp/` is 2G and harava removes `myapp/target/` (1.5G). Then the suggestion `myapp` shows 0.5G.
 - Similar suggestions make a group: they have the same parent directory, the same class and the same reason. A group has two or more members. A person can apply one decision to the group (see [status.md](status.md)).
+- Suggestions of the classes `git_repository` and `worktree` do not make groups, and their `group_decision` is `false`. A git repository and a worktree can hold commits that exist nowhere else, thus a person decides about each one.
 
 ### Standing rules
 
@@ -182,7 +189,8 @@ A person makes a standing rule from a suggestion or a group (`harava remove --st
 | All other classes | `age_days.unknown` (14 days) |
 
 - An item that is older than `age_days.suggestion` but newer than this limit stays a suggestion.
-- A standing "remove" rule does not remove an item in a `suggest-only` root, an item with the reason `main_repository`, or an item with an unknown age.
+- A standing "remove" rule does not remove an item in a `suggest-only` root, an item of the class `git_repository`, an item with the reason `age_unknown`, or an item with an unknown age.
+- harava refuses a standing rule for the classes `git_repository` and `worktree`.
 
 ## Root policies
 
@@ -196,7 +204,7 @@ A person makes a standing rule from a suggestion or a group (`harava remove --st
 | Item suggestions | yes | no | no | yes |
 | Default build output age | 3 days | 7 days | 7 days | 7 days |
 
-- A `build-output` root and a `worktrees` root give no item suggestions. They give only the build output, and an `age_unknown` suggestion for a directory with a build output signature whose age is unknown. Thus an old source project in a source root is not a suggestion.
+- A `build-output` root and a `worktrees` root give no item suggestions. They give only the build output, and a suggestion for a directory with a build output signature whose age is unknown (`age_unknown`) or that holds a git repository (class `git_repository`). Thus an old source project in a source root is not a suggestion.
 - In a `worktrees` root, harava does not remove build output outside a worktree, for example in the main checkout. harava examines the processes and the container mounts for each worktree, so that a process in one worktree does not keep the other worktrees.
 - In a `suggest-only` root, harava removes nothing automatically. A top-level item with a proof is a suggestion with the class of the proof and the reason `old`. A proof in a directory below the top-level item has no effect, and the item gets the usual suggestion reason.
 

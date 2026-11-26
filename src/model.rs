@@ -110,6 +110,8 @@ pub enum Reason {
     PullRequestUnknown,
     MergedOtherHead,
     MainRepository,
+    LinkedWorktree,
+    GitRepository,
     AgeUnknown,
     NoSignature,
     InPlaceVenv,
@@ -145,6 +147,8 @@ impl Reason {
             | PullRequestUnknown
             | MergedOtherHead
             | MainRepository
+            | LinkedWorktree
+            | GitRepository
             | AgeUnknown
             | NoSignature
             | InPlaceVenv
@@ -203,6 +207,8 @@ impl Reason {
             PullRequestUnknown => "pull request state is unknown",
             MergedOtherHead => "pull request is merged with another head commit",
             MainRepository => "main repository of linked worktrees",
+            LinkedWorktree => "is or holds a linked git worktree",
+            GitRepository => "holds a git repository",
             AgeUnknown => "a part cannot be read, the age is unknown",
             NoSignature => "looks like build output, but has no signature",
             InPlaceVenv => "virtual environment next to other files",
@@ -231,6 +237,13 @@ pub enum Trigger {
 pub enum Decision {
     Remove,
     Keep,
+}
+
+/// True when a person can make a standing rule or a group decision for
+/// suggestions of this class. A git repository and a worktree can hold
+/// commits that exist nowhere else, thus a person decides about each one.
+pub fn standing_rule_allowed(class: Class) -> bool {
+    !matches!(class, Class::GitRepository | Class::Worktree)
 }
 
 /// A stable ID for a suggestion, a group or a plan entry: 16 hex characters.
@@ -523,7 +536,8 @@ pub struct Suggestion {
     /// Whole days since `newest_change`, at the time of the output.
     pub age_days: Option<u64>,
     /// A person can apply one decision to similar suggestions (same parent
-    /// directory, class and reason), one time or as a standing rule.
+    /// directory, class and reason), one time or as a standing rule. Always
+    /// `false` for a class that [`standing_rule_allowed`] refuses.
     pub group_decision: bool,
     /// What `remove` runs. `None` for a group, and when harava does not
     /// remove the item itself (then `hint` tells what to do).
@@ -544,7 +558,7 @@ impl Suggestion {
     ) -> Self {
         Self {
             age_days: age_days(subject.newest_change, now),
-            group_decision: subject.path.is_some(),
+            group_decision: subject.path.is_some() && standing_rule_allowed(class),
             subject,
             kind: SuggestionKind::Item,
             class,
@@ -818,6 +832,37 @@ mod tests {
         assert_eq!(age_days(Some(time("2026-11-19T13:00:00Z")), now), Some(6));
         assert_eq!(age_days(Some(time("2026-11-27T00:00:00Z")), now), Some(0));
         assert_eq!(age_days(None, now), None);
+    }
+
+    #[test]
+    fn git_repositories_and_worktrees_have_no_group_decision() {
+        let now = time("2026-11-26T12:00:00Z");
+        for class in [Class::GitRepository, Class::Worktree] {
+            assert!(!standing_rule_allowed(class));
+            let mut item = suggestion("/h/tmp/a1", 1, None, Reason::NoRemote);
+            item = Suggestion::item(item.subject, class, item.reason, None, now);
+            assert!(!item.group_decision, "{class:?}");
+        }
+        assert!(standing_rule_allowed(Class::Unknown));
+        let two = vec![
+            Suggestion::item(
+                suggestion("/h/tmp/r1", 1, None, Reason::NoRemote).subject,
+                Class::GitRepository,
+                Reason::NoRemote,
+                None,
+                now,
+            ),
+            Suggestion::item(
+                suggestion("/h/tmp/r2", 1, None, Reason::NoRemote).subject,
+                Class::GitRepository,
+                Reason::NoRemote,
+                None,
+                now,
+            ),
+        ];
+        let rows = group_suggestions(two, now);
+        assert_eq!(rows.len(), 2, "each repository is decided alone");
+        assert!(rows.iter().all(|row| row.kind == SuggestionKind::Item));
     }
 
     #[test]

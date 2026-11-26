@@ -31,7 +31,7 @@ use crate::config::{self as config_file, Config, Policy, Root, StandingRule};
 use crate::engine::{self, Checked, Engine, Outcome, Summary};
 use crate::fsops::{self, DiskSpace, MountTable};
 use crate::model::{
-    Decision, DiskState, HistoryEntry, ItemId, Mode, Plan, PlanEntry, Reason, Suggestion,
+    self, Decision, DiskState, HistoryEntry, ItemId, Mode, Plan, PlanEntry, Reason, Suggestion,
     SuggestionKind, Trigger, UsageEntry,
 };
 use crate::paths::Paths;
@@ -323,6 +323,9 @@ pub fn remove(ctx: &Context, args: &RemoveArgs, out: &mut dyn Write) -> anyhow::
         .iter()
         .map(|id| scan.item(id).cloned())
         .collect::<anyhow::Result<Vec<Suggestion>>>()?;
+    if let Some(id) = args.standing.as_deref() {
+        refuse_standing_rule(ctx, &scan, id, Decision::Remove)?;
+    }
     for item in &items {
         refuse_without_action(ctx, item)?;
     }
@@ -401,6 +404,32 @@ fn refuse_without_action(ctx: &Context, item: &Suggestion) -> anyhow::Result<()>
         );
     }
     bail!("harava does not remove {place}: {hint}")
+}
+
+/// Refuses a standing rule for a git repository or a worktree: a person
+/// decides about each one (ADR 0002). An unknown ID gets its error from
+/// [`LastScan::standing_rule`].
+fn refuse_standing_rule(
+    ctx: &Context,
+    scan: &LastScan,
+    id: &str,
+    decision: Decision,
+) -> anyhow::Result<()> {
+    match scan.find(id) {
+        Some(found) if !model::standing_rule_allowed(found.class) => {
+            let place = place(
+                &ctx.paths,
+                found.subject.path.as_deref(),
+                &found.subject.name,
+            );
+            bail!(
+                "{place} cannot have a standing rule: a person decides about each git \
+                 repository and each worktree. Use harava {} <ID> for it",
+                code(decision)
+            )
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Writes the suggestions, the reclaimable bytes and the usage summary of a
@@ -656,6 +685,9 @@ pub fn keep(ctx: &Context, args: &KeepArgs, out: &mut dyn Write) -> anyhow::Resu
         .iter()
         .map(|id| scan.item(id))
         .collect::<anyhow::Result<Vec<&Suggestion>>>()?;
+    if let Some(id) = args.standing.as_deref() {
+        refuse_standing_rule(ctx, &scan, id, Decision::Keep)?;
+    }
     let rule = args
         .standing
         .as_deref()
