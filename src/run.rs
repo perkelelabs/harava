@@ -6,10 +6,14 @@
 
 use std::ffi::OsString;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process_group};
 
 /// The git variables that select one repository, as `git rev-parse
 /// --local-env-vars` lists them. A command inherits none of them. Thus,
@@ -58,8 +62,15 @@ impl Runner {
 
     /// Runs the command and returns its output, also when the exit status is
     /// not zero. Standard input is empty.
+    ///
+    /// The command runs in a new process group. At the timeout, harava kills
+    /// the whole group, so that no child of the command runs on. The timeout
+    /// also covers the output: when a child keeps the output open after the
+    /// command stopped, the run ends at the timeout. The new group also
+    /// means that Ctrl+C in a terminal does not stop the command.
     pub fn run(&self, cmd: &Cmd) -> Result<Output, RunError> {
         let mut command = self.command(cmd);
+        let deadline = cmd.timeout.map(|timeout| Instant::now() + timeout);
         let mut child = spawn(&mut command).map_err(|source| match source.kind() {
             std::io::ErrorKind::NotFound => RunError::NotFound(cmd.program.clone()),
             _ => RunError::Spawn {
@@ -67,22 +78,34 @@ impl Runner {
                 source,
             },
         })?;
-        let stdout = read_in_thread(child.stdout.take());
-        let stderr = read_in_thread(child.stderr.take());
-        let status = wait(&mut child, cmd.timeout).map_err(|source| RunError::Spawn {
+        let group = Pid::from_child(&child);
+        let (sender, receiver) = mpsc::channel();
+        read_in_thread(Stream::Stdout, child.stdout.take(), sender.clone());
+        read_in_thread(Stream::Stderr, child.stderr.take(), sender);
+        let timed_out = || {
+            // The group can still have members after the command stopped.
+            let _ = kill_process_group(group, Signal::KILL);
+            RunError::TimedOut {
+                command: cmd.display(),
+                after: cmd.timeout.unwrap_or_default(),
+            }
+        };
+        let status = wait(&mut child, deadline).map_err(|source| RunError::Spawn {
             command: cmd.display(),
             source,
         })?;
         let Some(status) = status else {
-            return Err(RunError::TimedOut {
-                command: cmd.display(),
-                after: cmd.timeout.unwrap_or_default(),
-            });
+            let error = timed_out();
+            let _ = child.wait();
+            return Err(error);
+        };
+        let Some((stdout, stderr)) = collect(&receiver, deadline) else {
+            return Err(timed_out());
         };
         Ok(Output {
             code: status.code(),
-            stdout: stdout.join().unwrap_or_default(),
-            stderr: stderr.join().unwrap_or_default(),
+            stdout,
+            stderr,
         })
     }
 
@@ -97,7 +120,11 @@ impl Runner {
             .envs(cmd.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .process_group(0);
+        for key in &cmd.env_remove {
+            command.env_remove(key);
+        }
         if let Some(dir) = &cmd.dir {
             command.current_dir(dir);
         }
@@ -138,33 +165,65 @@ fn spawn(command: &mut Command) -> std::io::Result<Child> {
     }
 }
 
-fn read_in_thread(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String> {
+#[derive(Debug, Clone, Copy)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
+/// Reads a pipe to its end in a thread, and sends the text. The thread is
+/// not joined: when a child of the command keeps the pipe open, the thread
+/// waits until that child stops, and the run does not wait for it.
+fn read_in_thread(
+    stream: Stream,
+    pipe: Option<impl Read + Send + 'static>,
+    sender: Sender<(Stream, String)>,
+) {
     thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
             let _ = pipe.read_to_end(&mut bytes);
         }
-        String::from_utf8_lossy(&bytes).into_owned()
-    })
+        let _ = sender.send((stream, String::from_utf8_lossy(&bytes).into_owned()));
+    });
 }
 
-/// Waits for the child. Returns `None` when the timeout ends first; then the
-/// child is killed.
+/// The standard output and the standard error. `None` when the deadline
+/// ends first.
+fn collect(
+    receiver: &Receiver<(Stream, String)>,
+    deadline: Option<Instant>,
+) -> Option<(String, String)> {
+    let (mut stdout, mut stderr) = (None, None);
+    while stdout.is_none() || stderr.is_none() {
+        let received = match deadline {
+            Some(deadline) => receiver
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .ok()?,
+            None => receiver.recv().ok()?,
+        };
+        match received {
+            (Stream::Stdout, text) => stdout = Some(text),
+            (Stream::Stderr, text) => stderr = Some(text),
+        }
+    }
+    stdout.zip(stderr)
+}
+
+/// Waits for the child. Returns `None` when the deadline ends first. The
+/// caller then kills the process group.
 fn wait(
     child: &mut Child,
-    timeout: Option<Duration>,
+    deadline: Option<Instant>,
 ) -> std::io::Result<Option<std::process::ExitStatus>> {
-    let Some(timeout) = timeout else {
+    let Some(deadline) = deadline else {
         return child.wait().map(Some);
     };
-    let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
             return Ok(None);
         }
         thread::sleep(Duration::from_millis(20));
@@ -178,6 +237,7 @@ pub struct Cmd {
     args: Vec<OsString>,
     dir: Option<PathBuf>,
     env: Vec<(OsString, OsString)>,
+    env_remove: Vec<OsString>,
     timeout: Option<Duration>,
 }
 
@@ -188,6 +248,7 @@ impl Cmd {
             args: Vec::new(),
             dir: None,
             env: Vec::new(),
+            env_remove: Vec::new(),
             timeout: None,
         }
     }
@@ -211,6 +272,13 @@ impl Cmd {
     /// `GH_TOKEN`.
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.env.push((key.into(), value.into()));
+        self
+    }
+
+    /// Removes an environment variable for this command only, also when
+    /// harava has it or a runner sets it.
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.env_remove.push(key.into());
         self
     }
 
@@ -329,11 +397,86 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_variable_does_not_go_to_the_command() {
+        let dir = exec_tempdir();
+        write_script(
+            dir.path(),
+            "show",
+            "echo \"host=${CONTAINER_HOST-unset}\"\n",
+        );
+        let runner = Runner::new()
+            .with_path(dir.path())
+            .with_env("CONTAINER_HOST", "ssh://example.invalid/run/podman.sock");
+        let cmd = Cmd::new("show").env_remove("CONTAINER_HOST");
+        assert_eq!(runner.run_ok(&cmd).unwrap(), "host=unset\n");
+    }
+
+    #[test]
     fn a_missing_command_is_not_found() {
         let dir = exec_tempdir();
         let runner = Runner::new().with_path(dir.path());
         let error = runner.run(&Cmd::new("podman")).unwrap_err();
         assert!(matches!(error, RunError::NotFound(_)), "{error}");
+    }
+
+    /// True when the process does not run any more: it is gone, or it is a
+    /// zombie that waits for its parent.
+    fn is_stopped(pid: &str) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let stopped = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(stat) => stat.rsplit(") ").next().is_some_and(|s| s.starts_with('Z')),
+                Err(_) => true,
+            };
+            if stopped || Instant::now() >= deadline {
+                return stopped;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn the_timeout_kills_the_children_of_the_command_too() {
+        let dir = exec_tempdir();
+        let pid_file = dir.path().join("grandchild");
+        write_script(
+            dir.path(),
+            "spawner",
+            &format!(
+                "sleep 5 &\necho $! > '{}'\nexec sleep 5\n",
+                pid_file.display()
+            ),
+        );
+        let runner = Runner::new().with_path(format!("{}:/usr/bin:/bin", dir.path().display()));
+        let started = Instant::now();
+        let error = runner
+            .run(&Cmd::new("spawner").timeout(Duration::from_millis(300)))
+            .unwrap_err();
+        assert!(matches!(error, RunError::TimedOut { .. }), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(is_stopped(pid.trim()), "the grandchild {pid} runs on");
+    }
+
+    #[test]
+    fn output_that_a_child_keeps_open_after_the_exit_ends_at_the_timeout() {
+        let dir = exec_tempdir();
+        write_script(dir.path(), "leaves", "sleep 5 &\necho done\n");
+        let runner = Runner::new().with_path(format!("{}:/usr/bin:/bin", dir.path().display()));
+        let started = Instant::now();
+        let error = runner
+            .run(&Cmd::new("leaves").timeout(Duration::from_millis(300)))
+            .unwrap_err();
+        assert!(matches!(error, RunError::TimedOut { .. }), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
