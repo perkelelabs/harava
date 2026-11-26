@@ -6,8 +6,12 @@
 #   calls.log   one line for each call, with the arguments
 #   scenario    the name of a file in fixtures/scenarios/ without .jq, or
 #               "error": then each command fails. Default: ok
-#   config.json the config; `config set` changes it. A copy of
-#               fixtures/config.json at the first call.
+#   plan_id     when it exists, the ID of the pending plan. It replaces the
+#               ID of fixtures/pending.json, as a new dry run does.
+#   busy        when it exists, the commands that take the run lock fail, as
+#               when the timer runs a long clean.
+#   config.json the config; `config set` and `root add|remove` change it. A
+#               copy of fixtures/config.json at the first call.
 set -euo pipefail
 
 fixtures="$(dirname "$(readlink -f "$0")")/fixtures"
@@ -23,8 +27,23 @@ if [[ $scenario == error ]]; then
   exit 1
 fi
 
+if [[ -f $state/busy ]] &&
+  [[ " scan clean approve remove keep unkeep " == *" ${1:-} "* || "${1:-} ${2:-}" == "rule cancel" ]]; then
+  echo "another harava run is active" >&2
+  exit 1
+fi
+
 # A dotted config key, for example roots.0.policy, as a jq path.
 jq_path='$key | split(".") | map(tonumber? // .)'
+
+plan_id() {
+  /usr/bin/cat "$state/plan_id" 2>/dev/null || jq -r .plan_id "$fixtures/pending.json"
+}
+
+edit_config() {
+  jq "$@" "$config" > "$config.new"
+  mv "$config.new" "$config"
+}
 
 case "${1:-} ${2:-}" in
   "status "*)
@@ -33,7 +52,14 @@ case "${1:-} ${2:-}" in
         '.target_free_percent = $config[0].target_free_percent | .mode = $config[0].mode'
     ;;
   "pending --json")
-    /usr/bin/cat "$fixtures/pending.json"
+    jq --arg id "$(plan_id)" '.plan_id = $id' "$fixtures/pending.json"
+    ;;
+  "approve "*)
+    # approve --plan ID [--apply]
+    if [[ ${2:-} != --plan || ${3:-} != "$(plan_id)" ]]; then
+      echo "the pending plan is $(plan_id), not ${3:-}: examine the new list" >&2
+      exit 1
+    fi
     ;;
   "history --json")
     limit=1000000
@@ -45,8 +71,25 @@ case "${1:-} ${2:-}" in
     ;;
   "config set")
     value=$(jq -n --arg value "$4" 'try ($value | fromjson) catch $value')
-    jq --arg key "$3" --argjson value "$value" "setpath($jq_path; \$value)" "$config" > "$config.new"
-    mv "$config.new" "$config"
+    edit_config --arg key "$3" --argjson value "$value" "setpath($jq_path; \$value)"
+    ;;
+  "root add")
+    # root add PATH [--policy POLICY]
+    policy=suggest-only
+    [[ ${4:-} == --policy ]] && policy=$5
+    if jq -e --arg path "$3" 'any(.roots[]; .path == $path)' "$config" > /dev/null; then
+      echo "$3 is a root already" >&2
+      exit 1
+    fi
+    edit_config --arg path "$3" --arg policy "$policy" \
+      '.roots += [{path: $path, policy: $policy, build_output_age_days: null}]'
+    ;;
+  "root remove")
+    if ! jq -e --arg path "$3" 'any(.roots[]; .path == $path)' "$config" > /dev/null; then
+      echo "$3 is not a root" >&2
+      exit 1
+    fi
+    edit_config --arg path "$3" '.roots |= map(select(.path != $path))'
     ;;
   "rule list")
     jq --slurpfile keeps "$fixtures/keeps.json" \
@@ -56,7 +99,7 @@ case "${1:-} ${2:-}" in
     # Long enough for the test to see the spinner.
     sleep 2
     ;;
-  "scan "* | "approve "* | "remove "* | "keep "* | "unkeep "* | "rule cancel" | "pause "* | "resume "*)
+  "scan "* | "remove "* | "keep "* | "unkeep "* | "rule cancel" | "pause "* | "resume "*)
     ;;
   *)
     echo "fake harava: unknown command: $*" >&2

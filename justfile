@@ -39,6 +39,10 @@ ext-pack:
     rm -f target/harava@repo.pet.zip
     cd extension && zip -q -r ../target/harava@repo.pet.zip . -x 'test/*'
 
+# Run the extension tests in an isolated headless GNOME Shell (docs/extension.md).
+ext-test only="": ext-unit ext-pack
+    extension/test/run-shell-test.sh target/harava@repo.pet.zip "{{only}}"
+
 # Install the package to DIR, normally ~/.local/share/gnome-shell/extensions.
 ext-install dir: ext-pack
     rm -rf "{{dir}}/harava@repo.pet"

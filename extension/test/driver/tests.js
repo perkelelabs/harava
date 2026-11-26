@@ -1,0 +1,767 @@
+// The tests of the harava extension in the headless test shell. The driver
+// (extension.js) runs them. A test clicks with the virtual pointer, as a
+// person does, and checks the calls in the log of the fake harava
+// (../fake-harava), the widgets and the notifications. Before each click, a
+// stage pick makes sure that the point is on the widget.
+import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
+import St from 'gi://St';
+
+import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
+import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
+import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
+
+const UUID = 'harava@repo.pet';
+const FAKE = GLib.getenv('HARAVA_FAKE_STATE');
+const TEST_DIR = GLib.getenv('HARAVA_TEST_DIR');
+const HARAVA = `${TEST_DIR}/bin/harava`;
+
+// IDs in fixtures/status.json and fixtures/pending.json.
+const VOLUME = '6f1c2a9e0b7d4e35';
+const GROUP = '3240e10a2d591cd1';
+const MEMBERS = '1a2b3c4d5e6f7081 9e8d7c6b5a4f3021';
+const SCRATCH = '4d3c2b1a09f8e7d6';
+const PLAN = '5e2f8c1a9b7d4630';
+
+// Helpers for time.
+
+function sleep(ms) {
+    return new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+        resolve();
+        return GLib.SOURCE_REMOVE;
+    }));
+}
+
+async function waitFor(what, condition, timeout = 5000, interval = 50) {
+    const end = Date.now() + timeout;
+    for (;;) {
+        const value = condition();
+        if (value)
+            return value;
+        if (Date.now() > end)
+            throw new Error(`timeout: ${what}`);
+        await sleep(interval);
+    }
+}
+
+// The fake harava.
+
+function readFile(path) {
+    try {
+        return new TextDecoder().decode(GLib.file_get_contents(path)[1]);
+    } catch {
+        return '';
+    }
+}
+
+function writeFile(path, text) {
+    GLib.file_set_contents(path, text);
+}
+
+function calls() {
+    return readFile(`${FAKE}/calls.log`).split('\n').filter(line => line);
+}
+
+// The calls that are not `status`.
+function actions() {
+    return calls().filter(line => line !== 'status');
+}
+
+function resetFake(scenario) {
+    for (const name of ['plan_id', 'busy', 'config.json'])
+        GLib.unlink(`${FAKE}/${name}`);
+    writeFile(`${FAKE}/scenario`, scenario);
+}
+
+function setScenario(scenario) {
+    writeFile(`${FAKE}/scenario`, scenario);
+}
+
+function ind() {
+    return Main.panel.statusArea[UUID] ?? null;
+}
+
+// Waits until no status read runs and the log of the fake has no new line
+// for 250 ms.
+async function quiet() {
+    let count = -1;
+    await waitFor('no more harava calls', () => {
+        const now = calls().length;
+        const stable = now === count && (ind()?._refreshing ?? null) === null;
+        count = now;
+        return stable;
+    }, 10000, 250);
+}
+
+async function waitForCall(line) {
+    await waitFor(`the call "harava ${line}"`, () => calls().includes(line));
+    await quiet();
+}
+
+// Helpers for widgets.
+
+function* descendants(actor) {
+    for (const child of actor.get_children()) {
+        yield child;
+        yield* descendants(child);
+    }
+}
+
+function matches(text, pattern) {
+    if (typeof text !== 'string')
+        return false;
+    return typeof pattern === 'string' ? text === pattern : pattern.test(text);
+}
+
+function describe(actor) {
+    if (!actor)
+        return 'nothing';
+    const styleClass = actor.style_class ? `.${actor.style_class.split(' ').join('.')}` : '';
+    return `${actor.constructor.name}${styleClass}`;
+}
+
+function find(root, what, predicate) {
+    for (const actor of descendants(root)) {
+        if (actor.is_mapped() && predicate(actor))
+            return actor;
+    }
+    throw new Error(`not shown: ${what}`);
+}
+
+function isShown(root, predicate) {
+    return [...descendants(root)].some(actor => actor.is_mapped() && predicate(actor));
+}
+
+function isLabel(pattern) {
+    return actor => actor instanceof St.Label && matches(actor.text, pattern);
+}
+
+function isButton(pattern) {
+    return actor => actor instanceof St.Button && (
+        matches(actor.label, pattern) ||
+        matches(actor.accessible_name, pattern) ||
+        [...descendants(actor)].some(isLabel(pattern)));
+}
+
+function findLabel(root, pattern) {
+    return find(root, `the text ${pattern}`, isLabel(pattern));
+}
+
+function findButton(root, pattern) {
+    return find(root, `the button ${pattern}`, isButton(pattern));
+}
+
+function ancestor(actor, predicate) {
+    for (let parent = actor; parent; parent = parent.get_parent()) {
+        if (predicate(parent))
+            return parent;
+    }
+    throw new Error(`no ancestor of ${describe(actor)}`);
+}
+
+// The row of a suggestion or a usage entry, from its name.
+function row(root, name) {
+    return ancestor(findLabel(root, name), actor =>
+        actor.has_style_class_name?.('harava-suggestion') || actor.has_style_class_name?.('harava-usage'));
+}
+
+function panelLabel() {
+    return find(ind(), 'the top bar text', actor =>
+        actor instanceof St.Label && actor.has_style_class_name('harava-panel-label'));
+}
+
+function levelClasses(actor) {
+    return ['harava-warning', 'harava-critical'].filter(name => actor.has_style_class_name(name));
+}
+
+// A click with the virtual pointer in the middle of the widget.
+async function click(driver, actor, what) {
+    for (let parent = actor.get_parent(); parent; parent = parent.get_parent()) {
+        if (parent instanceof St.ScrollView) {
+            ensureActorVisibleInScrollView(parent, actor);
+            await sleep(300);
+            break;
+        }
+    }
+    const [x, y] = actor.get_transformed_position();
+    const [width, height] = actor.get_transformed_size();
+    const px = Math.round(x + width / 2);
+    const py = Math.round(y + height / 2);
+    const target = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, px, py);
+    if (target !== actor && !actor.contains(target))
+        throw new Error(`${what}: the point ${px},${py} is on ${describe(target)}, not on ${describe(actor)}`);
+    driver.pointer.notify_absolute_motion(GLib.get_monotonic_time(), px, py);
+    await sleep(40);
+    driver.pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY,
+        Clutter.ButtonState.PRESSED);
+    await sleep(40);
+    driver.pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY,
+        Clutter.ButtonState.RELEASED);
+    await sleep(250);
+}
+
+// A click on a text: on the reactive widget that holds it.
+async function clickText(driver, root, pattern) {
+    const actor = ancestor(findLabel(root, pattern), parent => parent.reactive);
+    await click(driver, actor, `the text ${pattern}`);
+}
+
+async function clickButton(driver, root, pattern) {
+    await click(driver, findButton(root, pattern), `the button ${pattern}`);
+}
+
+async function openMenu(driver) {
+    const indicator = ind();
+    if (!indicator.menu.isOpen)
+        await click(driver, indicator, 'the top bar button');
+    await waitFor('the menu opens', () => indicator.menu.isOpen);
+    await quiet();
+    return indicator.menu.box;
+}
+
+async function openSubmenu(driver, pattern) {
+    const box = await openMenu(driver);
+    const item = ancestor(findLabel(box, pattern), parent => parent.reactive);
+    if (!item.menu.isOpen) {
+        await click(driver, item, `the submenu ${pattern}`);
+        await waitFor(`the submenu ${pattern} opens`, () => item.menu.isOpen);
+        await sleep(400);
+    }
+    return item.menu.box;
+}
+
+function closeMenu() {
+    const indicator = ind();
+    if (indicator?.menu.isOpen)
+        indicator.menu.close();
+}
+
+// The dialogs of harava. GNOME Shell keeps some dialogs of its own in the
+// same group.
+function dialogs() {
+    return Main.layoutManager.modalDialogGroup.get_children().filter(actor =>
+        actor instanceof ModalDialog.ModalDialog &&
+        [...descendants(actor.dialogLayout)].some(child => child.has_style_class_name?.('harava-dialog')));
+}
+
+function openDialogs() {
+    return dialogs().filter(dialog => dialog.state === ModalDialog.State.OPENED);
+}
+
+async function waitForDialog(what) {
+    return waitFor(`the dialog ${what}`, () => {
+        const open = openDialogs();
+        return open.length === 1 ? open[0] : null;
+    });
+}
+
+function dialogContent(dialog) {
+    const content = [...descendants(dialog)].find(actor => actor instanceof Dialog.MessageDialogContent);
+    return {
+        title: content.title,
+        description: content.description,
+        buttons: dialog.buttonLayout.get_children().map(button => button.label),
+    };
+}
+
+async function choose(driver, dialog, label) {
+    await clickButton(driver, dialog.buttonLayout, label);
+    await waitFor('the dialog closes', () => dialog.state !== ModalDialog.State.OPENED);
+    await sleep(200);
+}
+
+function notifications() {
+    return Main.messageTray.getSources()
+        .filter(source => source.title === 'harava')
+        .flatMap(source => source.notifications);
+}
+
+function prefsWindow() {
+    return global.get_window_actors().map(actor => actor.meta_window)
+        .find(window => window.get_title() === 'harava') ?? null;
+}
+
+async function shot(driver, name, actor) {
+    const [x, y] = actor.get_transformed_position();
+    const [width, height] = actor.get_transformed_size();
+    await driver.screenshot(name, [x, y, width, height]);
+}
+
+function expect(what, actual, expected) {
+    const a = JSON.stringify(actual);
+    const e = JSON.stringify(expected);
+    if (a !== e)
+        throw new Error(`${what}: expected ${e}, got ${a}`);
+}
+
+function expectTrue(what, value) {
+    expect(what, Boolean(value), true);
+}
+
+function extensionState() {
+    return Main.extensionManager.lookup(UUID)?.state;
+}
+
+async function setEnabled(enabled) {
+    if (enabled)
+        Main.extensionManager.enableExtension(UUID);
+    else
+        Main.extensionManager.disableExtension(UUID);
+    const state = enabled ? ExtensionState.ACTIVE : ExtensionState.INACTIVE;
+    await waitFor(`the extension state ${state}`, () => extensionState() === state);
+    await sleep(200);
+}
+
+// Before each test: no dialog, no menu, the extension active, the scenario
+// "ok", one status read as the base line, and an empty log.
+async function setUp(driver) {
+    for (const dialog of dialogs())
+        dialog.close();
+    closeMenu();
+    if (extensionState() !== ExtensionState.ACTIVE)
+        await setEnabled(true);
+    resetFake('ok');
+    await waitFor('the indicator', () => ind());
+    await ind().refresh();
+    await quiet();
+    writeFile(`${FAKE}/calls.log`, '');
+    driver.fileManagerCalls.length = 0;
+    await waitFor('no dialog', () => dialogs().length === 0);
+}
+
+async function tearDown() {
+    if (GLib.file_test(`${HARAVA}.off`, GLib.FileTest.EXISTS))
+        GLib.rename(`${HARAVA}.off`, HARAVA);
+    const window = prefsWindow();
+    if (window) {
+        window.delete(global.get_current_time());
+        await waitFor('the preferences window closes', () => prefsWindow() === null);
+    }
+}
+
+const TESTS = [
+    ['the extension is active with no error', () => {
+        const extension = Main.extensionManager.lookup(UUID);
+        expect('state', extension.state, ExtensionState.ACTIVE);
+        expect('error', extension.error ?? '', '');
+        expectTrue('the indicator is in the top bar', ind());
+    }],
+
+    ['the top bar shows the free space percentage', () => {
+        expect('text', panelLabel().text, '31%');
+        expect('level classes', levelClasses(panelLabel()), []);
+    }],
+
+    ['a click on the top bar button opens the menu and reads the status', async driver => {
+        const box = await openMenu(driver);
+        expectTrue('a status read', calls().includes('status'));
+        for (const text of ['harava', 'dry run', '620 GB free of 2.0 TB', '31%',
+            'Keep 15% free · 300 GB', 'FREED TODAY', 'TOTAL FREED', 'RECLAIMABLE',
+            'Suggested removals: 13 GB in 3 places', 'Where is the rest? 185 GB in 4 places',
+            'RECENT ACTIVITY'])
+            findLabel(box, text);
+        expect('recent rows', [...descendants(box)].filter(actor =>
+            actor.is_mapped() && actor.has_style_class_name?.('harava-recent')).length, 4);
+        expect('no status card', isShown(box, isLabel(/^Below target|^Paused/)), false);
+        expect('no dry run card', isShown(box, isLabel(/^Dry run:/)), false);
+        await shot(driver, 'menu-ok', ind().menu.actor);
+    }],
+
+    ['Clean now runs clean and shows the spinner until it stops', async driver => {
+        const box = await openMenu(driver);
+        await clickButton(driver, box, 'Clean now');
+        await waitFor('the call clean', () => calls().includes('clean'));
+        findLabel(box, 'Cleaning');
+        expectTrue('the spinner shows', ind()._spinner.visible);
+        expect('the button is not reactive', ind()._cleanButton.reactive, false);
+        await waitFor('the end of clean', () => isShown(box, isLabel('Clean now')), 6000);
+        await quiet();
+        expect('the spinner is hidden', ind()._spinner.visible, false);
+        expect('calls', calls(), ['status', 'clean', 'status']);
+    }],
+
+    ['Remove all of a group asks, then removes the shown members one time', async driver => {
+        const submenu = await openSubmenu(driver, /^Suggested removals/);
+        await shot(driver, 'menu-suggestions', ind().menu.actor);
+        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Remove all 2');
+        const dialog = await waitForDialog('remove the group');
+        await shot(driver, 'dialog-remove-group', dialog.dialogLayout);
+        const content = dialogContent(dialog);
+        expect('title', content.title, 'Remove 2 similar items, 4.4 GB?');
+        expect('buttons', content.buttons, ['Cancel', 'Remove these 2', 'Remove now and later']);
+        findLabel(dialog, 'myapp-data');
+        findLabel(dialog, 'myapp-logs');
+        await choose(driver, dialog, 'Remove these 2');
+        await waitForCall(`remove ${MEMBERS}`);
+        expect('actions', actions(), [`remove ${MEMBERS}`]);
+    }],
+
+    ['Keep now and later of a group makes a standing keep rule', async driver => {
+        const submenu = await openSubmenu(driver, /^Suggested removals/);
+        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Keep all 2');
+        const dialog = await waitForDialog('keep the group');
+        expect('buttons', dialogContent(dialog).buttons, ['Cancel', 'Keep these 2', 'Keep now and later']);
+        await choose(driver, dialog, 'Keep now and later');
+        await waitForCall(`keep --standing ${GROUP}`);
+        expect('actions', actions(), [`keep --standing ${GROUP}`]);
+    }],
+
+    ['Remove now and later of an item with group_decision makes a standing rule', async driver => {
+        const submenu = await openSubmenu(driver, /^Suggested removals/);
+        await clickButton(driver, row(submenu, 'build-scratch'), 'Remove');
+        const dialog = await waitForDialog('remove the item');
+        const content = dialogContent(dialog);
+        expect('title', content.title, 'Remove build-scratch, 60 MB?');
+        expect('buttons', content.buttons, ['Cancel', 'Remove this item', 'Remove now and later']);
+        await choose(driver, dialog, 'Remove now and later');
+        await waitForCall(`remove --standing ${SCRATCH} ${SCRATCH}`);
+        expect('actions', actions(), [`remove --standing ${SCRATCH} ${SCRATCH}`]);
+    }],
+
+    ['Remove of an item with no group_decision asks one question', async driver => {
+        const submenu = await openSubmenu(driver, /^Suggested removals/);
+        await clickButton(driver, row(submenu, 'myapp-cache'), 'Remove');
+        const dialog = await waitForDialog('remove the volume');
+        expect('buttons', dialogContent(dialog).buttons, ['Cancel', 'Remove this item']);
+        await choose(driver, dialog, 'Remove this item');
+        await waitForCall(`remove ${VOLUME}`);
+        expect('actions', actions(), [`remove ${VOLUME}`]);
+    }],
+
+    ['Keep of an item with no group_decision keeps it with no question', async driver => {
+        const submenu = await openSubmenu(driver, /^Suggested removals/);
+        await clickButton(driver, row(submenu, 'myapp-cache'), 'Keep');
+        await waitForCall(`keep ${VOLUME}`);
+        expect('dialogs', dialogs().length, 0);
+        expect('actions', actions(), [`keep ${VOLUME}`]);
+    }],
+
+    ['a command that harava refuses gives a notification with the message', async driver => {
+        writeFile(`${FAKE}/busy`, '');
+        const before = new Set(notifications());
+        const submenu = await openSubmenu(driver, /^Suggested removals/);
+        await clickButton(driver, row(submenu, 'myapp-cache'), 'Keep');
+        await waitForCall(`keep ${VOLUME}`);
+        const fresh = notifications().filter(notification => !before.has(notification));
+        expect('notifications', fresh.map(n => [n.title, n.body]), [['harava keep failed',
+            `harava keep ${VOLUME}: another harava run is active`]]);
+    }],
+
+    ['Keep 7d of a group keeps the shown members for 7 days', async driver => {
+        const submenu = await openSubmenu(driver, /^Suggested removals/);
+        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Keep 7d');
+        await waitForCall(`keep --days 7 ${MEMBERS}`);
+        expect('actions', actions(), [`keep --days 7 ${MEMBERS}`]);
+    }],
+
+    ['Cancel in the removal dialog runs nothing', async driver => {
+        const submenu = await openSubmenu(driver, /^Suggested removals/);
+        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Remove all 2');
+        await choose(driver, await waitForDialog('remove the group'), 'Cancel');
+        await sleep(300);
+        expect('actions', actions(), []);
+    }],
+
+    ['Open shows an item or a group directory in the file manager', async driver => {
+        let submenu = await openSubmenu(driver, /^Suggested removals/);
+        expect('a volume has no Open', isShown(row(submenu, 'myapp-cache'), isButton('Open')), false);
+        await clickButton(driver, row(submenu, 'build-scratch'), 'Open');
+        submenu = await openSubmenu(driver, /^Suggested removals/);
+        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Open');
+        await waitFor('two file manager calls', () => driver.fileManagerCalls.length === 2);
+        expect('file manager calls', driver.fileManagerCalls, [
+            ['ShowItems', 'file:///home/user/tmp/build-scratch'],
+            ['ShowFolders', 'file:///home/user/tmp'],
+        ]);
+    }],
+
+    ['Change sets the free space target', async driver => {
+        const box = await openMenu(driver);
+        await clickButton(driver, box, 'Change');
+        await clickButton(driver, box, '20%');
+        await waitForCall('config set target_free_percent 20');
+        expect('actions', actions(), ['config set target_free_percent 20']);
+        findLabel(box, 'Keep 20% free · 400 GB');
+        expect('the choices close', isShown(box, isButton('25%')), false);
+    }],
+
+    ['below the target: orange text, one scan and one notification', async () => {
+        const before = new Set(notifications());
+        setScenario('below-target');
+        await ind().refresh();
+        await waitForCall('scan');
+        await ind().refresh();
+        await quiet();
+        expect('text', panelLabel().text, '12%');
+        expect('level classes', levelClasses(panelLabel()), ['harava-warning']);
+        expect('scans', calls().filter(line => line === 'scan').length, 1);
+        const fresh = notifications().filter(notification => !before.has(notification));
+        expect('notifications', fresh.map(n => [n.title, n.body]), [['harava',
+            '1 new suggested removal, 5.0 GB.\nFree space is 12%, below the target of 15%.']]);
+        fresh[0].activate();
+        await waitFor('the notification opens the menu', () => ind().menu.isOpen);
+    }],
+
+    ['below the target: the status card offers Clean now', async driver => {
+        setScenario('below-target');
+        const box = await openMenu(driver);
+        const card = ancestor(findLabel(box, 'Below target, 18 GB can be removed now'),
+            actor => actor.has_style_class_name?.('harava-card'));
+        findLabel(card, 'Dry run is on: Clean now only lists the items.');
+        await shot(driver, 'menu-below-target', ind().menu.actor);
+        await clickButton(driver, card, 'Clean now');
+        await waitFor('the call clean', () => calls().includes('clean'));
+        await waitFor('the end of clean', () => !ind()._cleaning, 6000);
+    }],
+
+    ['below half of the target: red text and no second scan', async () => {
+        setScenario('below-target');
+        await ind().refresh();
+        await waitForCall('scan');
+        setScenario('critical');
+        await ind().refresh();
+        await quiet();
+        expect('text', panelLabel().text, '5%');
+        expect('level classes', levelClasses(panelLabel()), ['harava-critical']);
+        expect('scans', calls().filter(line => line === 'scan').length, 1);
+    }],
+
+    ['below half of the target: the card says that nothing is safe', async driver => {
+        setScenario('critical');
+        const box = await openMenu(driver);
+        findLabel(box, 'Below target, nothing safe to remove right now');
+        findLabel(box, 'Lower the target, or examine the suggestions.');
+    }],
+
+    ['the paused card and Resume', async driver => {
+        setScenario('paused');
+        let box = await openMenu(driver);
+        findLabel(box, /^Paused until \d\d:\d\d$|^Paused until \w{3} \d+ \d\d:\d\d$/);
+        await clickButton(driver, box, 'Resume');
+        await waitForCall('resume');
+        setScenario('paused-forever');
+        await ind().refresh();
+        box = await openMenu(driver);
+        findLabel(box, 'Paused');
+        findLabel(box, 'The automatic removal is paused.');
+    }],
+
+    ['Pause offers three lengths', async driver => {
+        const box = await openMenu(driver);
+        await clickButton(driver, box, 'Pause');
+        findButton(box, '1 hour');
+        findButton(box, 'Until I resume');
+        await clickButton(driver, box, 'Until tomorrow');
+        await waitForCall('pause until-tomorrow');
+        expect('actions', actions(), ['pause until-tomorrow']);
+    }],
+
+    ['the dry run card lists the plan, and Remove these approves that plan', async driver => {
+        setScenario('dry-run');
+        const box = await openMenu(driver);
+        await shot(driver, 'menu-dry-run', ind().menu.actor);
+        await clickText(driver, box, 'Dry run: 2 items, 18 GB would be removed');
+        await waitForCall('pending --json');
+        let dialog = await waitForDialog('the dry run list');
+        await shot(driver, 'dialog-dry-run', dialog.dialogLayout);
+        const content = dialogContent(dialog);
+        expect('title', content.title, 'Dry run: 2 items, 18 GB would be removed');
+        expect('buttons', content.buttons, ['Close', 'Remove these', 'Remove and turn on automatic removal']);
+        findLabel(dialog, '/home/user/tmp/tmpk2j4h1x9');
+        findLabel(dialog, '/home/user/.cache/go-build');
+        await choose(driver, dialog, 'Remove these');
+        dialog = await waitForDialog('the confirmation');
+        expect('confirmation', dialogContent(dialog).title, 'Remove 2 items, 18 GB?');
+        await choose(driver, dialog, 'Remove 18 GB');
+        await waitForCall(`approve --plan ${PLAN}`);
+        expect('actions', actions(), ['pending --json', `approve --plan ${PLAN}`]);
+    }],
+
+    ['Remove and turn on automatic removal approves with --apply', async driver => {
+        setScenario('dry-run');
+        const box = await openMenu(driver);
+        await clickText(driver, box, 'Dry run: 2 items, 18 GB would be removed');
+        await choose(driver, await waitForDialog('the dry run list'), 'Remove and turn on automatic removal');
+        await choose(driver, await waitForDialog('the confirmation'), 'Remove 18 GB');
+        await waitForCall(`approve --plan ${PLAN} --apply`);
+        expect('actions', actions(), ['pending --json', `approve --plan ${PLAN} --apply`]);
+    }],
+
+    ['a plan that a new dry run replaced is refused, with a notification', async driver => {
+        setScenario('dry-run');
+        const before = new Set(notifications());
+        const box = await openMenu(driver);
+        await clickText(driver, box, 'Dry run: 2 items, 18 GB would be removed');
+        const dialog = await waitForDialog('the dry run list');
+        writeFile(`${FAKE}/plan_id`, 'feedfacecafebeef');
+        await choose(driver, dialog, 'Remove these');
+        await choose(driver, await waitForDialog('the confirmation'), 'Remove 18 GB');
+        await waitForCall(`approve --plan ${PLAN}`);
+        const fresh = await waitFor('a notification', () => {
+            const list = notifications().filter(notification => !before.has(notification));
+            return list.length > 0 ? list : null;
+        });
+        expect('notification title', fresh.map(n => n.title), ['harava approve failed']);
+        expectTrue('the message of harava', fresh[0].body.includes('the pending plan is feedfacecafebeef'));
+    }],
+
+    ['Show all opens the history', async driver => {
+        const box = await openMenu(driver);
+        await clickButton(driver, box, 'Show all');
+        await waitForCall('history --json --limit 500');
+        const dialog = await waitForDialog('the history');
+        await shot(driver, 'dialog-history', dialog.dialogLayout);
+        const content = dialogContent(dialog);
+        expect('title', content.title, 'Removal history');
+        expect('description', content.description, 'The newest 6 removals.');
+        findLabel(dialog, '/home/user/tmp/myapp-target');
+        await choose(driver, dialog, 'Close');
+    }],
+
+    ['Add as cleaning path adds a suggest-only root', async driver => {
+        const submenu = await openSubmenu(driver, /^Where is the rest\?/);
+        await shot(driver, 'menu-usage', ind().menu.actor);
+        findLabel(row(submenu, 'Podman volumes'), 'Only podman removes these. See the suggestions.');
+        await clickButton(driver, row(submenu, '/home/user/.cache'), 'Add as cleaning path');
+        const dialog = await waitForDialog('add a root');
+        expect('title', dialogContent(dialog).title, 'Add /home/user/.cache as a cleaning path?');
+        await choose(driver, dialog, 'Add');
+        await waitForCall('root add /home/user/.cache --policy suggest-only');
+        expect('actions', actions(), ['root add /home/user/.cache --policy suggest-only']);
+    }],
+
+    ['More, Scan now runs a scan', async driver => {
+        const box = await openMenu(driver);
+        await clickButton(driver, box, 'More');
+        await clickText(driver, box, 'Scan now (no removal)');
+        await waitForCall('scan');
+        expect('actions', actions(), ['scan']);
+        expect('the menu closes', ind().menu.isOpen, false);
+        await openMenu(driver);
+        expect('the More rows are closed again', isShown(box, isLabel('About')), false);
+    }],
+
+    ['More, About shows the versions', async driver => {
+        const box = await openMenu(driver);
+        await clickButton(driver, box, 'More');
+        await clickText(driver, box, 'About');
+        const dialog = await waitForDialog('about');
+        expect('description', dialogContent(dialog).description,
+            'Disk cleaner for developer machines.\nExtension version 0.1.0\nharava version 0.1.0');
+        await choose(driver, dialog, 'Close');
+    }],
+
+    ['an error of harava shows in the menu, and the next good status hides it', async driver => {
+        setScenario('error');
+        await ind().refresh();
+        expect('text', panelLabel().text, '!');
+        const box = await openMenu(driver);
+        findLabel(box, 'Cannot read the status. harava status: ' +
+            'cannot read the state files: permission denied (fake error)');
+        expect('no free space row', isShown(box, isLabel(/free of/)), false);
+        expect('no mode tag, the mode is not known', isShown(box, isLabel('dry run')), false);
+        expectTrue(`the message wraps: the menu is ${box.width} px wide`, box.width < 480);
+        await shot(driver, 'menu-error', ind().menu.actor);
+        setScenario('ok');
+        await ind().refresh();
+        expect('text', panelLabel().text, '31%');
+        expect('no error', isShown(box, isLabel(/^Cannot read/)), false);
+    }],
+
+    ['a missing harava binary shows how to install it', async driver => {
+        GLib.rename(HARAVA, `${HARAVA}.off`);
+        await ind().refresh();
+        expect('text', panelLabel().text, '!');
+        const box = await openMenu(driver);
+        findLabel(box, /^harava is not installed\. Put the harava binary in PATH or in ~\/\.local\/bin\.$/);
+    }],
+
+    ['a newer JSON format asks for an update of the extension', async driver => {
+        setScenario('future-version');
+        await ind().refresh();
+        const box = await openMenu(driver);
+        findLabel(box, /has format version 2, but this extension knows version 1\. Update the extension\.$/);
+    }],
+
+    ['the gear opens the preferences window', async driver => {
+        const box = await openMenu(driver);
+        await clickButton(driver, box, 'Preferences');
+        const window = await waitFor('the preferences window', () => prefsWindow(), 30000, 200);
+        await waitFor('the config reads', () => calls().includes('config get') &&
+            calls().includes('rule list --json'));
+        await sleep(1000);
+        const actor = window.get_compositor_private();
+        await shot(driver, 'prefs-window', actor);
+        expect('menu closed', ind().menu.isOpen, false);
+    }],
+
+    ['disable removes the indicator, and enable adds it again', async () => {
+        await setEnabled(false);
+        expect('no indicator', ind(), null);
+        await setEnabled(true);
+        await waitFor('the indicator', () => ind());
+        await waitFor('the status', () => panelLabel().text === '31%');
+    }],
+
+    ['disable during clean stops the extension cleanly', async driver => {
+        const box = await openMenu(driver);
+        await clickButton(driver, box, 'Clean now');
+        await waitFor('the call clean', () => calls().includes('clean'));
+        await setEnabled(false);
+        await sleep(2500);
+        expect('no status read after the cancelled clean', calls(), ['status', 'clean']);
+        await setEnabled(true);
+        await waitFor('the status', () => ind() && panelLabel().text === '31%');
+        expect('not cleaning', ind()._cleaning, false);
+    }],
+
+    ['disable closes an open dialog and removes the notifications', async driver => {
+        setScenario('below-target');
+        await ind().refresh();
+        await waitForCall('scan');
+        expectTrue('a notification', notifications().length > 0);
+        const box = await openMenu(driver);
+        await clickButton(driver, box, 'More');
+        await clickText(driver, box, 'About');
+        await waitForDialog('about');
+        await setEnabled(false);
+        await waitFor('no dialog', () => dialogs().length === 0, 3000);
+        expect('notifications', notifications().length, 0);
+        await setEnabled(true);
+    }],
+];
+
+export async function runTests(driver, only) {
+    Main.overview.hide();
+    await sleep(500);
+    const report = [];
+    for (const [name, test] of TESTS) {
+        if (only && !name.includes(only))
+            continue;
+        const start = Date.now();
+        let error = null;
+        try {
+            await setUp(driver);
+            await test(driver);
+        } catch (e) {
+            error = `${e.message}\n${e.stack}`;
+            try {
+                await driver.screenshot(`fail-${report.length + 1}`,
+                    [0, 0, global.stage.width, global.stage.height]);
+            } catch (shotError) {
+                console.log(`harava test: no screenshot: ${shotError}`);
+            }
+        }
+        try {
+            await tearDown();
+        } catch (e) {
+            error ??= `tear down: ${e.message}\n${e.stack}`;
+        }
+        console.log(`harava test: ${error === null ? 'ok  ' : 'FAIL'} ${name}`);
+        report.push({name, ok: error === null, error, ms: Date.now() - start});
+    }
+    closeMenu();
+    return report;
+}

@@ -1,0 +1,255 @@
+// Opens the preferences window of the extension with the window class of
+// GNOME Shell 46 (ExtensionPrefsDialog of the org.gnome.Shell.Extensions
+// service), so that prefs.js runs as in a real session. run-shell-test.sh
+// runs it in the test sandbox, on the display of the headless test shell.
+// Do not run it in a real session: it calls the harava that is in PATH.
+//
+//   gjs -m prefs-launcher.js [--check] EXTENSION_DIR
+//
+// With --check, it changes settings as a person does, checks the calls in
+// the log of the fake harava ($HARAVA_FAKE_STATE/calls.log), prints one line
+// for each check, closes the window and exits with 1 when a check fails.
+import Adw from 'gi://Adw?version=1';
+import Gio from 'gi://Gio';
+import GIRepository from 'gi://GIRepository';
+import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
+import System from 'system';
+
+// The base class of prefs.js needs the Shew typelib and the code of the
+// org.gnome.Shell.Extensions service.
+GIRepository.Repository.prepend_search_path('/usr/lib/gnome-shell/girepository-1.0');
+Gio.Resource.load('/usr/share/gnome-shell/org.gnome.Shell.Extensions.src.gresource')._register();
+const {ExtensionPrefsDialog} = await import(
+    'resource:///org/gnome/Shell/Extensions/js/extensionPrefsDialog.js');
+
+const args = [...ARGV];
+const check = args[0] === '--check';
+if (check)
+    args.shift();
+if (args.length !== 1) {
+    printerr('usage: gjs -m prefs-launcher.js [--check] EXTENSION_DIR');
+    System.exit(2);
+}
+const dir = Gio.File.new_for_path(args[0]);
+const metadata = JSON.parse(new TextDecoder().decode(dir.get_child('metadata.json').load_contents(null)[1]));
+const extension = {uuid: metadata.uuid, dir, path: dir.get_path(), metadata};
+const FAKE = GLib.getenv('HARAVA_FAKE_STATE');
+const PAGES = ['paths', 'exceptions', 'limits', 'volumes', 'mode'];
+
+let failures = 0;
+
+function sleep(ms) {
+    return new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+        resolve();
+        return GLib.SOURCE_REMOVE;
+    }));
+}
+
+async function waitFor(what, condition, timeout = 5000) {
+    const end = Date.now() + timeout;
+    for (;;) {
+        const value = condition();
+        if (value)
+            return value;
+        if (Date.now() > end)
+            throw new Error(`timeout: ${what}`);
+        await sleep(50);
+    }
+}
+
+function expect(what, actual, expected) {
+    const a = JSON.stringify(actual);
+    const e = JSON.stringify(expected);
+    if (a === e) {
+        print(`ok   ${what}`);
+    } else {
+        failures++;
+        print(`FAIL ${what}\n     expected ${e}\n     actual   ${a}`);
+    }
+}
+
+function readFile(name) {
+    try {
+        return new TextDecoder().decode(GLib.file_get_contents(`${FAKE}/${name}`)[1]);
+    } catch {
+        return '';
+    }
+}
+
+function calls() {
+    return readFile('calls.log').split('\n').filter(line => line);
+}
+
+function clearCalls() {
+    GLib.file_set_contents(`${FAKE}/calls.log`, '');
+}
+
+// The log: the change, then the two reads of load() in a fixed order. The
+// two reads run at the same time, so their order in the log can change.
+function changeThenReads() {
+    const [change, ...reads] = calls();
+    return [change, ...reads.sort()];
+}
+
+// Waits for a call, then for the read of the config that follows a change.
+async function waitForCall(line, reload) {
+    await waitFor(`the call "harava ${line}"`, () => calls().includes(line));
+    if (reload)
+        await waitFor('the new read of the config', () => calls().includes('rule list --json'));
+    await sleep(300);
+}
+
+function* widgets(root) {
+    for (let child = root.get_first_child(); child; child = child.get_next_sibling()) {
+        yield child;
+        yield* widgets(child);
+    }
+}
+
+function find(root, what, predicate) {
+    const widget = [...widgets(root)].find(predicate);
+    if (!widget)
+        throw new Error(`not found: ${what}`);
+    return widget;
+}
+
+function page(window, name) {
+    return find(window, `the page ${name}`, w => w instanceof Adw.PreferencesPage && w.name === name);
+}
+
+// The pages that prefs.js added. Adw.PreferencesWindow also has an internal
+// page in a Gtk.Stack.
+function pageNames(window) {
+    return [...widgets(window)]
+        .filter(w => w instanceof Adw.PreferencesPage && w.get_parent() instanceof Adw.ViewStack)
+        .map(w => w.name);
+}
+
+function row(root, title) {
+    return find(root, `the row ${title}`, w => w instanceof Adw.PreferencesRow && w.title === title);
+}
+
+function hasRow(root, title) {
+    return [...widgets(root)].some(w => w instanceof Adw.PreferencesRow && w.title === title);
+}
+
+function rowButton(root, title, label) {
+    return find(row(root, title), `the button ${label}`, w => w instanceof Gtk.Button && w.label === label);
+}
+
+async function runChecks(window) {
+    // The fake starts with the scenario "error".
+    const error = find(page(window, 'error'), 'the error row', w =>
+        w instanceof Adw.PreferencesRow && w.title.endsWith(': cannot read the state files: ' +
+            'permission denied (fake error)'));
+    expect('the error page shows the message of harava', error.title.startsWith('harava '), true);
+    GLib.file_set_contents(`${FAKE}/scenario`, 'ok');
+    find(error, 'the button Try again', w => w instanceof Gtk.Button && w.label === 'Try again')
+        .emit('clicked');
+    await waitFor('the pages', () => PAGES.every(name => pageNames(window).includes(name)));
+    expect('pages', pageNames(window), PAGES);
+
+    const limits = page(window, 'limits');
+    expect('age limits show the config', [
+        row(limits, 'Temporary files').value,
+        row(limits, 'Unknown items').value,
+        row(limits, 'Dangling images').value,
+        row(limits, 'Images with a registry digest').value,
+    ], [1, 14, 7, 14]);
+    const ages = find(limits, 'the age limits', w =>
+        w instanceof Adw.PreferencesGroup && w.title === 'Age limits in days');
+    expect('one row for each age limit of the config',
+        [...widgets(ages)].filter(w => w instanceof Adw.SpinRow).length,
+        Object.keys(JSON.parse(readFile('config.json')).age_days).length);
+    expect('the target shows the config', row(limits, 'Free space target in percent').value, 15);
+    expect('the build output age of a root shows the config',
+        row(row(page(window, 'paths'), '~/src/worktrees'), 'Build output age in days').value, 5);
+
+    clearCalls();
+    row(page(window, 'volumes'), 'Build output').active = true;
+    await waitForCall('config set volume_classes.build_output "auto"', false);
+    expect('the switch changes the volume class', JSON.parse(readFile('config.json')).volume_classes.build_output, 'auto');
+
+    clearCalls();
+    row(page(window, 'limits'), 'Temporary files').value = 3;
+    await waitForCall('config set age_days.temporary 3', false);
+
+    clearCalls();
+    row(row(page(window, 'paths'), '~/tmp'), 'Policy').selected = 3;
+    await waitForCall('config set roots.0.policy "suggest-only"', false);
+
+    clearCalls();
+    rowButton(page(window, 'exceptions'), 'example-dataset', 'Cancel').emit('clicked');
+    await waitForCall('unkeep a1b2c3d4e5f60718', true);
+    expect('Cancel of a keep decision reads the config again', changeThenReads(),
+        ['unkeep a1b2c3d4e5f60718', 'config get', 'rule list --json']);
+
+    clearCalls();
+    rowButton(page(window, 'exceptions'), 'Keep unknown items: work files', 'Cancel').emit('clicked');
+    await waitForCall('rule cancel 7e6d5c4b3a291807', true);
+
+    clearCalls();
+    const add = row(page(window, 'paths'), 'Add a path, for example ~/src/worktrees');
+    add.text = '~/src/new';
+    add.emit('apply');
+    await waitForCall('root add ~/src/new --policy suggest-only', true);
+    expect('the new path shows after the change', hasRow(page(window, 'paths'), '~/src/new'), true);
+
+    clearCalls();
+    rowButton(row(page(window, 'paths'), '~/src/worktrees'), 'Remove this path', 'Remove').emit('clicked');
+    await waitForCall('root remove ~/src/worktrees', true);
+    expect('the removed path is gone', hasRow(page(window, 'paths'), '~/src/worktrees'), false);
+
+    clearCalls();
+    const apply = find(row(page(window, 'mode'), 'Apply'), 'the Apply check button',
+        w => w instanceof Gtk.CheckButton);
+    apply.active = true;
+    await waitForCall('config set mode "apply"', false);
+    expect('only one mode change', calls(), ['config set mode "apply"']);
+
+    clearCalls();
+    GLib.file_set_contents(`${FAKE}/busy`, '');
+    rowButton(page(window, 'exceptions'), 'example-volume', 'Cancel').emit('clicked');
+    await waitForCall('unkeep b2c3d4e5f6071829', true);
+    GLib.unlink(`${FAKE}/busy`);
+    expect('a refused change reads the config again', changeThenReads(),
+        ['unkeep b2c3d4e5f6071829', 'config get', 'rule list --json']);
+    expect('a toast shows the message of harava', [...widgets(window)].some(w =>
+        w instanceof Gtk.Label && w.label.endsWith('another harava run is active')), true);
+}
+
+async function main() {
+    const window = new ExtensionPrefsDialog(extension);
+    const loaded = new Promise(resolve => window.connect('loaded', resolve));
+    const closed = new Promise(resolve => window.connect('close-request', () => {
+        resolve();
+        return false;
+    }));
+    window.present();
+    await loaded;
+    if (!check) {
+        await closed;
+        return;
+    }
+    await waitFor('the error page', () => pageNames(window).includes('error'));
+    try {
+        await runChecks(window);
+    } finally {
+        window.close();
+    }
+}
+
+Adw.init();
+const loop = new GLib.MainLoop(null, false);
+GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+    main().catch(error => {
+        failures++;
+        print(`FAIL ${error.message}\n${error.stack}`);
+    }).finally(() => loop.quit());
+    return GLib.SOURCE_REMOVE;
+});
+await loop.runAsync();
+if (check)
+    print(failures === 0 ? 'prefs check: all passed' : `prefs check: ${failures} failed`);
+System.exit(failures === 0 ? 0 : 1);

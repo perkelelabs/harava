@@ -1,0 +1,8 @@
+{
+  "uuid": "harava-test-driver@repo.pet",
+  "name": "harava test driver",
+  "description": "Sandbox only. Runs the tests of the harava extension in a headless test shell.",
+  "shell-version": [
+    "46"
+  ]
+}
