@@ -53,6 +53,11 @@ check('the first status is not a crossing', crossedBelowTarget(null, withFree(ba
 check('a crossing below the target', crossedBelowTarget(base, withFree(base, 1)), true);
 check('staying below is not a crossing',
     crossedBelowTarget(withFree(base, 2), withFree(base, 1)), false);
+check('a higher target is not a crossing',
+    crossedBelowTarget(base, {...base, target_free_percent: 35}), false);
+const target35 = {...base, target_free_percent: 35};
+check('a crossing after a change of the target',
+    crossedBelowTarget(withFree(target35, 800000000000), withFree(target35, 1)), true);
 
 check('group members count as items', suggestedItems(base).map(s => s.id),
     ['6f1c2a9e0b7d4e35', '1a2b3c4d5e6f7081', '9e8d7c6b5a4f3021', '4d3c2b1a09f8e7d6']);

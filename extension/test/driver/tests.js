@@ -507,6 +507,24 @@ const TESTS = [
         expect('the choices close', isShown(box, isButton('25%')), false);
     }],
 
+    ['a change of the target is not a crossing and gives no scan', async driver => {
+        setScenario('below-target');
+        await ind().refresh();
+        await waitForCall('scan');
+        writeFile(`${FAKE}/calls.log`, '');
+        // 12% free: 10% puts it above the target, 15% below it again.
+        const box = await openMenu(driver);
+        await clickButton(driver, box, 'Change');
+        await clickButton(driver, box, '10%');
+        await waitForCall('config set target_free_percent 10');
+        expect('above the target of 10%', levelClasses(panelLabel()), []);
+        await clickButton(driver, box, 'Change');
+        await clickButton(driver, box, '15%');
+        await waitForCall('config set target_free_percent 15');
+        expect('below the target of 15%', levelClasses(panelLabel()), ['harava-warning']);
+        expect('actions', actions(), ['config set target_free_percent 10', 'config set target_free_percent 15']);
+    }],
+
     ['below the target: orange text, one scan and one notification', async () => {
         const before = new Set(notifications());
         setScenario('below-target');

@@ -63,7 +63,7 @@ The plan ID of `approve` comes from the `pending --json` output that the dialog 
 
 - The first status after the start of the extension is the base line. It gives no notification.
 - When `last_scan` changes, the extension sends a notification when the scan found new suggestions or free space is below the target.
-- Each time free space goes from the target or more to below the target, the extension runs one `harava scan`. The scan removes nothing. It updates the suggestions and the status card.
+- Each time free space goes from the target or more to below the target, the extension runs one `harava scan`. The scan removes nothing. It updates the suggestions and the status card. A change of the target is not a crossing: the extension compares only two statuses with the same target.
 - When a command fails, a notification shows the message of harava, for example "another harava run is active" while the timer runs `clean`.
 - A click on a notification opens the menu.
 

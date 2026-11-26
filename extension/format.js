@@ -44,8 +44,12 @@ export function spaceLevel(status) {
 
 // The extension runs one `harava scan` each time free space crosses below
 // the target. The first status after enable is the base line, not a crossing.
+// A change of the target is not a crossing either: only two statuses with the
+// same target count.
 export function crossedBelowTarget(previous, status) {
-    return previous !== null && !isBelowTarget(previous) && isBelowTarget(status);
+    return previous !== null &&
+        previous.target_free_percent === status.target_free_percent &&
+        !isBelowTarget(previous) && isBelowTarget(status);
 }
 
 // Items of the suggestion list: a group gives its members.
