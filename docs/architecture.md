@@ -81,7 +81,7 @@ The state files are in `~/.local/state/harava/` (or `$XDG_STATE_HOME/harava/`). 
 - `harava status` does not show a suggestion that a keep decision or a standing "keep" rule covers. Then it groups the other suggestions again.
 - `harava history --limit N` and the `recent` field of `harava status` read only the end of `history.jsonl`. The freed sums read the whole file, one line at a time.
 
-The commands `scan`, `clean`, `approve`, `remove`, `keep`, `unkeep` and `rule cancel` read, change and write state. Each of them holds an exclusive `flock` on `lock` (`state::RunLock`), so that two of these runs cannot occur at the same time. A second run stops immediately with the message "another harava run is active". `pause` and `resume` do not take the lock: they only replace or remove the `pause` file, and a pause must also work while a long `clean` runs.
+The commands `scan`, `clean`, `approve`, `remove`, `keep`, `unkeep` and `rule cancel` read, change and write state. Each of them holds an exclusive `flock` on `lock` (`state::RunLock`), so that two of these runs cannot occur at the same time. A second run waits up to one second for the lock, and then stops with the message "another harava run is active". The wait is necessary because a child process has a copy of the lock descriptor from its fork until it executes its program, and an `flock` lock stays held while a copy is open. A command that harava starts does not hold the lock after it executes its program, because the descriptor is close-on-exec. `pause` and `resume` do not take the lock: they only replace or remove the `pause` file, and a pause must also work while a long `clean` runs.
 
 ## Usage summary
 
