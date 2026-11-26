@@ -4,13 +4,13 @@ harava removes Podman images, containers and volumes, and the Go build cache, on
 
 ## General rules
 
-- harava reads the Podman objects with `podman info`, `podman volume ls`, `podman image ls`, `podman ps --all` and `podman container inspect`, all with JSON output.
+- harava reads the Podman objects with `podman info`, `podman volume ls`, `podman image ls`, `podman ps --all` and `podman container inspect`, all with JSON output. For the usage it runs `podman system df`, and for the Go build cache `go env`. A scan and a dry run run these commands, which only read.
 - When `podman` is not installed or a command fails, harava makes no Podman plan entries and no Podman suggestions. It shows the error as a note. Without the full list of containers, harava cannot tell which images and volumes are in use.
 - harava uses only the local Podman service. It removes `CONTAINER_HOST` and `CONTAINER_CONNECTION` from the environment of each `podman` command, because they make podman use a remote service: that is network access, and the objects of another machine. The config of Podman can also select a remote service. Thus, when `podman info` shows `host.serviceIsRemote: true`, harava makes no Podman plan entries, no Podman suggestions and no Podman usage rows, and it refuses each Podman removal.
 - harava never touches a running container. A container state that harava does not know counts as running.
 - harava keeps an image or a volume that a container uses. A stopped container also counts as a use.
-- Each removal is one `podman` command without `--force`. Thus Podman itself refuses to remove an object that a container uses.
-- In a dry run, harava runs no `podman` command and no `go` command.
+- Each removal is one `podman` command without `--force`. Podman refuses to remove a running container, and a volume that a container uses. For an image with more than one name, Podman can remove names before it refuses (see "Images").
+- Before each removal, harava examines the object again with commands that only read: `podman info`, `podman image ls`, `podman volume inspect`, `go env GOCACHE`. A dry run does the same checks, and runs no command that removes. The dry run of a tree with files that a subuid owns runs `podman unshare <harava> internal-remove --dry-run` (see "Files that a subuid owns"). Like each `podman` command, `podman unshare` can start the user namespace of rootless Podman.
 - The bind mount sources of the running containers go to the keep rules. harava keeps an item in a root when a running container mounts it.
 - When a root holds the podman storage (`graphRoot` of `podman info`, and the volume directory) or the real Go build cache or module cache, harava does not remove or suggest it there, and also not an item that contains it.
 - Images, containers and volumes have no path in the output. Thus a person cannot make a group decision for them.
@@ -28,8 +28,10 @@ harava removes Podman images, containers and volumes, and the Go build cache, on
 
 - Age: Podman does not record when it pulled an image, or when a container used it last. The age of an image is the ctime of its directory in the image storage, for example `~/.local/share/containers/storage/overlay-images/<id>`. This is the time of the pull or the build. The `Created` field of an image is the upstream build time, thus harava does not use it.
 - A registry digest is a `RepoDigests` value that does not start with `localhost/`. Podman also shows such a digest for an image that was built on this machine and has a registry name. harava cannot tell this image from a pulled image. Thus the age limit of an image with a registry digest is longer than the age limit of a dangling image.
+- Podman makes the `RepoDigests` from the names of the image, for each name that does not start with `localhost/`. Thus an image from `podman commit`, `podman load` or `podman import` with such a name also has a registry digest, and the 14-day rule removes it when no container uses it, also when no registry has it. This is an accepted trade-off. An image with only `localhost/` names has no registry digest, thus it is only a suggestion.
 - The plan entry has the names and the repository digests of the image. Before the removal, harava reads the image again with `podman image ls`. It does not remove the image when its names or its digests are different, or when a container uses it. A `podman tag` does not change the ID or the age of an image, thus without this check, harava could remove an image that a person named after the plan. A dry run does the same checks.
 - The removal is `podman image rm -- <id>`. Podman refuses to remove an image with more than one name by its ID without `--force`. For such an image, harava gives all its names to `podman image rm`: each name removes one name, and the last name removes the image.
+- Podman refuses to remove an image that a container uses. But for an image with more than one name, Podman removes each name before it checks for containers. harava reads the containers of the image with `podman image ls` just before the removal. When a container starts between this check and the removal, Podman keeps the image, but only with its last name: the other names are gone. The image and the container stay.
 - The size is the size that Podman shows. It includes the layers that other images share, thus a removal can free less.
 
 ## Containers
