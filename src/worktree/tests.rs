@@ -230,7 +230,13 @@ impl Fixture {
     }
 
     fn remove(&self, action: &Action, dry_run: bool) -> Result<Removal, RemoveError> {
-        remove(&self.runner, &MountTable::default(), action, dry_run)
+        remove(
+            &self.runner,
+            &MountTable::default(),
+            action,
+            dry_run,
+            Branch::DeleteAtHead,
+        )
     }
 }
 
@@ -296,6 +302,31 @@ fn merged_pull_request_at_the_local_head_is_removed_with_its_branch() {
     assert!(!f.branch_exists("feat"));
     assert!(f.branch_exists("main"));
     assert!(f.main.join("first").exists());
+}
+
+#[test]
+fn a_removal_that_keeps_the_branch_removes_only_the_worktree() {
+    let f = Fixture::new();
+    let wt = f.worktree("feat");
+    let head = f.commit(&wt, "local-only");
+    let action = Action::RemoveWorktree {
+        repository: f.main.clone(),
+        worktree: wt.clone(),
+        branch: "feat".into(),
+        head: head.clone(),
+    };
+    let removal = remove(
+        &f.runner,
+        &MountTable::default(),
+        &action,
+        false,
+        Branch::Keep,
+    )
+    .unwrap();
+    assert!(matches!(removal.branch, BranchOutcome::Kept(_)));
+    assert!(!wt.exists());
+    assert!(f.branch_exists("feat"));
+    assert_eq!(f.git(&f.main, &["rev-parse", "refs/heads/feat"]), head);
 }
 
 #[test]

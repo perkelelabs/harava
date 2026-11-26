@@ -402,19 +402,31 @@ impl RemoveError {
     }
 }
 
+/// What [`remove`] does with the local branch after `git worktree remove`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Branch {
+    /// Delete the branch when it still points to the head commit of the
+    /// plan.
+    DeleteAtHead,
+    /// Keep the branch, for example because its commits are not pushed and
+    /// exist nowhere else.
+    Keep,
+}
+
 /// Executes an [`Action::RemoveWorktree`].
 ///
 /// It checks again that the worktree is a linked worktree of `repository`,
 /// that it is on `branch` at the commit `head`, that it has no changes that
 /// are not committed, and that it contains no mount point. Then it runs
-/// `git worktree remove` without `--force`, and deletes the branch only when
-/// `refs/heads/<branch>` still points to `head`. A dry run does the checks,
-/// which only read, and changes nothing.
+/// `git worktree remove` without `--force`. With [`Branch::DeleteAtHead`], it
+/// deletes the branch only when `refs/heads/<branch>` still points to
+/// `head`. A dry run does the checks, which only read, and changes nothing.
 pub fn remove(
     runner: &Runner,
     mounts: &MountTable,
     action: &Action,
     dry_run: bool,
+    branch_choice: Branch,
 ) -> Result<Removal, RemoveError> {
     let Action::RemoveWorktree {
         repository,
@@ -478,10 +490,14 @@ pub fn remove(
             message: output.stderr.trim().to_owned(),
         });
     }
+    let branch = match branch_choice {
+        Branch::DeleteAtHead => delete_branch(runner, &link.repository, branch, head),
+        Branch::Keep => BranchOutcome::Kept(format!("the branch {branch} stays")),
+    };
     Ok(Removal {
         bytes,
         dry_run,
-        branch: delete_branch(runner, &link.repository, branch, head),
+        branch,
     })
 }
 
