@@ -52,7 +52,8 @@ All values are 1 or more.
 | `package_cache` | 14 | Package download caches: Cargo registry, npm `_cacache`, pip or uv cache, Flatpak repository. |
 | `volume` | 7 | Build output and build caches in a container volume. |
 | `empty_volume` | 1 | An anonymous volume with zero regular files. |
-| `image` | 7 | Container images. The age is the ctime of the image directory in the image storage. |
+| `image` | 7 | Dangling container images. The age of an image is the ctime of its directory in the image storage. |
+| `pullable_image` | 14 | Unused container images with a registry digest. This limit is longer, because an image that was built on this machine and has a registry name also has a registry digest. |
 | `container` | 7 | Stopped containers. |
 | `unknown` | 14 | Unknown items. A standing "remove" rule uses it. |
 | `suggestion` | 7 | The minimum age of a suggestion. |

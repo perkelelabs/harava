@@ -142,18 +142,20 @@ fn judge_image(image: &Image, inventory: &Inventory, age: Age, rules: &Rules<'_>
         return Verdict::Keep;
     }
     let ages = &rules.config.age_days;
-    let proof = if image.dangling {
-        Proof::new(Reason::DanglingImage, "the image has no name")
+    let (proof, limit) = if image.dangling {
+        let proof = Proof::new(Reason::DanglingImage, "the image has no name");
+        (proof, ages.image)
     } else {
-        image.registry_digest().and_then(|digest| {
+        let proof = image.registry_digest().and_then(|digest| {
             Proof::new(
                 Reason::PullableImage,
                 format!("podman can pull {digest} again"),
             )
-        })
+        });
+        (proof, ages.pullable_image)
     };
     match proof {
-        Some(proof) if age.allows_removal(ages.image, rules.now) => Verdict::Remove(proof),
+        Some(proof) if age.allows_removal(limit, rules.now) => Verdict::Remove(proof),
         // The proof applies later, when the image is old enough.
         Some(_) if age.known().is_some() => Verdict::Keep,
         Some(_) => suggest_if_old(age, Reason::AgeUnknown, ages.suggestion, rules.now),
@@ -642,14 +644,35 @@ mod tests {
     }
 
     #[test]
-    fn an_old_unused_image_with_a_registry_digest_is_removed() {
+    fn an_unused_image_with_a_registry_digest_is_removed_after_14_days() {
         let mut world = World::new();
         world.image('a', &[ALPINE]);
-        let findings = world.classify(later(7));
+        let findings = world.classify(later(14));
         assert_eq!(entries(&findings), [(ALPINE, Reason::PullableImage)]);
         let evidence = findings.entries[0].evidence.as_deref().unwrap();
         assert!(evidence.contains(&digest(ALPINE)), "{evidence}");
-        assert!(nothing(&world.classify(later(6))));
+        assert!(nothing(&world.classify(later(13))));
+    }
+
+    #[test]
+    fn a_dangling_image_and_a_pullable_image_use_their_own_age_limits() {
+        let mut world = World::new();
+        world.config.age_days.image = 2;
+        world.config.age_days.pullable_image = 5;
+        world.image('a', &[]);
+        world.image('b', &[ALPINE]);
+        assert!(nothing(&world.classify(later(1))));
+        assert_eq!(
+            entries(&world.classify(later(2))),
+            [("aaaaaaaaaaaa", Reason::DanglingImage)]
+        );
+        assert_eq!(
+            entries(&world.classify(later(5))),
+            [
+                ("aaaaaaaaaaaa", Reason::DanglingImage),
+                (ALPINE, Reason::PullableImage)
+            ]
+        );
     }
 
     #[test]

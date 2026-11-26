@@ -122,8 +122,13 @@ pub struct AgeLimits {
     pub volume: u32,
     /// An anonymous volume with zero regular files.
     pub empty_volume: u32,
-    /// Container images. The age is the ctime of the image directory.
+    /// Dangling container images. The age of an image is the ctime of its
+    /// directory in the image storage.
     pub image: u32,
+    /// Unused container images with a registry digest. An image that was
+    /// built here and has a registry name also has such a digest, thus this
+    /// limit is longer than `image`.
+    pub pullable_image: u32,
     pub container: u32,
     /// Unknown items, used by a standing "remove" rule.
     pub unknown: u32,
@@ -142,6 +147,7 @@ impl Default for AgeLimits {
             volume: 7,
             empty_volume: 1,
             image: 7,
+            pullable_image: 14,
             container: 7,
             unknown: 14,
             suggestion: 7,
@@ -151,7 +157,7 @@ impl Default for AgeLimits {
 }
 
 impl AgeLimits {
-    fn all(&self) -> [(&'static str, u32); 10] {
+    fn all(&self) -> [(&'static str, u32); 11] {
         [
             ("temporary", self.temporary),
             ("model_cache", self.model_cache),
@@ -159,6 +165,7 @@ impl AgeLimits {
             ("volume", self.volume),
             ("empty_volume", self.empty_volume),
             ("image", self.image),
+            ("pullable_image", self.pullable_image),
             ("container", self.container),
             ("unknown", self.unknown),
             ("suggestion", self.suggestion),
