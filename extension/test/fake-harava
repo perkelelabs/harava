@@ -31,10 +31,16 @@ if [[ $scenario == error ]]; then
   exit 1
 fi
 
-if [[ -f $state/busy ]] &&
-  [[ " scan clean approve remove keep unkeep " == *" ${1:-} "* || "${1:-} ${2:-}" == "rule cancel" ]]; then
-  echo "another harava run is active" >&2
-  exit 1
+# The commands that take the run lock: the removals, the decisions and each
+# command that writes the config.
+if [[ -f $state/busy ]]; then
+  case "${1:-} ${2:-}" in
+    "scan "* | "clean "* | "approve "* | "remove "* | "keep "* | "unkeep "* | \
+      "rule cancel" | "config set" | "root add" | "root remove")
+      echo "another harava run is active" >&2
+      exit 1
+      ;;
+  esac
 fi
 
 # A dotted config key, for example roots.0.policy, as a jq path.

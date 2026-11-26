@@ -532,6 +532,20 @@ const TESTS = [
         expect('the choices close', isShown(box, isButton('25%')), false);
     }],
 
+    ['a change of the target during a long clean gives a notification', async driver => {
+        writeFile(`${FAKE}/busy`, '');
+        const before = new Set(notifications());
+        const box = await openMenu(driver);
+        await clickButton(driver, box, 'Change');
+        await clickButton(driver, box, '20%');
+        await waitForCall('config set target_free_percent 20');
+        const fresh = notifications().filter(notification => !before.has(notification));
+        expect('notifications', fresh.map(n => [n.title, n.body]), [['harava config failed',
+            'harava config set target_free_percent 20: another harava run is active']]);
+        expect('the target stays', JSON.parse(readFile(`${FAKE}/config.json`)).target_free_percent, 15);
+        findLabel(box, 'Keep 15% free · 300 GB');
+    }],
+
     ['a change of the target is not a crossing and gives no scan', async driver => {
         setScenario('below-target');
         await ind().refresh();

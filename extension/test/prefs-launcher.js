@@ -259,6 +259,19 @@ async function runChecks(window) {
         ['unkeep b2c3d4e5f6071829', 'config get', 'rule list --json']);
     expect('a toast shows the message of harava', hasToast(window, /another harava run is active$/), true);
 
+    // `config set` also takes the run lock. After the refused change, the
+    // window shows the real value again.
+    clearCalls();
+    GLib.file_set_contents(`${FAKE}/busy`, '');
+    row(page(window, 'volumes'), 'Go build cache').active = true;
+    await waitForCall('config set volume_classes.go_cache "auto"', true);
+    GLib.unlink(`${FAKE}/busy`);
+    expect('a refused config set reads the config again', changeThenReads(),
+        ['config set volume_classes.go_cache "auto"', 'config get', 'rule list --json']);
+    expect('the switch shows the real value again', row(page(window, 'volumes'), 'Go build cache').active, false);
+    expect('a toast shows the refused config set',
+        hasToast(window, /^harava config set volume_classes\.go_cache "auto": another harava run is active$/), true);
+
     // A root change finds the index of the root by its path in the config
     // at the time of the change, not in the config that the window read.
     // The window shows ~/tmp and ~/src/new.
