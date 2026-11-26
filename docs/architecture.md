@@ -99,7 +99,7 @@ Files are removed only below a configured root. The only exception is the caches
 
 ## State files and the lock
 
-The state files are in `~/.local/state/harava/` (or `$XDG_STATE_HOME/harava/`). `paths::Paths` gives each location. The module `state` reads and writes them.
+The state files are in `~/.local/state/harava/` (or `$XDG_STATE_HOME/harava/`, or `$HARAVA_STATE_DIR`, see [config.md](config.md)). `paths::Paths` gives each location. The module `state` reads and writes them.
 
 | File | Content |
 |---|---|

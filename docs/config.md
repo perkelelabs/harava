@@ -90,3 +90,18 @@ A person makes a standing rule from a group of suggestions with `harava remove -
 | `created` | The time when the person made the rule. |
 
 A standing "remove" rule removes only items that are older than the age limit of their class.
+
+## Trial runs
+
+Two environment variables move the files of harava to other directories, for example to try harava on a computer where it is not installed yet:
+
+| Variable | Replaces |
+|---|---|
+| `HARAVA_CONFIG_DIR` | `~/.config/harava`: harava reads `config.json` in this directory. |
+| `HARAVA_STATE_DIR` | `~/.local/state/harava`: the state files and the run lock. |
+
+They take precedence over `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. A value must be an absolute path, else harava stops with an error, so that a trial run never uses the real files. The variables change only the files of harava: `HOME` stays, the roots with `~/` are below the real home directory, and `git`, `gh`, `go` and `podman` get the environment of harava as it is.
+
+```sh
+HARAVA_CONFIG_DIR=/tmp/trial/config HARAVA_STATE_DIR=/tmp/trial/state harava clean --dry-run
+```
