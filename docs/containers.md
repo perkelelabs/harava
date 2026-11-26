@@ -21,7 +21,7 @@ harava removes Podman images, containers and volumes, and the Go build cache, on
 | Image | Result |
 |---|---|
 | A container uses it. | Kept. |
-| Dangling: it has no name. | Removed automatically when it is older than `age_days.image` (7 days). |
+| Dangling: Podman marks it as dangling. It has no name, and no image is made from it. An image with no name that has child images is not dangling. | Removed automatically when it is older than `age_days.image` (7 days). |
 | No container uses it, and it has a registry digest. | Removed automatically when it is older than `age_days.pullable_image` (14 days). Podman can pull it again. |
 | It has only local digests (`localhost/...`). | A suggestion when it is older than `age_days.suggestion` (7 days). |
 | Its age is unknown. | A suggestion. |

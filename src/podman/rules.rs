@@ -514,8 +514,8 @@ mod tests {
             }
         }
 
-        /// An image with its directory in the image storage. No name makes
-        /// a dangling image.
+        /// An image with its directory in the image storage. Podman does not
+        /// mark it as dangling, also when it has no name.
         fn image(&mut self, c: char, names: &[&str]) -> String {
             let id = id(c);
             fs::create_dir(self.inventory.image_records.join(&id)).unwrap();
@@ -523,10 +523,17 @@ mod tests {
                 id: id.clone(),
                 names: names.iter().map(|name| name.to_string()).collect(),
                 repo_digests: names.iter().map(|name| digest(name)).collect(),
-                dangling: names.is_empty(),
+                dangling: false,
                 containers: 0,
                 bytes: 1000,
             });
+            id
+        }
+
+        /// An image with no name that podman marks as dangling.
+        fn dangling_image(&mut self, c: char) -> String {
+            let id = self.image(c, &[]);
+            self.inventory.images.last_mut().unwrap().dangling = true;
             id
         }
 
@@ -630,7 +637,7 @@ mod tests {
     #[test]
     fn an_old_dangling_image_is_removed() {
         let mut world = World::new();
-        let image = world.image('a', &[]);
+        let image = world.dangling_image('a');
         let findings = world.classify(later(7));
         assert_eq!(
             entries(&findings),
@@ -641,6 +648,18 @@ mod tests {
         assert_eq!(entry.action, Action::PodmanImageRm { id: image });
         assert!(findings.suggestions.is_empty());
         assert!(nothing(&world.classify(later(6))));
+    }
+
+    #[test]
+    fn an_image_with_no_name_that_podman_does_not_call_dangling_is_kept() {
+        let mut world = World::new();
+        world.image('a', &[]);
+        let findings = world.classify(later(30));
+        assert!(findings.entries.is_empty(), "{:?}", findings.entries);
+        assert_eq!(
+            suggestions(&findings),
+            [("aaaaaaaaaaaa", Reason::LocalOnlyImage)]
+        );
     }
 
     #[test]
@@ -659,7 +678,7 @@ mod tests {
         let mut world = World::new();
         world.config.age_days.image = 2;
         world.config.age_days.pullable_image = 5;
-        world.image('a', &[]);
+        world.dangling_image('a');
         world.image('b', &[ALPINE]);
         assert!(nothing(&world.classify(later(1))));
         assert_eq!(
@@ -678,7 +697,7 @@ mod tests {
     #[test]
     fn an_image_that_a_container_uses_is_kept() {
         let mut world = World::new();
-        let dangling = world.image('a', &[]);
+        let dangling = world.dangling_image('a');
         world.container('c', "exited", &dangling, &[]);
         world.image('b', &[ALPINE]);
         // Podman counts a container that the list does not show, for

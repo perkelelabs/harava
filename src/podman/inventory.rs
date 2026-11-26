@@ -33,6 +33,9 @@ pub struct Image {
     pub names: Vec<String>,
     /// `repository@sha256:...` for each repository of the image.
     pub repo_digests: Vec<String>,
+    /// Podman marks the image as dangling: it has no name, and no image is
+    /// made from it. An image with no name that has child images is not
+    /// dangling.
     pub dangling: bool,
     /// The number of containers that use the image, as podman counts them.
     pub containers: u64,
@@ -327,7 +330,8 @@ impl From<RawImage> for Image {
     fn from(raw: RawImage) -> Self {
         let names = raw.names.unwrap_or_default();
         Self {
-            dangling: raw.dangling.unwrap_or(names.is_empty()),
+            // Podman leaves out the field when it is false.
+            dangling: raw.dangling.unwrap_or(false),
             id: raw.id,
             names,
             repo_digests: raw.repo_digests.unwrap_or_default(),
@@ -683,6 +687,25 @@ mod tests {
         );
         assert_eq!(inventory.image_age(&fake::id('b')), None);
         assert_eq!(inventory.image_age("../../etc"), None);
+    }
+
+    #[test]
+    fn an_image_without_the_dangling_field_is_not_dangling() {
+        // Podman leaves out `Dangling` when it is false, also for an image
+        // with no name that has child images.
+        let read = |value: serde_json::Value| {
+            Image::from(serde_json::from_value::<RawImage>(value).unwrap())
+        };
+        let parent = read(json!({
+            "Id": fake::id('a'),
+            "Names": null,
+            "RepoDigests": [],
+            "Containers": 0,
+            "Size": 1000000,
+        }));
+        assert!(parent.names.is_empty());
+        assert!(!parent.dangling);
+        assert!(read(fake::dangling_image(&fake::id('b'))).dangling);
     }
 
     #[test]
