@@ -91,8 +91,10 @@ Files are removed only below a configured root. The only exception is the caches
 
 - The walk and the remover never follow a symbolic link. A link is measured and removed as a link.
 - They do not cross to another device, and they do not go into a mount point. A bind mount can have the same device number as its source, so harava also reads `/proc/self/mountinfo`. The remover also asks the kernel (`statx`) whether a directory is a mount root.
-- The remover removes only a path below the canonical root. It refuses a relative path, a path with `..`, the root itself, and a path through a symbolic link to outside the root. The plan gives the canonical root and path: when one of them resolves to another place at the time of the removal, a symbolic link changed after the plan, and the remover refuses. It opens each directory relative to its parent with `O_NOFOLLOW`.
-- In a dry run, the remover does all checks, counts the bytes and removes nothing.
+- The remover removes only a path below the canonical root. It refuses a relative path, a path with `..`, the root itself, and a path through a symbolic link to outside the root. The plan gives the canonical root and path: when one of them resolves to another place at the time of the removal, a symbolic link changed after the plan, and the remover refuses.
+- The walk and the remover open each directory relative to its parent with `O_NOFOLLOW`, and go back to the parent with `..`. Each step checks the device and the inode, so that a directory that a symbolic link or a rename replaced is not used. They hold one open directory at a time and use a loop, not a recursion, thus a very deep tree cannot use all file descriptors or overflow the stack.
+- The remover gives a directory with no write permission for the owner that permission, so that it can empty it. When the directory stays, for example because a mount point is in it, it gets its old mode back.
+- In a dry run, the remover does all checks, counts the bytes and removes nothing. A directory that another user owns and that harava cannot write is a permission failure with the note that the removal may need `podman unshare`, because the real run cannot empty it.
 - The age of an item is the newest mtime or ctime of all its entries, the item directory included (ADR 0005). When a part cannot be read, the age is unknown and the item is a suggestion.
 
 ## State files and the lock

@@ -13,15 +13,14 @@
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, Metadata};
+use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use jiff::Timestamp;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, StatxAttributes, StatxFlags};
+use rustix::fs::{Access, AtFlags, FileType, Mode, OFlags, StatxAttributes, StatxFlags};
 
 use crate::model::Item;
 
@@ -111,16 +110,12 @@ pub enum EntryKind {
 }
 
 impl EntryKind {
-    fn of(meta: &Metadata) -> Self {
-        let file_type = meta.file_type();
-        if file_type.is_symlink() {
-            Self::Symlink
-        } else if file_type.is_dir() {
-            Self::Dir
-        } else if file_type.is_file() {
-            Self::File
-        } else {
-            Self::Other
+    fn of(kind: FileType) -> Self {
+        match kind {
+            FileType::Symlink => Self::Symlink,
+            FileType::Directory => Self::Dir,
+            FileType::RegularFile => Self::File,
+            _ => Self::Other,
         }
     }
 }
@@ -183,6 +178,11 @@ pub struct Walk {
 /// itself is entered also when it is a mount point: the caller decides about
 /// it.
 ///
+/// The walk opens each directory relative to its parent with `O_NOFOLLOW`
+/// and checks its device and inode (see [`Cursor`]). A directory that a
+/// symbolic link or another directory replaced after the listing is not
+/// entered: that part is unreadable.
+///
 /// The visitor sees each directory at a depth of `visit_depth` or less, so
 /// that the classifier can look for signature files in the same walk.
 pub fn walk(
@@ -192,52 +192,70 @@ pub fn walk(
     visitor: impl FnMut(&DirVisit<'_>) -> Visit,
 ) -> io::Result<Walk> {
     let start = canonical_parent(start)?;
-    let meta = fs::symlink_metadata(&start)?;
+    let node = Node::of_path(&start)?;
     let mut walker = Walker {
-        device: meta.dev(),
+        device: node.device,
         check_mounts: mounts.has_points_below(&start),
         mounts,
         visit_depth,
         visitor,
         seen_links: HashSet::new(),
         not_entered: Vec::new(),
+        path: start,
     };
-    if !meta.is_dir() {
+    let opened = match node.kind {
+        FileType::Directory => Cursor::open(&walker.path, &node).ok(),
+        _ => None,
+    };
+    let Some(mut cursor) = opened else {
+        // A file, or a directory that the walk cannot open.
         let mut summary = Summary::default();
-        summary.add(&meta, &mut walker.seen_links);
+        summary.add(&node, &mut walker.seen_links);
+        summary.unreadable = node.kind == FileType::Directory;
         return Ok(Walk {
             regular_files: summary.regular_files,
-            item: summary.into_item(start, &meta),
+            item: summary.into_item(walker.path, &node),
             marked: Vec::new(),
             not_entered: Vec::new(),
         });
-    }
-
+    };
     let mut marked = Vec::new();
-    let mut stack = vec![walker.enter(start, meta, 0, true)];
+    let mut stack = vec![walker.read(&cursor, node, 0, true)];
     loop {
         let frame = stack.last_mut().expect("stack is not empty");
-        if let Some((path, meta)) = frame.subdirs.pop() {
+        if let Some((name, node)) = frame.subdirs.pop() {
             let (depth, visit) = (frame.depth + 1, frame.visit_below);
-            let child = walker.enter(path, meta, depth, visit);
+            if cursor.down(&name, &node).is_err() {
+                // The walk cannot open the directory, or it changed after
+                // the listing.
+                frame.summary.add(&node, &mut walker.seen_links);
+                frame.summary.unreadable = true;
+                continue;
+            }
+            walker.path.push(&name);
+            let child = walker.read(&cursor, node, depth, visit);
             stack.push(child);
             continue;
         }
         let done = stack.pop().expect("stack is not empty");
-        match stack.last_mut() {
-            Some(parent) => {
-                parent.summary.merge(&done.summary);
-                if done.mark {
-                    marked.push(done.into_item());
-                }
-            }
-            None => {
-                return Ok(Walk {
-                    regular_files: done.summary.regular_files,
-                    item: done.into_item(),
-                    marked,
-                    not_entered: walker.not_entered,
-                });
+        let Some(parent) = stack.last_mut() else {
+            return Ok(Walk {
+                regular_files: done.summary.regular_files,
+                item: done.into_item(walker.path),
+                marked,
+                not_entered: walker.not_entered,
+            });
+        };
+        parent.summary.merge(&done.summary);
+        if done.mark {
+            marked.push(done.into_item(walker.path.clone()));
+        }
+        walker.path.pop();
+        if cursor.up().is_err() {
+            // The walk cannot go on from here: the rest is unreadable.
+            for frame in &mut stack {
+                frame.subdirs.clear();
+                frame.summary.unreadable = true;
             }
         }
     }
@@ -256,55 +274,47 @@ struct Walker<'a, F> {
     visitor: F,
     seen_links: HashSet<(u64, u64)>,
     not_entered: Vec<PathBuf>,
+    /// The path of the directory of the cursor.
+    path: PathBuf,
 }
 
 struct Frame {
-    path: PathBuf,
-    meta: Metadata,
+    node: Node,
     depth: usize,
     summary: Summary,
-    subdirs: Vec<(PathBuf, Metadata)>,
+    subdirs: Vec<(OsString, Node)>,
     visit_below: bool,
     mark: bool,
 }
 
 impl Frame {
-    fn into_item(self) -> Item {
-        self.summary.into_item(self.path, &self.meta)
+    fn into_item(self, path: PathBuf) -> Item {
+        self.summary.into_item(path, &self.node)
     }
 }
 
 impl<F: FnMut(&DirVisit<'_>) -> Visit> Walker<'_, F> {
-    /// Reads one directory: measures its files, and lists the subdirectories
-    /// that the walk enters later.
-    fn enter(&mut self, path: PathBuf, meta: Metadata, depth: usize, visit: bool) -> Frame {
+    /// Reads the directory of the cursor: measures its files, and lists the
+    /// subdirectories that the walk enters later.
+    fn read(&mut self, cursor: &Cursor, node: Node, depth: usize, visit: bool) -> Frame {
         let mut frame = Frame {
             summary: Summary::default(),
             subdirs: Vec::new(),
             visit_below: false,
             mark: false,
-            path,
-            meta,
+            node,
             depth,
         };
-        frame.summary.add(&frame.meta, &mut self.seen_links);
+        frame.summary.add(&frame.node, &mut self.seen_links);
         let visit = visit && depth <= self.visit_depth;
-        let mut entries = Vec::new();
-        let listing = match fs::read_dir(&frame.path) {
-            Ok(listing) => listing,
-            Err(_) => {
-                frame.summary.unreadable = true;
-                return frame;
-            }
+        let Ok(names) = list_dir(cursor.fd()) else {
+            frame.summary.unreadable = true;
+            return frame;
         };
-        for entry in listing {
-            let Ok(entry) = entry else {
-                frame.summary.unreadable = true;
-                continue;
-            };
-            let child = entry.path();
-            let meta = match entry.metadata() {
-                Ok(meta) => meta,
+        let mut entries = Vec::new();
+        for name in names {
+            let child = match Node::at(cursor.fd(), &name) {
+                Ok(child) => child,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(_) => {
                     frame.summary.unreadable = true;
@@ -313,23 +323,25 @@ impl<F: FnMut(&DirVisit<'_>) -> Visit> Walker<'_, F> {
             };
             if visit {
                 entries.push(Entry {
-                    name: entry.file_name(),
-                    kind: EntryKind::of(&meta),
+                    name: name.clone(),
+                    kind: EntryKind::of(child.kind),
                 });
             }
-            let boundary = (self.check_mounts && self.mounts.is_mount_point(&child))
-                || (meta.is_dir() && meta.dev() != self.device);
+            let is_dir = child.kind == FileType::Directory;
+            let boundary = child.mount_root
+                || (is_dir && child.device != self.device)
+                || (self.check_mounts && self.mounts.is_mount_point(&self.path.join(&name)));
             if boundary {
-                self.not_entered.push(child);
-            } else if meta.is_dir() {
-                frame.subdirs.push((child, meta));
+                self.not_entered.push(self.path.join(&name));
+            } else if is_dir {
+                frame.subdirs.push((name, child));
             } else {
-                frame.summary.add(&meta, &mut self.seen_links);
+                frame.summary.add(&child, &mut self.seen_links);
             }
         }
         if visit {
             let view = DirVisit {
-                path: &frame.path,
+                path: &self.path,
                 depth,
                 entries: &entries,
             };
@@ -356,18 +368,17 @@ struct Summary {
 }
 
 impl Summary {
-    fn add(&mut self, meta: &Metadata, seen_links: &mut HashSet<(u64, u64)>) {
-        let first_link =
-            meta.is_dir() || meta.nlink() <= 1 || seen_links.insert((meta.dev(), meta.ino()));
+    fn add(&mut self, node: &Node, seen_links: &mut HashSet<(u64, u64)>) {
+        let first_link = node.kind == FileType::Directory
+            || node.links <= 1
+            || seen_links.insert((node.device, node.inode));
         if first_link {
-            self.bytes += meta.blocks() * 512;
+            self.bytes += node.bytes;
         }
-        if meta.is_file() {
+        if node.kind == FileType::RegularFile {
             self.regular_files += 1;
         }
-        let mtime = Timestamp::new(meta.mtime(), meta.mtime_nsec() as i32).ok();
-        let ctime = Timestamp::new(meta.ctime(), meta.ctime_nsec() as i32).ok();
-        self.newest_change = self.newest_change.max(mtime).max(ctime);
+        self.newest_change = self.newest_change.max(node.mtime).max(node.ctime);
     }
 
     fn merge(&mut self, other: &Summary) {
@@ -377,14 +388,14 @@ impl Summary {
         self.regular_files += other.regular_files;
     }
 
-    fn into_item(self, path: PathBuf, meta: &Metadata) -> Item {
+    fn into_item(self, path: PathBuf, node: &Node) -> Item {
         Item {
             path,
             bytes: self.bytes,
             newest_change: self.newest_change,
             unreadable: self.unreadable,
-            device: meta.dev(),
-            inode: meta.ino(),
+            device: node.device,
+            inode: node.inode,
         }
     }
 }
@@ -455,15 +466,31 @@ pub enum RemoveError {
 /// and the path must be canonical already, as the plan gives them (the root
 /// from `config::resolve_root`): when one of them resolves to another
 /// place, a symbolic link changed after the plan, and the removal is
-/// refused. When `path`
-/// is a symbolic link, only the link is removed. The removal opens each
-/// directory relative to its parent with `O_NOFOLLOW`, so that a directory
-/// that is changed to a link during the removal is not followed. It does not
-/// go into a mount point or a directory on another device: it keeps them and
-/// the directories above them. A directory with no write permission for the
-/// owner gets it, so that read-only trees (for example a Go module cache in a
-/// temporary directory) can be removed.
+/// refused. When `path` is a symbolic link, only the link is removed.
+///
+/// The removal opens each directory relative to its parent with
+/// `O_NOFOLLOW` and checks its device and inode (see [`Cursor`]), so that a
+/// directory that is changed to a link during the removal is not followed.
+/// It does not go into a mount point or a directory on another device: it
+/// keeps them and the directories above them. A directory with no write
+/// permission for the owner gets it, so that read-only trees (for example a
+/// Go module cache in a temporary directory) can be removed. A directory
+/// that stays gets its old mode back.
+///
+/// In a dry run, a directory that another user owns and that harava cannot
+/// write is a failure with `permission_denied`: the real run cannot empty
+/// it, but `podman unshare` can when a subuid owns it.
 pub fn remove_tree(path: &Path, options: &RemoveOptions<'_>) -> Result<Removal, RemoveError> {
+    remove_tree_as(path, options, rustix::process::geteuid().as_raw())
+}
+
+/// [`remove_tree`] for the user `euid`. A test gives another user, to
+/// simulate a directory that a subuid owns.
+fn remove_tree_as(
+    path: &Path,
+    options: &RemoveOptions<'_>,
+    euid: u32,
+) -> Result<Removal, RemoveError> {
     let io_error = |path: &Path| {
         let path = path.to_path_buf();
         move |source| RemoveError::Io { path, source }
@@ -495,21 +522,21 @@ pub fn remove_tree(path: &Path, options: &RemoveOptions<'_>) -> Result<Removal, 
         });
     }
 
-    // Open each directory from the root down to the parent of the target with
-    // O_NOFOLLOW, and check that none of them is a mount point.
+    // Go from the root down to the parent of the target, and check that none
+    // of the directories is a mount point.
     let root_node = Node::of_path(&root).map_err(io_error(&root))?;
-    let mut dir = open_dir(&root).map_err(io_error(&root))?;
+    let mut cursor = Cursor::open(&root, &root_node).map_err(io_error(&root))?;
     let mut names: Vec<&OsStr> = relative.iter().collect();
     let name = names.pop().expect("relative path is not empty");
     let mut current = root.clone();
     for component in names {
         current.push(component);
-        let node = Node::at(dir.as_fd(), component).map_err(io_error(&current))?;
+        let node = Node::at(cursor.fd(), component).map_err(io_error(&current))?;
         check_dir_boundary(&node, &current, &root_node, options.mounts)?;
-        dir = open_dir_at(dir.as_fd(), component).map_err(io_error(&current))?;
+        cursor.down(component, &node).map_err(io_error(&current))?;
     }
 
-    let node = Node::at(dir.as_fd(), name).map_err(io_error(&target))?;
+    let node = Node::at(cursor.fd(), name).map_err(io_error(&target))?;
     if node.kind == FileType::Directory {
         check_dir_boundary(&node, &target, &root_node, options.mounts)?;
     } else if node.mount_root || options.mounts.is_mount_point(&target) {
@@ -520,7 +547,9 @@ pub fn remove_tree(path: &Path, options: &RemoveOptions<'_>) -> Result<Removal, 
         device: root_node.device,
         mounts: options.mounts,
         check_mounts: options.mounts.has_points_below(&target),
+        euid,
         seen_links: HashSet::new(),
+        path: current,
         removal: Removal {
             path: target.clone(),
             dry_run: options.dry_run,
@@ -530,12 +559,9 @@ pub fn remove_tree(path: &Path, options: &RemoveOptions<'_>) -> Result<Removal, 
         },
     };
     if node.kind == FileType::Directory {
-        let opened = open_dir_at(dir.as_fd(), name).map_err(io_error(&target))?;
-        if remover.empty_dir(opened.as_fd(), &target, &node) {
-            remover.unlink(dir.as_fd(), name, &target, &node);
-        }
-    } else {
-        remover.unlink(dir.as_fd(), name, &target, &node);
+        remover.remove_dir(&mut cursor, name, node);
+    } else if let Err(error) = remover.unlink(cursor.fd(), name, &node) {
+        remover.fail(target, error);
     }
     Ok(remover.removal)
 }
@@ -556,94 +582,189 @@ fn check_dir_boundary(
 }
 
 struct Remover<'a> {
-    device: (u32, u32),
+    device: u64,
     mounts: &'a MountTable,
     check_mounts: bool,
+    /// The user of the removal, for the check of a dry run.
+    euid: u32,
     seen_links: HashSet<u64>,
+    /// The path of the directory of the cursor.
+    path: PathBuf,
     removal: Removal,
 }
 
+/// A directory that the remover empties. The cursor is in it.
+struct Level {
+    /// The name in the parent directory.
+    name: OsString,
+    node: Node,
+    /// The entries that the remover did not examine yet.
+    names: Vec<OsString>,
+    /// No entry stayed so far.
+    empty: bool,
+    /// The remover added the owner permissions. When the directory stays,
+    /// it gets its old mode back.
+    mode_changed: bool,
+}
+
+/// What [`Remover::examine`] did with an entry.
+enum Next {
+    /// The entry is removed (true) or stays (false).
+    Done(bool),
+    /// The entry is a directory to empty and remove.
+    Enter(OsString, Node),
+}
+
 impl Remover<'_> {
-    /// Removes the content of the open directory `dir`. Returns true when the
-    /// directory is empty after this (in a dry run: would be empty).
-    fn empty_dir(&mut self, dir: BorrowedFd<'_>, path: &Path, node: &Node) -> bool {
-        match Node::of_fd(dir) {
-            Ok(opened) if opened.device == node.device && opened.inode == node.inode => {}
-            Ok(_) => {
-                let error = io::Error::other("the directory changed during the removal");
-                return self.fail(path, error);
-            }
-            Err(error) => return self.fail(path, error),
-        }
-        if !self.removal.dry_run && node.permissions & 0o700 != 0o700 {
-            let mode = Mode::from_bits_truncate(node.permissions | 0o700);
-            if let Err(error) = rustix::fs::fchmod(dir, mode) {
-                return self.fail(path, error.into());
-            }
-        }
-        let names = match list_dir(dir) {
-            Ok(names) => names,
-            Err(error) => return self.fail(path, error),
+    /// Removes the directory `name` in the directory of the cursor, and all
+    /// that is in it. Returns true when it is removed (in a dry run: when it
+    /// would be removed). The work is a loop with a stack, not a recursion,
+    /// so that a deep tree cannot overflow the call stack. The cursor ends
+    /// in the directory where it started. When it cannot go back up, the
+    /// removal stops and the rest stays.
+    fn remove_dir(&mut self, cursor: &mut Cursor, name: &OsStr, node: Node) -> bool {
+        let Some(top) = self.enter(cursor, name.to_os_string(), node) else {
+            return false;
         };
-        let mut empty = true;
-        for name in names {
-            let child_path = path.join(&name);
-            let child = match Node::at(dir, &name) {
-                Ok(child) => child,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    self.fail(&child_path, error);
-                    empty = false;
-                    continue;
-                }
+        let mut stack = vec![top];
+        loop {
+            let level = stack.last_mut().expect("the stack is not empty");
+            if let Some(name) = level.names.pop() {
+                let removed = match self.examine(cursor, name) {
+                    Next::Done(removed) => removed,
+                    Next::Enter(name, node) => match self.enter(cursor, name, node) {
+                        Some(child) => {
+                            stack.push(child);
+                            continue;
+                        }
+                        None => false,
+                    },
+                };
+                stack.last_mut().expect("the stack is not empty").empty &= removed;
+                continue;
+            }
+            let level = stack.pop().expect("the stack is not empty");
+            let Some(removed) = self.leave(cursor, level) else {
+                return false;
             };
-            let removed = if child.kind == FileType::Directory {
-                self.remove_subdir(dir, &name, &child_path, &child)
-            } else if child.mount_root
-                || (self.check_mounts && self.mounts.is_mount_point(&child_path))
-            {
-                self.removal.not_entered.push(child_path);
-                false
-            } else {
-                self.unlink(dir, &name, &child_path, &child)
-            };
-            empty &= removed;
+            match stack.last_mut() {
+                Some(parent) => parent.empty &= removed,
+                None => return removed,
+            }
         }
-        empty
     }
 
-    fn remove_subdir(
-        &mut self,
-        parent: BorrowedFd<'_>,
-        name: &OsStr,
-        path: &Path,
-        node: &Node,
-    ) -> bool {
-        let boundary = node.device != self.device
-            || node.mount_root
-            || (self.check_mounts && self.mounts.is_mount_point(path));
-        if boundary {
-            self.removal.not_entered.push(path.to_path_buf());
-            return false;
-        }
-        let dir = match open_dir_at(parent, name) {
-            Ok(dir) => dir,
-            Err(error) => return self.fail(path, error),
+    /// Examines one entry of the directory of the cursor: removes a file or
+    /// a link, keeps a mount point, and gives a subdirectory to enter.
+    fn examine(&mut self, cursor: &Cursor, name: OsString) -> Next {
+        let child = match Node::at(cursor.fd(), &name) {
+            Ok(child) => child,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Next::Done(true),
+            Err(error) => return Next::Done(self.fail(self.path.join(&name), error)),
         };
-        self.empty_dir(dir.as_fd(), path, node) && self.unlink(parent, name, path, node)
+        let is_dir = child.kind == FileType::Directory;
+        let boundary = child.mount_root
+            || (is_dir && child.device != self.device)
+            || (self.check_mounts && self.mounts.is_mount_point(&self.path.join(&name)));
+        if boundary {
+            self.removal.not_entered.push(self.path.join(&name));
+            return Next::Done(false);
+        }
+        if is_dir {
+            return Next::Enter(name, child);
+        }
+        match self.unlink(cursor.fd(), &name, &child) {
+            Ok(()) => Next::Done(true),
+            Err(error) => Next::Done(self.fail(self.path.join(&name), error)),
+        }
+    }
+
+    /// Goes into the subdirectory `name` and lists it. `None` when the
+    /// cursor cannot go into it: then the cursor stays where it is.
+    fn enter(&mut self, cursor: &mut Cursor, name: OsString, node: Node) -> Option<Level> {
+        self.path.push(&name);
+        if let Err(error) = cursor.down(&name, &node) {
+            self.fail(self.path.clone(), error);
+            self.path.pop();
+            return None;
+        }
+        let mut level = Level {
+            name,
+            node,
+            names: Vec::new(),
+            empty: true,
+            mode_changed: false,
+        };
+        if let Err(error) = self.prepare(cursor.fd(), &mut level) {
+            level.empty = self.fail(self.path.clone(), error);
+        }
+        Some(level)
+    }
+
+    /// Gives the owner the permissions to empty the directory, when they
+    /// are missing, and lists it. A dry run changes nothing: it only checks
+    /// that the real run can empty the directory.
+    fn prepare(&mut self, dir: BorrowedFd<'_>, level: &mut Level) -> io::Result<()> {
+        let permissions = level.node.permissions;
+        if self.removal.dry_run {
+            if !self.can_empty(dir, &level.node) {
+                let error = io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "another user owns the directory and harava cannot write it: \
+                     the removal may need podman unshare",
+                );
+                level.empty = self.fail(self.path.clone(), error);
+            }
+        } else if permissions & 0o700 != 0o700 {
+            rustix::fs::fchmod(dir, Mode::from_bits_truncate(permissions | 0o700))?;
+            level.mode_changed = true;
+        }
+        level.names = list_dir(dir)?;
+        Ok(())
+    }
+
+    /// True when the real run can remove the entries of the directory: the
+    /// user owns it, thus can add the permissions, or can write it now.
+    fn can_empty(&self, dir: BorrowedFd<'_>, node: &Node) -> bool {
+        let access = Access::WRITE_OK | Access::EXEC_OK;
+        node.owner == self.euid || rustix::fs::accessat(dir, c".", access, AtFlags::EACCESS).is_ok()
+    }
+
+    /// Goes back to the parent, and removes the directory when it is empty.
+    /// A directory that stays gets its old mode back. `None` when the cursor
+    /// cannot go back up.
+    fn leave(&mut self, cursor: &mut Cursor, level: Level) -> Option<bool> {
+        let dir = match cursor.up() {
+            Ok(dir) => dir,
+            Err(error) => {
+                self.fail(self.path.clone(), error);
+                return None;
+            }
+        };
+        let removed = level.empty
+            && match self.unlink(cursor.fd(), &level.name, &level.node) {
+                Ok(()) => true,
+                Err(error) => self.fail(self.path.clone(), error),
+            };
+        if !removed && level.mode_changed {
+            let mode = Mode::from_bits_truncate(level.node.permissions);
+            if let Err(error) = rustix::fs::fchmod(&dir, mode) {
+                self.fail(self.path.clone(), error.into());
+            }
+        }
+        self.path.pop();
+        Some(removed)
     }
 
     /// Removes one entry: a file, a link or an empty directory.
-    fn unlink(&mut self, parent: BorrowedFd<'_>, name: &OsStr, path: &Path, node: &Node) -> bool {
+    fn unlink(&mut self, parent: BorrowedFd<'_>, name: &OsStr, node: &Node) -> io::Result<()> {
         if !self.removal.dry_run {
             let flags = if node.kind == FileType::Directory {
                 AtFlags::REMOVEDIR
             } else {
                 AtFlags::empty()
             };
-            if let Err(error) = rustix::fs::unlinkat(parent, name, flags) {
-                return self.fail(path, error.into());
-            }
+            rustix::fs::unlinkat(parent, name, flags)?;
         }
         // The link count goes down with each removed link, so also an entry
         // with one link can be the last link of a file that was counted.
@@ -654,13 +775,13 @@ impl Remover<'_> {
         if !counted {
             self.removal.bytes += node.bytes;
         }
-        true
+        Ok(())
     }
 
     /// Records a failure. Returns false, the value for "not removed".
-    fn fail(&mut self, path: &Path, error: io::Error) -> bool {
+    fn fail(&mut self, path: PathBuf, error: io::Error) -> bool {
         self.removal.failed.push(Failure {
-            path: path.to_path_buf(),
+            path,
             error: error.to_string(),
             permission_denied: error.kind() == io::ErrorKind::PermissionDenied,
         });
@@ -668,15 +789,77 @@ impl Remover<'_> {
     }
 }
 
-/// The metadata that the remover uses, from `statx`, which also tells
-/// whether a directory is a mount root.
+/// An open directory in a tree, and the way back to where it started. It
+/// goes into a subdirectory relative to the current directory with
+/// `O_NOFOLLOW`, and goes back with `..`. Each step checks the device and
+/// the inode, so that a directory that a symbolic link or a rename replaced
+/// is never used. Only one directory is open at a time, thus a deep tree
+/// does not use one file descriptor for each level.
+struct Cursor {
+    dir: OwnedFd,
+    /// The device and the inode of each directory from the start to the
+    /// current one.
+    trail: Vec<(u64, u64)>,
+}
+
+impl Cursor {
+    /// Opens `path`, which must be the directory `node`.
+    fn open(path: &Path, node: &Node) -> io::Result<Self> {
+        let dir = open_dir(path)?;
+        check_identity(dir.as_fd(), node.id())?;
+        Ok(Self {
+            dir,
+            trail: vec![node.id()],
+        })
+    }
+
+    fn fd(&self) -> BorrowedFd<'_> {
+        self.dir.as_fd()
+    }
+
+    /// Goes into the subdirectory `name`, which must be the directory `node`.
+    fn down(&mut self, name: &OsStr, node: &Node) -> io::Result<()> {
+        let dir = open_dir_at(self.fd(), name)?;
+        check_identity(dir.as_fd(), node.id())?;
+        self.dir = dir;
+        self.trail.push(node.id());
+        Ok(())
+    }
+
+    /// Goes back to the parent directory. Returns the directory that it
+    /// leaves, still open.
+    fn up(&mut self) -> io::Result<OwnedFd> {
+        let Some(&parent) = self.trail.iter().rev().nth(1) else {
+            return Err(io::Error::other("the walk is at its start"));
+        };
+        let dir = open_dir_at(self.fd(), OsStr::new(".."))?;
+        check_identity(dir.as_fd(), parent)?;
+        self.trail.pop();
+        Ok(std::mem::replace(&mut self.dir, dir))
+    }
+}
+
+fn check_identity(dir: BorrowedFd<'_>, expected: (u64, u64)) -> io::Result<()> {
+    if Node::of_fd(dir)?.id() == expected {
+        Ok(())
+    } else {
+        Err(io::Error::other("the directory changed during the walk"))
+    }
+}
+
+/// The metadata of an entry, from `statx`, which also tells whether a
+/// directory is a mount root.
+#[derive(Debug, Clone)]
 struct Node {
     kind: FileType,
     permissions: u32,
-    device: (u32, u32),
+    owner: u32,
+    device: u64,
     inode: u64,
     links: u32,
     bytes: u64,
+    mtime: Option<Timestamp>,
+    ctime: Option<Timestamp>,
     mount_root: bool,
 }
 
@@ -701,8 +884,13 @@ impl Node {
         )?))
     }
 
+    /// The node of `path` itself: a symbolic link is not followed.
     fn of_path(path: &Path) -> io::Result<Self> {
-        Self::of_fd(open_dir(path)?.as_fd())
+        Self::at(rustix::fs::CWD, path.as_os_str())
+    }
+
+    fn id(&self) -> (u64, u64) {
+        (self.device, self.inode)
     }
 
     fn from_statx(stat: rustix::fs::Statx) -> Self {
@@ -711,20 +899,24 @@ impl Node {
             .stx_attributes_mask
             .contains(StatxAttributes::MOUNT_ROOT)
             && stat.stx_attributes.contains(StatxAttributes::MOUNT_ROOT);
+        let time = |t: rustix::fs::StatxTimestamp| Timestamp::new(t.tv_sec, t.tv_nsec as i32).ok();
         Self {
             kind: FileType::from_raw_mode(mode),
             permissions: mode & 0o7777,
-            device: (stat.stx_dev_major, stat.stx_dev_minor),
+            owner: stat.stx_uid,
+            device: rustix::fs::makedev(stat.stx_dev_major, stat.stx_dev_minor),
             inode: stat.stx_ino,
             links: stat.stx_nlink,
             bytes: stat.stx_blocks * 512,
+            mtime: time(stat.stx_mtime),
+            ctime: time(stat.stx_ctime),
             mount_root,
         }
     }
 }
 
 fn open_dir(path: &Path) -> io::Result<OwnedFd> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     Ok(rustix::fs::open(path, flags, Mode::empty())?)
 }
 
@@ -806,7 +998,8 @@ pub fn disk_space(path: &Path) -> io::Result<DiskSpace> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::fs::Metadata;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::time::{Duration, SystemTime};
 
     use tempfile::TempDir;
@@ -1050,6 +1243,133 @@ mod tests {
         let removal = remove(&t.path("root/item"), &t.root(), &no_mounts()).unwrap();
         assert!(removal.is_complete(), "{removal:?}");
         assert!(!t.path("root/item").exists());
+    }
+
+    #[test]
+    fn a_kept_directory_gets_its_old_mode_back() {
+        let t = tree();
+        t.file("root/item/ro/mnt/data.txt", b"on another mount");
+        t.file("root/item/ro/out.o", b"object");
+        let read_only = t.path("root/item/ro");
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o555)).unwrap();
+        let mounts = MountTable::from_points([t.path("root/item/ro/mnt")]);
+        let removal = remove(&t.path("root/item"), &t.root(), &mounts).unwrap();
+        let mode = fs::metadata(&read_only).unwrap().permissions().mode();
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(removal.not_entered, vec![t.path("root/item/ro/mnt")]);
+        assert!(!t.path("root/item/ro/out.o").exists());
+        assert_eq!(mode & 0o7777, 0o555, "the kept directory keeps its mode");
+    }
+
+    /// Makes `depth` nested directories below `top`, relative to the open
+    /// parent, because the full path is longer than `PATH_MAX`.
+    fn deep_tree(top: &Path, depth: usize) {
+        fs::create_dir(top).unwrap();
+        let mut dir = open_dir(top).unwrap();
+        for _ in 0..depth {
+            rustix::fs::mkdirat(&dir, "d", Mode::from_bits_truncate(0o755)).unwrap();
+            dir = open_dir_at(dir.as_fd(), OsStr::new("d")).unwrap();
+        }
+        let flags = OFlags::CREATE | OFlags::WRONLY | OFlags::CLOEXEC;
+        rustix::fs::openat(&dir, "leaf.txt", flags, Mode::from_bits_truncate(0o644)).unwrap();
+    }
+
+    #[test]
+    fn a_very_deep_tree_is_measured_and_removed_with_a_small_stack() {
+        let t = tree();
+        let top = t.path("root/deep");
+        deep_tree(&top, 20_000);
+        let root = t.root();
+        let (item, removal) = std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || {
+                let item = measure(&top, &no_mounts()).unwrap();
+                (item, remove(&top, &root, &no_mounts()).unwrap())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(!item.unreadable, "{item:?}");
+        assert!(removal.is_complete(), "{:?}", removal.failed.first());
+        assert_eq!(removal.bytes, item.bytes);
+        assert!(!t.path("root/deep").exists());
+    }
+
+    #[test]
+    fn dry_run_tells_when_only_podman_unshare_can_empty_a_directory() {
+        let t = tree();
+        t.file("root/item/layer/file", b"x");
+        let layer = t.path("root/item/layer");
+        fs::set_permissions(&layer, fs::Permissions::from_mode(0o555)).unwrap();
+        let options = RemoveOptions {
+            root: &t.root(),
+            mounts: &no_mounts(),
+            dry_run: true,
+        };
+        // Another user owns the directory, as a subuid of Podman does.
+        let other_user = rustix::process::geteuid().as_raw() + 1;
+        let removal = remove_tree_as(&t.path("root/item"), &options, other_user).unwrap();
+        fs::set_permissions(&layer, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(removal.failed.len(), 1, "{removal:?}");
+        assert_eq!(removal.failed[0].path, layer);
+        assert!(removal.failed[0].permission_denied);
+        assert!(
+            removal.failed[0].error.contains("podman unshare"),
+            "{removal:?}"
+        );
+        // The owner can change the mode, thus the real run can remove it.
+        let removal = remove_tree(&t.path("root/item"), &options).unwrap();
+        assert!(removal.is_complete(), "{removal:?}");
+    }
+
+    #[test]
+    fn walk_does_not_follow_a_symlink_that_replaced_a_directory() {
+        let t = tree();
+        t.file("outside/big.bin", &[1u8; 100_000]);
+        t.file("root/item/sub/small.txt", b"x");
+        let mut visited = Vec::new();
+        let walk = walk(&t.path("root/item"), &no_mounts(), 1, |dir| {
+            visited.push(dir.entries.to_vec());
+            if dir.depth == 0 {
+                // After the listing, another program puts a link in the place
+                // of the directory.
+                fs::rename(t.path("root/item/sub"), t.path("moved")).unwrap();
+                symlink(t.path("outside"), t.path("root/item/sub")).unwrap();
+            }
+            Visit::Continue
+        })
+        .unwrap();
+        assert!(walk.item.bytes < 100_000, "{:?}", walk.item);
+        assert!(walk.item.unreadable, "{:?}", walk.item);
+        let names: Vec<&OsString> = visited.iter().flatten().map(|e| &e.name).collect();
+        assert!(!names.contains(&&OsString::from("big.bin")), "{names:?}");
+    }
+
+    #[test]
+    fn a_start_directory_that_cannot_be_opened_has_an_unknown_age() {
+        let t = tree();
+        t.file("root/locked/secret.txt", b"x");
+        let locked = t.path("root/locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable_anyway = fs::read_dir(&locked).is_ok();
+        let item = measure(&locked, &no_mounts()).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        if readable_anyway {
+            return; // root can read the directory: nothing to test
+        }
+        assert!(item.unreadable, "{item:?}");
+        assert!(item.bytes > 0);
+    }
+
+    #[test]
+    fn walk_gives_the_device_and_inode_of_std() {
+        let t = tree();
+        let file = t.file("root/item/a.txt", b"x");
+        for path in [t.path("root/item"), file] {
+            let item = measure(&path, &no_mounts()).unwrap();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            assert_eq!((item.device, item.inode), (meta.dev(), meta.ino()));
+        }
     }
 
     #[test]
