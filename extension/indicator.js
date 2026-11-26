@@ -569,17 +569,23 @@ class HaravaIndicator extends PanelMenu.Button {
                 this._notify('harava pending failed', error.message);
             return;
         }
-        if (pending.count === 0) {
+        // plan_id is null when there is no plan.
+        if (pending.plan_id === null || pending.count === 0) {
             this._notify('harava', 'The dry run list is empty.');
             this.refresh();
             return;
         }
+        // harava approves only the plan with this ID. With no ID, an approval
+        // can remove a plan of a later dry run that the person did not see.
+        const canApprove = typeof pending.plan_id === 'string';
         const now = new Date();
         const items = plural(pending.count, 'item', 'items');
         const size = formatBytes(pending.bytes);
         const choice = await this._ask({
             title: `Dry run: ${items}, ${size} would be removed`,
-            description: `The dry run of ${formatClock(pending.created, now)} removed nothing.`,
+            description: `The dry run of ${formatClock(pending.created, now)} removed nothing.` +
+                (canApprove ? '' : ' The list has no plan ID, thus the menu cannot approve it. ' +
+                    'Update harava.'),
             lists: [{
                 rows: pending.entries.map(entry => ({
                     title: entry.path ? tildePath(entry.path, HOME) : entry.name,
@@ -587,10 +593,10 @@ class HaravaIndicator extends PanelMenu.Button {
                     detail: details(classLabel(entry.class), entry.reason_text),
                 })),
             }],
-            choices: [
+            choices: canApprove ? [
                 {label: 'Remove these', value: 'approve'},
                 {label: 'Remove and turn on automatic removal', value: 'apply'},
-            ],
+            ] : [],
             cancelLabel: 'Close',
         });
         if (choice === null)

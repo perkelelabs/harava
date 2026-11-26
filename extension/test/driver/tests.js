@@ -627,6 +627,35 @@ const TESTS = [
         expectTrue('the message of harava', fresh[0].body.includes('the pending plan is feedfacecafebeef'));
     }],
 
+    ['a dry run list with no plan ID offers no approval', async driver => {
+        setScenario('dry-run');
+        writeFile(`${FAKE}/plan_id`, 'missing');
+        const box = await openMenu(driver);
+        await clickText(driver, box, 'Dry run: 2 items, 18 GB would be removed');
+        await waitForCall('pending --json');
+        const dialog = await waitForDialog('the dry run list');
+        const content = dialogContent(dialog);
+        expect('buttons', content.buttons, ['Close']);
+        expectTrue(`the description tells why: ${content.description}`,
+            content.description.endsWith('The list has no plan ID, thus the menu cannot approve it. Update harava.'));
+        findLabel(dialog, '/home/user/tmp/tmpk2j4h1x9');
+        await choose(driver, dialog, 'Close');
+        expect('actions', actions(), ['pending --json']);
+    }],
+
+    ['a dry run with no plan tells that the list is empty', async driver => {
+        setScenario('dry-run');
+        writeFile(`${FAKE}/plan_id`, 'null');
+        const before = new Set(notifications());
+        const box = await openMenu(driver);
+        await clickText(driver, box, 'Dry run: 2 items, 18 GB would be removed');
+        await waitForCall('pending --json');
+        const fresh = notifications().filter(notification => !before.has(notification));
+        expect('notifications', fresh.map(n => [n.title, n.body]), [['harava', 'The dry run list is empty.']]);
+        expect('dialogs', dialogs().length, 0);
+        expect('actions', actions(), ['pending --json']);
+    }],
+
     ['Show all opens the history', async driver => {
         const box = await openMenu(driver);
         await clickButton(driver, box, 'Show all');
