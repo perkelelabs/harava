@@ -1,0 +1,275 @@
+//! The command line. The argument types are in the library, so that
+//! `commands` and the tests can use them. `main.rs` only parses and calls
+//! `commands::run`.
+
+use std::str::FromStr;
+
+use clap::{Args, Parser, Subcommand};
+use jiff::SignedDuration;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "harava",
+    version,
+    about = "Disk cleaner for developer machines"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Classify all items, and write the suggestions and the usage summary.
+    /// Removes nothing.
+    Scan,
+    /// Make the removal plan and execute it. In dry-run mode, store the plan
+    /// as pending and remove nothing.
+    Clean(CleanArgs),
+    /// Show the pending plan of the last dry run.
+    Pending(JsonArgs),
+    /// Remove the items of the pending plan, in all modes.
+    Approve(ApproveArgs),
+    /// Remove suggestions, in all modes. A one-time group decision gives the
+    /// member IDs that the menu showed.
+    Remove(RemoveArgs),
+    /// Keep suggestions, always or for some days.
+    Keep(KeepArgs),
+    /// Cancel a keep decision.
+    Unkeep(UnkeepArgs),
+    /// Show or cancel the standing rules.
+    #[command(subcommand)]
+    Rule(RuleCommand),
+    /// Stop the automatic removal for a time.
+    Pause(PauseArgs),
+    /// Start the automatic removal again after a pause.
+    Resume,
+    /// Print the state as JSON for the GNOME extension (docs/status.md).
+    Status,
+    /// Show the removal history.
+    History(HistoryArgs),
+    /// Read or change the config.
+    #[command(subcommand)]
+    Config(ConfigCommand),
+}
+
+#[derive(Debug, Args)]
+pub struct CleanArgs {
+    /// Remove nothing in this run, also in apply mode.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct JsonArgs {
+    /// Print JSON (docs/status.md).
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ApproveArgs {
+    /// Also change the mode to apply, which turns on the automatic removal.
+    #[arg(long)]
+    pub apply: bool,
+    /// Do all checks, but remove nothing.
+    #[arg(long, conflicts_with = "apply")]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct RemoveArgs {
+    /// IDs of item suggestions or of group members. A group ID is refused:
+    /// give the member IDs that the menu showed.
+    #[arg(value_name = "ID", required_unless_present = "standing")]
+    pub ids: Vec<String>,
+    /// Store a standing "remove" rule for the group (same parent directory,
+    /// class and reason). The next `clean` applies it with the age limit of
+    /// the class. The IDs, when given, are removed now.
+    #[arg(long, value_name = "GROUP_ID")]
+    pub standing: Option<String>,
+    /// Do all checks, but remove nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct KeepArgs {
+    /// IDs of item suggestions or of group members.
+    #[arg(value_name = "ID", required_unless_present = "standing")]
+    pub ids: Vec<String>,
+    /// Keep for this number of days. Without it, keep always.
+    #[arg(long, conflicts_with = "standing")]
+    pub days: Option<u32>,
+    /// Store a standing "keep" rule for the group (same parent directory,
+    /// class and reason). It keeps the current and future members.
+    #[arg(long, value_name = "GROUP_ID")]
+    pub standing: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct UnkeepArgs {
+    /// The ID of a kept item.
+    pub id: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RuleCommand {
+    /// List the standing rules.
+    List(JsonArgs),
+    /// Cancel a standing rule.
+    Cancel {
+        /// The rule ID (the ID of the group that the rule was made from).
+        id: String,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct PauseArgs {
+    /// `30m`, `1h`, `2d`, `until-tomorrow` or `forever`.
+    pub duration: PauseFor,
+}
+
+/// The length of a pause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseFor {
+    Duration(SignedDuration),
+    /// Until 00:00 of the next day, local time.
+    UntilTomorrow,
+    /// Until `harava resume`.
+    Forever,
+}
+
+impl FromStr for PauseFor {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        match text {
+            "until-tomorrow" => return Ok(Self::UntilTomorrow),
+            "forever" => return Ok(Self::Forever),
+            _ => {}
+        }
+        let error = || format!("{text:?} is not 30m, 1h, 2d, until-tomorrow or forever");
+        let unit = text.chars().last().ok_or_else(error)?;
+        let number: i64 = text[..text.len() - unit.len_utf8()]
+            .parse()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(error)?;
+        let minutes = match unit {
+            'm' => number,
+            'h' => number.checked_mul(60).ok_or_else(error)?,
+            'd' => number.checked_mul(24 * 60).ok_or_else(error)?,
+            _ => return Err(error()),
+        };
+        Ok(Self::Duration(SignedDuration::from_mins(minutes)))
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct HistoryArgs {
+    /// Print JSON (docs/status.md).
+    #[arg(long)]
+    pub json: bool,
+    /// Show only the newest N removals.
+    #[arg(long, value_name = "N")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print the JSON value of a dotted key, for example `age_days.temporary`.
+    /// Without a key, print the whole config.
+    Get { key: Option<String> },
+    /// Change one key. The value is read as JSON when it is valid JSON, else
+    /// as a string.
+    Set { key: String, value: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn parse(line: &str) -> Result<Command, clap::Error> {
+        Cli::try_parse_from(line.split_whitespace()).map(|cli| cli.command)
+    }
+
+    #[test]
+    fn the_cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn remove_takes_ids_or_a_standing_group() {
+        let Command::Remove(args) = parse("harava remove a1 b2").unwrap() else {
+            panic!()
+        };
+        assert_eq!(args.ids, ["a1", "b2"]);
+        assert_eq!(args.standing, None);
+        let Command::Remove(args) = parse("harava remove --standing g1 a1 --dry-run").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(args.standing.as_deref(), Some("g1"));
+        assert_eq!(args.ids, ["a1"]);
+        assert!(args.dry_run);
+        assert!(parse("harava remove").is_err());
+    }
+
+    #[test]
+    fn keep_days_and_standing_do_not_go_together() {
+        let Command::Keep(args) = parse("harava keep --days 7 a1").unwrap() else {
+            panic!()
+        };
+        assert_eq!(args.days, Some(7));
+        assert!(parse("harava keep --standing g1").is_ok());
+        assert!(parse("harava keep --standing g1 --days 7").is_err());
+        assert!(parse("harava keep").is_err());
+    }
+
+    #[test]
+    fn approve_apply_and_dry_run_do_not_go_together() {
+        assert!(parse("harava approve --apply").is_ok());
+        assert!(parse("harava approve --dry-run").is_ok());
+        assert!(parse("harava approve --apply --dry-run").is_err());
+    }
+
+    #[test]
+    fn pause_durations() {
+        let pause = |text: &str| text.parse::<PauseFor>();
+        assert_eq!(pause("forever"), Ok(PauseFor::Forever));
+        assert_eq!(pause("until-tomorrow"), Ok(PauseFor::UntilTomorrow));
+        assert_eq!(
+            pause("1h"),
+            Ok(PauseFor::Duration(SignedDuration::from_hours(1)))
+        );
+        assert_eq!(
+            pause("2d"),
+            Ok(PauseFor::Duration(SignedDuration::from_hours(48)))
+        );
+        for bad in ["", "h", "0h", "-1h", "1w", "1.5h", "1ä"] {
+            assert!(pause(bad).is_err(), "{bad:?} must be refused");
+        }
+        assert!(parse("harava pause banana").is_err());
+    }
+
+    #[test]
+    fn history_and_config_arguments() {
+        let Command::History(args) = parse("harava history --json --limit 5").unwrap() else {
+            panic!()
+        };
+        assert!(args.json);
+        assert_eq!(args.limit, Some(5));
+        let Command::Config(ConfigCommand::Set { key, value }) =
+            parse("harava config set mode apply").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((key.as_str(), value.as_str()), ("mode", "apply"));
+        assert!(matches!(
+            parse("harava config get").unwrap(),
+            Command::Config(ConfigCommand::Get { key: None })
+        ));
+    }
+}

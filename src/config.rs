@@ -1,0 +1,588 @@
+//! The config file `~/.config/harava/config.json`: the schema, the defaults,
+//! load and save, and get and set by a dotted key for `harava config`.
+//!
+//! See docs/config.md for each key. A missing file gives the defaults, also
+//! the mode `dry-run`. A key that harava does not know is an error, so that a
+//! misspelled keep rule cannot be ignored without a message.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail, ensure};
+use jiff::Timestamp;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+
+use crate::fsops::write_atomic;
+use crate::model::{Class, Decision, ItemId, Mode, Reason, ReasonKind};
+use crate::paths::Paths;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub mode: Mode,
+    pub roots: Vec<Root>,
+    pub age_days: AgeLimits,
+    /// An unknown item of this size or more is a "large unknown" suggestion.
+    pub unknown_size_limit: ByteSize,
+    /// `go clean -cache` runs when the Go build cache is larger than this.
+    pub go_cache_limit: ByteSize,
+    /// The free space target in percent. It changes only what the user sees
+    /// (ADR 0003).
+    pub target_free_percent: u8,
+    /// Glob patterns of paths to keep always, for example `~/tmp/data-*`.
+    pub exceptions: Vec<String>,
+    pub standing_rules: Vec<StandingRule>,
+    pub volume_classes: VolumeClasses,
+    pub gh_accounts: Vec<GhAccount>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            mode: Mode::DryRun,
+            roots: vec![Root {
+                path: "~/tmp".to_owned(),
+                policy: Policy::All,
+                build_output_age_days: None,
+            }],
+            age_days: AgeLimits::default(),
+            unknown_size_limit: ByteSize(100 << 20),
+            go_cache_limit: ByteSize(15 << 30),
+            target_free_percent: 15,
+            exceptions: Vec::new(),
+            standing_rules: Vec::new(),
+            volume_classes: VolumeClasses::default(),
+            gh_accounts: Vec::new(),
+        }
+    }
+}
+
+/// A directory whose top-level items harava examines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Root {
+    /// An absolute path, or a path that starts with `~/`.
+    pub path: String,
+    pub policy: Policy,
+    /// Overrides the build output age of the policy.
+    #[serde(default)]
+    pub build_output_age_days: Option<u32>,
+}
+
+impl Root {
+    pub fn path(&self, paths: &Paths) -> PathBuf {
+        paths.expand(&self.path)
+    }
+
+    pub fn build_output_age_days(&self) -> u32 {
+        self.build_output_age_days
+            .unwrap_or_else(|| self.policy.build_output_age_days())
+    }
+}
+
+/// What harava does in a root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Policy {
+    /// All rules.
+    All,
+    /// Worktree rules and build output only.
+    Worktrees,
+    /// Build output only.
+    BuildOutput,
+    /// No automatic removal, only suggestions.
+    SuggestOnly,
+}
+
+impl Policy {
+    /// The default build output age: 3 days in an `all` root, else 7 days.
+    pub fn build_output_age_days(self) -> u32 {
+        match self {
+            Policy::All => 3,
+            Policy::Worktrees | Policy::BuildOutput | Policy::SuggestOnly => 7,
+        }
+    }
+}
+
+/// Age limits in days. The build output age is set for each root (see
+/// [`Root::build_output_age_days`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgeLimits {
+    /// Names of temporary-file programs.
+    pub temporary: u32,
+    /// Hugging Face caches and hauler stores.
+    pub model_cache: u32,
+    /// Package download caches (Cargo registry, npm, pip, uv, Flatpak repo).
+    pub package_cache: u32,
+    /// Build output and build caches in a container volume.
+    pub volume: u32,
+    /// An anonymous volume with zero regular files.
+    pub empty_volume: u32,
+    /// Container images. The age is the ctime of the image directory.
+    pub image: u32,
+    pub container: u32,
+    /// Unknown items, used by a standing "remove" rule.
+    pub unknown: u32,
+    /// The minimum age of a suggestion.
+    pub suggestion: u32,
+    /// A worktree with no pull request becomes a suggestion after this.
+    pub worktree_without_pr: u32,
+}
+
+impl Default for AgeLimits {
+    fn default() -> Self {
+        Self {
+            temporary: 1,
+            model_cache: 7,
+            package_cache: 14,
+            volume: 7,
+            empty_volume: 1,
+            image: 7,
+            container: 7,
+            unknown: 14,
+            suggestion: 7,
+            worktree_without_pr: 30,
+        }
+    }
+}
+
+impl AgeLimits {
+    fn all(&self) -> [(&'static str, u32); 10] {
+        [
+            ("temporary", self.temporary),
+            ("model_cache", self.model_cache),
+            ("package_cache", self.package_cache),
+            ("volume", self.volume),
+            ("empty_volume", self.empty_volume),
+            ("image", self.image),
+            ("container", self.container),
+            ("unknown", self.unknown),
+            ("suggestion", self.suggestion),
+            ("worktree_without_pr", self.worktree_without_pr),
+        ]
+    }
+}
+
+/// `suggest` or `auto` for each class of container volume. All start at
+/// `suggest`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VolumeClasses {
+    pub build_output: VolumeMode,
+    pub go_cache: VolumeMode,
+    pub zig_cache: VolumeMode,
+    pub package_cache: VolumeMode,
+    pub empty_anonymous: VolumeMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeMode {
+    #[default]
+    Suggest,
+    Auto,
+}
+
+/// A decision that a person applied to all similar suggestions: same parent
+/// directory, class and reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandingRule {
+    /// The ID of the group that the rule was made from.
+    pub id: ItemId,
+    pub decision: Decision,
+    pub directory: PathBuf,
+    pub class: Class,
+    pub reason: Reason,
+    pub created: Timestamp,
+}
+
+impl StandingRule {
+    pub fn new(
+        decision: Decision,
+        directory: PathBuf,
+        class: Class,
+        reason: Reason,
+        created: Timestamp,
+    ) -> Self {
+        Self {
+            id: ItemId::for_group(&directory, class, reason),
+            decision,
+            directory,
+            class,
+            reason,
+            created,
+        }
+    }
+}
+
+/// The `gh` account for the remotes that match a pattern.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GhAccount {
+    /// A glob for the remote without the scheme, for example
+    /// `github.com/example-org/*`.
+    pub remote: String,
+    pub account: String,
+}
+
+/// A size in bytes. In the config it is a string with a binary unit, for
+/// example `"100M"` or `"15G"`. A number of bytes is also accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ByteSize(pub u64);
+
+const UNITS: [(char, u32); 4] = [('T', 40), ('G', 30), ('M', 20), ('K', 10)];
+
+impl fmt::Display for ByteSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (unit, shift) in UNITS {
+            if self.0 != 0 && self.0.is_multiple_of(1 << shift) {
+                return write!(f, "{}{unit}", self.0 >> shift);
+            }
+        }
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::str::FromStr for ByteSize {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let error = || format!("{text:?} is not a size, for example 100M or 15G");
+        let (digits, shift) = match text.chars().last().map(|c| c.to_ascii_uppercase()) {
+            Some(last) if last.is_ascii_alphabetic() => {
+                let shift = UNITS
+                    .iter()
+                    .find(|(unit, _)| *unit == last)
+                    .map(|(_, shift)| *shift)
+                    .ok_or_else(error)?;
+                (&text[..text.len() - 1], shift)
+            }
+            _ => (text, 0),
+        };
+        let number: u64 = digits.parse().map_err(|_| error())?;
+        number
+            .checked_mul(1 << shift)
+            .map(ByteSize)
+            .ok_or_else(error)
+    }
+}
+
+impl Serialize for ByteSize {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for ByteSize {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Bytes(u64),
+            Text(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Bytes(bytes) => Ok(ByteSize(bytes)),
+            Raw::Text(text) => text.parse().map_err(serde::de::Error::custom),
+        }
+    }
+}
+
+impl Config {
+    /// Reads the config file. A missing file gives the defaults.
+    pub fn load(paths: &Paths) -> anyhow::Result<Self> {
+        let path = paths.config_file();
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
+        };
+        let config: Self = serde_json::from_str(&text)
+            .with_context(|| format!("{} is not a valid config", path.display()))?;
+        config
+            .validate(paths)
+            .with_context(|| format!("{} is not a valid config", path.display()))?;
+        Ok(config)
+    }
+
+    pub fn save(&self, paths: &Paths) -> anyhow::Result<()> {
+        let mut text = serde_json::to_string_pretty(self)?;
+        text.push('\n');
+        let path = paths.config_file();
+        write_atomic(&path, text.as_bytes())
+            .with_context(|| format!("cannot write {}", path.display()))
+    }
+
+    /// The value of a dotted key such as `age_days.temporary` or
+    /// `roots.0.policy`. An empty key gives the whole config.
+    pub fn get(&self, key: &str) -> anyhow::Result<Value> {
+        let value = serde_json::to_value(self)?;
+        lookup(&value, key)
+            .cloned()
+            .with_context(|| format!("no config key {key:?}"))
+    }
+
+    /// A copy of the config with one key changed. The value is read as JSON
+    /// when it is valid JSON, else as a string, so that `set mode apply`
+    /// and `set roots '[...]'` both work. The result must be a valid config.
+    pub fn with_value(&self, key: &str, raw: &str, paths: &Paths) -> anyhow::Result<Self> {
+        let mut value = serde_json::to_value(self)?;
+        let slot = lookup_mut(&mut value, key).with_context(|| format!("no config key {key:?}"))?;
+        *slot = serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
+        let config: Self = serde_json::from_value(value)
+            .with_context(|| format!("{raw:?} is not a valid value for {key}"))?;
+        config.validate(paths)?;
+        Ok(config)
+    }
+
+    pub fn validate(&self, paths: &Paths) -> anyhow::Result<()> {
+        ensure!(
+            (1..=90).contains(&self.target_free_percent),
+            "target_free_percent must be from 1 to 90"
+        );
+        for (name, days) in self.age_days.all() {
+            ensure!(days >= 1, "age_days.{name} must be 1 or more");
+        }
+        for root in &self.roots {
+            validate_root(root, paths)?;
+        }
+        for pattern in &self.exceptions {
+            globset::Glob::new(pattern)
+                .with_context(|| format!("exception {pattern:?} is not a valid glob"))?;
+        }
+        for account in &self.gh_accounts {
+            globset::Glob::new(&account.remote)
+                .with_context(|| format!("gh remote {:?} is not a valid glob", account.remote))?;
+            ensure!(!account.account.is_empty(), "a gh account name is empty");
+        }
+        for rule in &self.standing_rules {
+            ensure!(
+                rule.directory.is_absolute(),
+                "standing rule {}: the directory must be absolute",
+                rule.id
+            );
+            ensure!(
+                rule.reason.kind() == ReasonKind::Suggestion,
+                "standing rule {}: {:?} is not a suggestion reason",
+                rule.id,
+                rule.reason
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Tool storage that only its own tool removes (B11). A root cannot be one
+/// of these or be in one.
+const TOOL_STORAGE: [&str; 3] = [
+    "~/.local/share/containers",
+    "~/.cache/go-build",
+    "~/go/pkg/mod",
+];
+
+fn validate_root(root: &Root, paths: &Paths) -> anyhow::Result<()> {
+    let path = root.path(paths);
+    if !path.is_absolute() {
+        bail!("root {:?} must be absolute or start with ~/", root.path);
+    }
+    if path == Path::new("/") || path == paths.home() || paths.home().starts_with(&path) {
+        bail!(
+            "root {:?} is too wide: use a directory below home",
+            root.path
+        );
+    }
+    for storage in TOOL_STORAGE {
+        if path.starts_with(paths.expand(storage)) {
+            bail!(
+                "root {:?} is in {storage}, which only its own tool cleans",
+                root.path
+            );
+        }
+    }
+    if let Some(days) = root.build_output_age_days {
+        ensure!(
+            days >= 1,
+            "root {:?}: build_output_age_days must be 1 or more",
+            root.path
+        );
+    }
+    Ok(())
+}
+
+fn lookup<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    if key.is_empty() {
+        return Some(value);
+    }
+    key.split('.').try_fold(value, |value, part| match value {
+        Value::Object(map) => map.get(part),
+        Value::Array(items) => items.get(part.parse::<usize>().ok()?),
+        _ => None,
+    })
+}
+
+fn lookup_mut<'a>(value: &'a mut Value, key: &str) -> Option<&'a mut Value> {
+    if key.is_empty() {
+        return None;
+    }
+    key.split('.').try_fold(value, |value, part| match value {
+        Value::Object(map) => map.get_mut(part),
+        Value::Array(items) => items.get_mut(part.parse::<usize>().ok()?),
+        _ => None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn home() -> (TempDir, Paths) {
+        let dir = TempDir::new().unwrap();
+        let paths = Paths::for_home(dir.path());
+        (dir, paths)
+    }
+
+    #[test]
+    fn a_missing_file_gives_the_defaults_in_dry_run() {
+        let (_dir, paths) = home();
+        let config = Config::load(&paths).unwrap();
+        assert_eq!(config, Config::default());
+        assert_eq!(config.mode, Mode::DryRun);
+        assert_eq!(config.roots.len(), 1);
+        assert_eq!(config.roots[0].path, "~/tmp");
+        assert_eq!(config.roots[0].policy, Policy::All);
+        assert_eq!(config.roots[0].build_output_age_days(), 3);
+        assert_eq!(config.unknown_size_limit, ByteSize(100 << 20));
+        assert_eq!(config.go_cache_limit, ByteSize(15 << 30));
+    }
+
+    #[test]
+    fn a_file_with_some_keys_keeps_the_other_defaults() {
+        let (_dir, paths) = home();
+        fs::create_dir_all(paths.config_dir()).unwrap();
+        fs::write(
+            paths.config_file(),
+            r#"{"mode": "apply", "age_days": {"temporary": 2}, "go_cache_limit": "20G"}"#,
+        )
+        .unwrap();
+        let config = Config::load(&paths).unwrap();
+        assert_eq!(config.mode, Mode::Apply);
+        assert_eq!(config.age_days.temporary, 2);
+        assert_eq!(config.age_days.unknown, 14);
+        assert_eq!(config.go_cache_limit, ByteSize(20 << 30));
+        assert_eq!(config.roots, Config::default().roots);
+    }
+
+    #[test]
+    fn an_unknown_key_is_an_error() {
+        let (_dir, paths) = home();
+        fs::create_dir_all(paths.config_dir()).unwrap();
+        fs::write(paths.config_file(), r#"{"exceptoins": ["~/tmp/keep"]}"#).unwrap();
+        let error = Config::load(&paths).unwrap_err();
+        assert!(format!("{error:#}").contains("exceptoins"), "{error:#}");
+    }
+
+    #[test]
+    fn save_and_load_give_the_same_config() {
+        let (_dir, paths) = home();
+        let mut config = Config::default();
+        config.standing_rules.push(StandingRule::new(
+            Decision::Keep,
+            paths.home().join("tmp"),
+            Class::Unknown,
+            Reason::SmallUnknown,
+            "2026-11-26T08:00:00Z".parse().unwrap(),
+        ));
+        config.save(&paths).unwrap();
+        assert_eq!(Config::load(&paths).unwrap(), config);
+    }
+
+    #[test]
+    fn get_reads_a_dotted_key() {
+        let config = Config::default();
+        assert_eq!(config.get("mode").unwrap(), "dry-run");
+        assert_eq!(config.get("age_days.temporary").unwrap(), 1);
+        assert_eq!(config.get("roots.0.policy").unwrap(), "all");
+        assert_eq!(config.get("go_cache_limit").unwrap(), "15G");
+        assert!(config.get("roots.5.policy").is_err());
+        assert!(config.get("no_such_key").is_err());
+    }
+
+    #[test]
+    fn set_changes_one_key_and_checks_the_result() {
+        let (_dir, paths) = home();
+        let config = Config::default();
+        let changed = config.with_value("mode", "apply", &paths).unwrap();
+        assert_eq!(changed.mode, Mode::Apply);
+        let changed = changed
+            .with_value("roots.0.build_output_age_days", "5", &paths)
+            .unwrap();
+        assert_eq!(changed.roots[0].build_output_age_days(), 5);
+        let changed = changed
+            .with_value("exceptions", r#"["~/tmp/data-*"]"#, &paths)
+            .unwrap();
+        assert_eq!(changed.exceptions, vec!["~/tmp/data-*"]);
+        assert!(config.with_value("mode", "sometimes", &paths).is_err());
+        assert!(
+            config
+                .with_value("target_free_percent", "0", &paths)
+                .is_err()
+        );
+        assert!(
+            config
+                .with_value("age_days.temporary", "0", &paths)
+                .is_err()
+        );
+        assert!(config.with_value("no_such_key", "1", &paths).is_err());
+        assert!(
+            config
+                .with_value("exceptions", r#"["[a"]"#, &paths)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn wide_roots_and_tool_storage_are_refused() {
+        let (_dir, paths) = home();
+        let config = Config::default();
+        for path in [
+            "~",
+            "/",
+            "tmp",
+            "~/.local/share/containers/storage",
+            "~/.cache/go-build",
+        ] {
+            let roots = format!(r#"[{{"path": "{path}", "policy": "suggest-only"}}]"#);
+            assert!(
+                config.with_value("roots", &roots, &paths).is_err(),
+                "{path} must be refused"
+            );
+        }
+        let roots = r#"[{"path": "~/build", "policy": "build-output"}]"#;
+        let changed = config.with_value("roots", roots, &paths).unwrap();
+        assert_eq!(changed.roots[0].build_output_age_days(), 7);
+    }
+
+    #[test]
+    fn byte_size_reads_units_and_writes_the_largest_exact_unit() {
+        assert_eq!("100M".parse::<ByteSize>().unwrap(), ByteSize(100 << 20));
+        assert_eq!("15g".parse::<ByteSize>().unwrap(), ByteSize(15 << 30));
+        assert_eq!("512".parse::<ByteSize>().unwrap(), ByteSize(512));
+        assert!("15X".parse::<ByteSize>().is_err());
+        assert!("G".parse::<ByteSize>().is_err());
+        assert!("99999999999T".parse::<ByteSize>().is_err());
+        assert_eq!(ByteSize(1536 << 20).to_string(), "1536M");
+        assert_eq!(ByteSize(0).to_string(), "0");
+        assert_eq!(ByteSize(1000).to_string(), "1000");
+        let parsed: ByteSize = serde_json::from_str("1048576").unwrap();
+        assert_eq!(parsed.to_string(), "1M");
+    }
+}
