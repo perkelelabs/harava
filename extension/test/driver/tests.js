@@ -400,6 +400,14 @@ const TESTS = [
         expect('actions', actions(), [`remove ${MEMBERS}`]);
     }],
 
+    ['Remove now and later of a group removes the shown members and makes a rule', async driver => {
+        const submenu = await openSubmenu(driver, /^Suggested removals/);
+        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Remove all 2');
+        await choose(driver, await waitForDialog('remove the group'), 'Remove now and later');
+        await waitForCall(`remove --standing ${GROUP} ${MEMBERS}`);
+        expect('actions', actions(), [`remove --standing ${GROUP} ${MEMBERS}`]);
+    }],
+
     ['Keep now and later of a group makes a standing keep rule', async driver => {
         const submenu = await openSubmenu(driver, /^Suggested removals/);
         await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Keep all 2');
@@ -420,6 +428,22 @@ const TESTS = [
         await choose(driver, dialog, 'Remove now and later');
         await waitForCall(`remove --standing ${SCRATCH} ${SCRATCH}`);
         expect('actions', actions(), [`remove --standing ${SCRATCH} ${SCRATCH}`]);
+    }],
+
+    ['Keep of an item with group_decision asks: this item, or now and later', async driver => {
+        let submenu = await openSubmenu(driver, /^Suggested removals/);
+        await clickButton(driver, row(submenu, 'build-scratch'), 'Keep');
+        const dialog = await waitForDialog('keep the item');
+        const content = dialogContent(dialog);
+        expect('title', content.title, 'Keep build-scratch, 60 MB?');
+        expect('buttons', content.buttons, ['Cancel', 'Keep this item', 'Keep now and later']);
+        await choose(driver, dialog, 'Keep this item');
+        await waitForCall(`keep ${SCRATCH}`);
+        submenu = await openSubmenu(driver, /^Suggested removals/);
+        await clickButton(driver, row(submenu, 'build-scratch'), 'Keep');
+        await choose(driver, await waitForDialog('keep the item'), 'Keep now and later');
+        await waitForCall(`keep --standing ${SCRATCH}`);
+        expect('actions', actions(), [`keep ${SCRATCH}`, `keep --standing ${SCRATCH}`]);
     }],
 
     ['Remove of an item with no group_decision asks one question', async driver => {
@@ -522,6 +546,17 @@ const TESTS = [
         ]);
     }],
 
+    ['Open of a usage row shows the directory in the file manager of the sandbox', async driver => {
+        // The test driver owns org.freedesktop.FileManager1 on the sandbox
+        // bus, so the call starts no file manager.
+        const submenu = await openSubmenu(driver, /^Where is the rest\?/);
+        await clickButton(driver, row(submenu, '/home/user/.cache/example-tool'), 'Open');
+        await waitFor('a file manager call', () => driver.fileManagerCalls.length === 1);
+        expect('file manager calls', driver.fileManagerCalls,
+            [['ShowFolders', 'file:///home/user/.cache/example-tool']]);
+        expect('the menu closes', ind().menu.isOpen, false);
+    }],
+
     ['Change sets the free space target', async driver => {
         const box = await openMenu(driver);
         await clickButton(driver, box, 'Change');
@@ -593,6 +628,19 @@ const TESTS = [
         await waitFor('the end of clean', () => !ind()._cleaning, 6000);
     }],
 
+    ['each new crossing below the target gives one more scan', async () => {
+        setScenario('below-target');
+        await ind().refresh();
+        await waitForCall('scan');
+        setScenario('ok');
+        await ind().refresh();
+        setScenario('below-target');
+        await ind().refresh();
+        await waitFor('a second scan', () => calls().filter(line => line === 'scan').length === 2);
+        await quiet();
+        expect('scans', calls().filter(line => line === 'scan').length, 2);
+    }],
+
     ['below half of the target: red text and no second scan', async () => {
         setScenario('below-target');
         await ind().refresh();
@@ -633,6 +681,16 @@ const TESTS = [
         await clickButton(driver, box, 'Until tomorrow');
         await waitForCall('pause until-tomorrow');
         expect('actions', actions(), ['pause until-tomorrow']);
+    }],
+
+    ['Pause for 1 hour and until I resume', async driver => {
+        for (const [text, duration] of [['1 hour', '1h'], ['Until I resume', 'forever']]) {
+            const box = await openMenu(driver);
+            await clickButton(driver, box, 'Pause');
+            await clickButton(driver, box, text);
+            await waitForCall(`pause ${duration}`);
+        }
+        expect('actions', actions(), ['pause 1h', 'pause forever']);
     }],
 
     ['the dry run card lists the plan, and Remove these approves that plan', async driver => {
