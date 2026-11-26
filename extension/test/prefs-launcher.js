@@ -219,8 +219,17 @@ async function runChecks(window) {
     const add = row(page(window, 'paths'), 'Add a path, for example ~/src/worktrees');
     add.text = '~/src/new';
     add.emit('apply');
-    await waitForCall('root add ~/src/new --policy suggest-only', true);
+    await waitForCall('root add --policy suggest-only -- ~/src/new', true);
     expect('the new path shows after the change', hasRow(page(window, 'paths'), '~/src/new'), true);
+
+    // A typed path that starts with "-" goes to harava as a path, not as an
+    // option. harava refuses it, because it is not absolute.
+    clearCalls();
+    const addDash = row(page(window, 'paths'), 'Add a path, for example ~/src/worktrees');
+    addDash.text = '--policy=all';
+    addDash.emit('apply');
+    await waitForCall('root add --policy suggest-only -- --policy=all', true);
+    expect('harava gets the dash path as a path', hasToast(window, /: --policy=all is not an absolute path/), true);
 
     clearCalls();
     rowButton(row(page(window, 'paths'), '~/src/worktrees'), 'Remove this path', 'Remove').emit('clicked');

@@ -675,7 +675,7 @@ class HaravaIndicator extends PanelMenu.Button {
             choices: [{label: 'Add', value: true}],
         });
         if (confirmed)
-            await this._run(['root', 'add', entry.path, '--policy', 'suggest-only']);
+            await this._run(['root', 'add', '--policy', 'suggest-only', '--', entry.path]);
     }
 
     _openHistoryFile() {

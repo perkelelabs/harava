@@ -695,8 +695,8 @@ const TESTS = [
         const dialog = await waitForDialog('add a root');
         expect('title', dialogContent(dialog).title, 'Add /home/user/.cache as a cleaning path?');
         await choose(driver, dialog, 'Add');
-        await waitForCall('root add /home/user/.cache --policy suggest-only');
-        expect('actions', actions(), ['root add /home/user/.cache --policy suggest-only']);
+        await waitForCall('root add --policy suggest-only -- /home/user/.cache');
+        expect('actions', actions(), ['root add --policy suggest-only -- /home/user/.cache']);
     }],
 
     ['More, Scan now runs a scan', async driver => {

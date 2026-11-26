@@ -86,14 +86,24 @@ case "${1:-} ${2:-}" in
     edit_config --arg key "$3" --argjson value "$value" "setpath($jq_path; \$value)"
     ;;
   "root add")
-    # root add PATH [--policy POLICY]
+    # root add [--policy POLICY] [--] PATH, as the extension calls it
+    shift 2
     policy=suggest-only
-    [[ ${4:-} == --policy ]] && policy=$5
-    if jq -e --arg path "$3" 'any(.roots[]; .path == $path)' "$config" > /dev/null; then
-      echo "$3 is a root already" >&2
+    if [[ ${1:-} == --policy ]]; then
+      policy=$2
+      shift 2
+    fi
+    [[ ${1:-} == -- ]] && shift
+    path=${1:?fake harava: root add needs a path}
+    if [[ $path != /* && $path != "~/"* ]]; then
+      echo "$path is not an absolute path or a path below ~/" >&2
       exit 1
     fi
-    edit_config --arg path "$3" --arg policy "$policy" \
+    if jq -e --arg path "$path" 'any(.roots[]; .path == $path)' "$config" > /dev/null; then
+      echo "$path is a root already" >&2
+      exit 1
+    fi
+    edit_config --arg path "$path" --arg policy "$policy" \
       '.roots += [{path: $path, policy: $policy, build_output_age_days: null}]'
     ;;
   "root remove")

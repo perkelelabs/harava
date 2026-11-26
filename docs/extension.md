@@ -55,7 +55,7 @@ The commands are in [status.md](status.md), "Commands for decisions".
 | "Keep all N" of a group | A dialog offers "Keep these N" (`harava keep <MEMBER_ID>...`) and "Keep now and later" (`harava keep --standing <GROUP_ID>`). |
 | "Keep 7d" | `harava keep --days 7 <ID>...`. |
 | "Open" | Shows the item in the file manager, or opens the directory of a group. An object with no path (an image, a container, a volume) has no "Open". |
-| "Add as cleaning path" | A dialog asks. Then `harava root add <PATH> --policy suggest-only`. harava refuses a path in the tool storage. |
+| "Add as cleaning path" | A dialog asks. Then `harava root add --policy suggest-only -- <PATH>`. harava refuses a path in the tool storage. |
 
 The plan ID of `approve` comes from the `pending --json` output that the dialog showed. When a later dry run replaced the plan, harava refuses the approval and removes nothing.
 
@@ -84,7 +84,7 @@ The preferences window reads the config with `harava config get` and `harava rul
 
 | Page | Content and commands |
 |---|---|
-| Paths | The roots. For each root: the policy (`config set roots.N.policy`), the build output age (`config set roots.N.build_output_age_days`, 0 is the default of the policy) and "Remove" (`harava root remove <PATH>`, with the path as the config has it). Before a change of the policy or the age, the window reads `config get roots` and finds `N` from the path, because the list can change after the window read it. When the path is gone, a message shows and the window reads the config again. "Add a path" runs `harava root add <PATH> --policy suggest-only`. |
+| Paths | The roots. For each root: the policy (`config set roots.N.policy`), the build output age (`config set roots.N.build_output_age_days`, 0 is the default of the policy) and "Remove" (`harava root remove <PATH>`, with the path as the config has it). Before a change of the policy or the age, the window reads `config get roots` and finds `N` from the path, because the list can change after the window read it. When the path is gone, a message shows and the window reads the config again. "Add a path" runs `harava root add --policy suggest-only -- <PATH>`. The `--` ends the options, so that harava reads a typed path that starts with `-` as a path and refuses it. |
 | Exceptions | The glob patterns (`config set exceptions`), the standing rules with "Cancel" (`harava rule cancel <ID>`), and the keep decisions with "Cancel" (`harava unkeep <ID>`). |
 | Limits | One age limit for each key of `age_days`, the size limits, and the free space target. |
 | Volumes | "suggest" or "auto" for each class of container volume. |

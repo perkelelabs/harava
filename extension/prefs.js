@@ -223,7 +223,7 @@ class PreferencesController {
         for (const root of config.roots)
             group.add(this._rootRow(root));
         group.add(this._addRow('Add a path, for example ~/src/worktrees', path =>
-            this._command(['root', 'add', path, '--policy', 'suggest-only'])));
+            this._command(['root', 'add', '--policy', 'suggest-only', '--', path])));
         page.add(group);
         return page;
     }
