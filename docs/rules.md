@@ -27,6 +27,8 @@ harava does not examine these top-level items:
 - A mount point.
 - An item on a different file system than the root.
 - An item that is a different configured root, or that contains one.
+- An item that is tool storage, contains tool storage or is in tool storage. Only the tool removes its storage (see [containers.md](containers.md)). The tool storage is `~/.local/share/containers`, `~/.cache/go-build` and `~/go/pkg/mod`, and also the places that the tools tell: the `graphRoot` and `volumePath` of `podman info`, and `go env GOCACHE GOMODCACHE`.
+- The `.git` directory or file of a root that is itself a git checkout or a worktree.
 
 harava keeps the files `.keep` and `.keep-until` directly in the root.
 

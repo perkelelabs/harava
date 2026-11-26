@@ -58,6 +58,15 @@ pub const WORKTREE_DEPTH: usize = 2;
 /// The name prefix of the live temporary directories of a coding agent.
 const PROTECTED_PREFIX: &str = "claude-";
 
+/// The default places of the tool storage that only its own tool removes
+/// (ADR 0002): the Podman storage, the Go build cache and the Go module
+/// cache. The classifier skips them, also when they are below a root.
+pub const TOOL_STORAGE: [&str; 3] = [
+    "~/.local/share/containers",
+    "~/.cache/go-build",
+    "~/go/pkg/mod",
+];
+
 /// The hint of a suggestion that is or holds a linked worktree. Only `git`
 /// removes a worktree correctly, and only `git` can refuse when the
 /// worktree has work in it.
@@ -85,6 +94,11 @@ pub struct Inputs<'a> {
     /// them to the worktree module again. In an `all` root it applies the
     /// suggestion conditions to them, with no proof for the worktree itself.
     pub unreadable_worktrees: &'a HashSet<PathBuf>,
+    /// Tool storage that only its own tool removes, in addition to
+    /// [`TOOL_STORAGE`]: the Podman `graphRoot` and `volumePath`, and the Go
+    /// `GOCACHE` and `GOMODCACHE`. An item that is, holds or is in one of
+    /// these paths is skipped.
+    pub protected: &'a [PathBuf],
 }
 
 /// The result for one root.
@@ -134,6 +148,8 @@ pub struct Kept {
 pub struct Skipped {
     pub path: PathBuf,
     pub why: String,
+    /// True when the item is, holds or is in tool storage.
+    pub tool_storage: bool,
 }
 
 /// The result of [`classify_path`] for one path.
@@ -253,6 +269,9 @@ struct Scanner<'a> {
     exceptions: GlobSet,
     bind_sources: Vec<PathBuf>,
     other_roots: Vec<PathBuf>,
+    /// [`TOOL_STORAGE`] and [`Inputs::protected`], canonical when they
+    /// exist.
+    protected: Vec<PathBuf>,
     today: Date,
 }
 
@@ -289,6 +308,12 @@ impl<'a> Scanner<'a> {
             .map(|other| canonical(&other.path(inputs.paths)))
             .filter(|other| *other != root_path)
             .collect();
+        let protected = TOOL_STORAGE
+            .iter()
+            .map(|storage| inputs.paths.expand(storage))
+            .chain(inputs.protected.iter().cloned())
+            .map(|path| canonical(&path))
+            .collect();
         Ok(Some(Self {
             inputs,
             root,
@@ -297,6 +322,7 @@ impl<'a> Scanner<'a> {
             exceptions: exceptions.build().unwrap_or_else(|_| GlobSet::empty()),
             bind_sources: inputs.bind_sources.iter().map(|p| canonical(p)).collect(),
             other_roots,
+            protected,
             today: TimeZone::UTC.to_datetime(inputs.now).date(),
             root_path,
         }))
@@ -320,6 +346,7 @@ impl<'a> Scanner<'a> {
         let skip = |why: &str| Skipped {
             path: path.to_owned(),
             why: why.to_owned(),
+            tool_storage: false,
         };
         let Some(name) = path
             .file_name()
@@ -332,6 +359,20 @@ impl<'a> Scanner<'a> {
         if self.other_roots.iter().any(|other| other.starts_with(path)) {
             scan.skipped
                 .push(skip("another root is at or below this item"));
+            return;
+        }
+        let tool_storage =
+            |storage: &PathBuf| storage.starts_with(path) || path.starts_with(storage);
+        if self.protected.iter().any(tool_storage) {
+            scan.skipped.push(Skipped {
+                tool_storage: true,
+                ..skip("tool storage is at, below or above this item: only its own tool removes it")
+            });
+            return;
+        }
+        if name == ".git" {
+            scan.skipped
+                .push(skip("the git directory or file of the root"));
             return;
         }
         let meta = match fs::symlink_metadata(path) {
@@ -848,6 +889,7 @@ impl ItemResult {
             scan.skipped.push(Skipped {
                 path: path.to_owned(),
                 why: "the path is not valid UTF-8".to_owned(),
+                tool_storage: false,
             });
         };
         let mut automatic = Vec::new();

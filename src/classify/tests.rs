@@ -28,6 +28,7 @@ struct Fixture {
     held: HashSet<FileKey>,
     bind_sources: Vec<PathBuf>,
     unreadable_worktrees: HashSet<PathBuf>,
+    protected: Vec<PathBuf>,
     mounts: MountTable,
 }
 
@@ -52,6 +53,7 @@ fn fixture(policy: Policy) -> Fixture {
         held: HashSet::new(),
         bind_sources: Vec::new(),
         unreadable_worktrees: HashSet::new(),
+        protected: Vec::new(),
         mounts: MountTable::default(),
     }
 }
@@ -95,6 +97,7 @@ impl Fixture {
             held: &self.held,
             bind_sources: &self.bind_sources,
             unreadable_worktrees: &self.unreadable_worktrees,
+            protected: &self.protected,
         }
     }
 
@@ -1080,6 +1083,57 @@ fn an_unreadable_worktree_in_a_worktrees_root_keeps_only_its_build_output() {
 }
 
 // Items that are not examined.
+
+#[test]
+fn tool_storage_below_a_root_is_never_examined() {
+    let mut f = fixture(Policy::All);
+    f.config.roots[0].path = "~/.cache".to_owned();
+    let cache = f.home.join(".cache");
+    let go_build = cache.join("go-build");
+    fs::create_dir_all(go_build.join("00")).unwrap();
+    fs::write(
+        go_build.join("README"),
+        "This directory holds cached build artifacts from the Go build command.\n",
+    )
+    .unwrap();
+    fs::create_dir_all(cache.join("other")).unwrap();
+    fs::write(cache.join("other/CACHEDIR.TAG"), TAG).unwrap();
+    let scan = f.scan(30);
+    assert_eq!(scan.automatic_paths(), vec![cache.join("other")]);
+    assert!(scan.suggestions.is_empty());
+    let skipped: Vec<_> = scan.skipped.iter().map(|s| s.path.clone()).collect();
+    assert_eq!(skipped, vec![go_build]);
+}
+
+#[test]
+fn a_protected_path_from_the_engine_is_skipped_with_the_items_around_it() {
+    let mut f = fixture(Policy::All);
+    f.file("podman/storage/volumes/v1/_data/CACHEDIR.TAG", TAG);
+    f.file("gomodcache/cache/download/x", b"x");
+    f.file("tmpaaaaaaaa/x", b"x");
+    f.protected = vec![f.path("podman/storage"), f.path("gomodcache")];
+    let scan = f.scan(30);
+    assert_eq!(scan.automatic_paths(), vec![f.path("tmpaaaaaaaa")]);
+    let skipped: Vec<_> = scan.skipped.iter().map(|s| s.path.clone()).collect();
+    assert_eq!(skipped, vec![f.path("gomodcache"), f.path("podman")]);
+
+    f.protected = vec![f.home.clone()];
+    let inside = f.scan(30);
+    assert!(inside.automatic.is_empty());
+    assert_eq!(inside.skipped.len(), 3, "the root is in a protected path");
+}
+
+#[test]
+fn the_git_directory_of_a_root_is_not_an_item() {
+    let f = fixture(Policy::All);
+    f.file(".git/config", NETWORK_REMOTE.as_bytes())
+        .file(".git/HEAD", b"ref: refs/heads/main\n")
+        .file("README.md", b"# myapp\n");
+    let scan = f.scan(30);
+    assert!(scan.suggestion(&f.path(".git")).is_none());
+    assert!(scan.automatic.is_empty());
+    assert!(scan.skipped.iter().any(|s| s.path == f.path(".git")));
+}
 
 #[test]
 fn mount_points_other_roots_and_keep_markers_are_not_examined() {

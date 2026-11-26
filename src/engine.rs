@@ -215,6 +215,7 @@ impl<'a> Engine<'a> {
             held: &self.held,
             bind_sources: &self.bind_sources,
             unreadable_worktrees,
+            protected: &self.tool_storage,
         }
     }
 
@@ -237,6 +238,9 @@ impl<'a> Engine<'a> {
                     continue;
                 }
             };
+            for skipped in scan.skipped.iter().filter(|skipped| skipped.tool_storage) {
+                notes.push(self.tool_storage_note(&skipped.path));
+            }
             let mut automatic = scan.automatic;
             let first_suggestion = suggestions.len();
             suggestions.extend(scan.suggestions);
@@ -302,10 +306,7 @@ impl<'a> Engine<'a> {
                 )
                 .filter(|path| self.holds_tool_storage(path))
             {
-                notes.push(format!(
-                    "{} is or holds the storage of a tool: only the tool cleans it",
-                    self.ctx.paths.display(path)
-                ));
+                notes.push(self.tool_storage_note(path));
             }
             automatic.retain(|entry| !self.holds_tool_storage_entry(&entry.subject));
             root_suggestions.retain(|row| !self.holds_tool_storage_entry(&row.subject));
@@ -360,6 +361,13 @@ impl<'a> Engine<'a> {
         self.tool_storage
             .iter()
             .any(|storage| path.starts_with(storage) || storage.starts_with(path))
+    }
+
+    fn tool_storage_note(&self, path: &Path) -> String {
+        format!(
+            "{} is or holds the storage of a tool: only the tool cleans it",
+            self.ctx.paths.display(path)
+        )
     }
 
     fn holds_tool_storage_entry(&self, subject: &crate::model::Subject) -> bool {
