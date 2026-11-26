@@ -470,6 +470,28 @@ fn an_exception_keeps_matching_items_and_all_below_them() {
 }
 
 #[test]
+fn an_exception_for_a_directory_also_keeps_the_directory_itself() {
+    let mut f = fixture(Policy::All);
+    f.config.exceptions = vec![
+        "~/tmp/tmpaaaaaaaa/".to_owned(),
+        "~/tmp/tmpbbbbbbbb/**".to_owned(),
+        "~/tmp/tmpcccccccc/**/".to_owned(),
+    ];
+    for name in ["tmpaaaaaaaa", "tmpbbbbbbbb", "tmpcccccccc", "tmpdddddddd"] {
+        f.file(&format!("{name}/x"), b"x");
+    }
+    let scan = f.scan(2);
+    for name in ["tmpaaaaaaaa", "tmpbbbbbbbb", "tmpcccccccc"] {
+        assert_eq!(
+            scan.kept_reason(&f.path(name)),
+            Some(Reason::Exception),
+            "{name}"
+        );
+    }
+    assert_eq!(scan.automatic_paths(), vec![f.path("tmpdddddddd")]);
+}
+
+#[test]
 fn a_keep_decision_keeps_the_item_with_that_id() {
     let mut f = fixture(Policy::All);
     f.file("tmpk2j4h1x9/x", b"x");

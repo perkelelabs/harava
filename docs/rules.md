@@ -70,7 +70,7 @@ Exceptions:
 
 - An exception is a glob. A `~/` at the start is the home directory.
 - `*` and `?` do not match `/`. Thus `~/tmp/*/fixtures` matches `~/tmp/myapp/fixtures`, but not `~/tmp/myapp/test/fixtures`. `**` matches any number of directory levels.
-- An exception also keeps all paths below the path that it matches.
+- An exception also keeps all paths below the path that it matches. A `/` at the end has no effect, and `X/**` also matches `X` itself. Thus `~/tmp/data/` and `~/tmp/data/**` keep `~/tmp/data`.
 - harava compares the canonical path and the path in the form of the config. Thus an exception also works when a root is a symbolic link.
 
 ### 2. Linked worktrees

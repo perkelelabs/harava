@@ -266,7 +266,12 @@ impl<'a> Scanner<'a> {
         };
         let root_device = fs::metadata(&root_path)?.dev();
         let mut exceptions = GlobSetBuilder::new();
-        for pattern in &inputs.config.exceptions {
+        for pattern in inputs
+            .config
+            .exceptions
+            .iter()
+            .flat_map(|p| exception_forms(p))
+        {
             let expanded = inputs.paths.expand(pattern);
             let glob = GlobBuilder::new(&expanded.to_string_lossy())
                 .literal_separator(true)
@@ -751,6 +756,20 @@ impl<'a> Scanner<'a> {
             Class::ModelCache => ages.model_cache,
             _ => ages.unknown,
         }
+    }
+}
+
+/// The globs of one exception. A path has no `/` at the end, thus `X/` is
+/// `X`. `X/**` also matches `X` itself, because a person who keeps all
+/// below `X` also keeps `X`.
+fn exception_forms(pattern: &str) -> Vec<&str> {
+    let pattern = match pattern.trim_end_matches('/') {
+        "" => pattern,
+        trimmed => trimmed,
+    };
+    match pattern.strip_suffix("/**") {
+        Some(directory) if !directory.is_empty() => vec![pattern, directory],
+        _ => vec![pattern],
     }
 }
 
