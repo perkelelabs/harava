@@ -9,13 +9,16 @@
 //!
 //! The rule order for each item:
 //!
-//! 1. Keep rules: `.keep`, `.keep-until`, exceptions, standing "keep" rules,
-//!    keep decisions, a live process, a container mount, the `claude-`
-//!    prefix. A keep protects the whole item.
+//! 1. Keep rules: `.keep`, `.keep-until`, exceptions, keep decisions, a
+//!    live process, a container mount, the `claude-` prefix. A keep
+//!    protects the whole item.
 //! 2. A linked worktree goes to the worktree module (merged pull request).
 //! 3. A proof (temporary name, signature, model cache), only for the
-//!    directory that has it, when the directory is old enough.
-//! 4. Suggestion conditions, then standing "remove" rules.
+//!    directory that has it, when the directory is old enough and holds no
+//!    git repository.
+//! 4. Suggestion conditions, then standing rules: "keep" first, then
+//!    "remove". A standing rule needs the class and the reason of the
+//!    suggestion, thus it comes last.
 
 mod git;
 mod names;
@@ -81,6 +84,9 @@ pub struct Inputs<'a> {
     /// Expands `~` in the roots and the exceptions.
     pub paths: &'a Paths,
     pub now: Timestamp,
+    /// The local time zone, normally `TimeZone::system()`. A `.keep-until`
+    /// date ends at the end of the day in this time zone.
+    pub time_zone: &'a TimeZone,
     pub mounts: &'a MountTable,
     /// The item IDs of the keep decisions from the menu that did not end.
     pub keep_ids: &'a HashSet<ItemId>,
@@ -324,7 +330,7 @@ impl<'a> Scanner<'a> {
             bind_sources: inputs.bind_sources.iter().map(|p| canonical(p)).collect(),
             other_roots,
             protected,
-            today: TimeZone::UTC.to_datetime(inputs.now).date(),
+            today: inputs.time_zone.to_datetime(inputs.now).date(),
             root_path,
         }))
     }
@@ -960,7 +966,7 @@ impl KeepUntil {
             .map_or(Self::NotADate, Self::Date)
     }
 
-    /// The item is kept to the end of the date (UTC).
+    /// The item is kept to the end of the date in the local time zone.
     fn keeps(self, today: Date) -> bool {
         match self {
             Self::Date(date) => date >= today,

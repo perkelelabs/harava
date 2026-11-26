@@ -211,6 +211,7 @@ impl<'a> Engine<'a> {
             config: self.config,
             paths: &self.ctx.paths,
             now: self.ctx.now,
+            time_zone: &self.ctx.time_zone,
             mounts: &self.ctx.mounts,
             keep_ids: &self.keep_ids,
             held: &self.held,

@@ -30,6 +30,7 @@ struct Fixture {
     unreadable_worktrees: HashSet<PathBuf>,
     protected: Vec<PathBuf>,
     mounts: MountTable,
+    time_zone: TimeZone,
 }
 
 fn fixture(policy: Policy) -> Fixture {
@@ -55,6 +56,7 @@ fn fixture(policy: Policy) -> Fixture {
         unreadable_worktrees: HashSet::new(),
         protected: Vec::new(),
         mounts: MountTable::default(),
+        time_zone: TimeZone::UTC,
     }
 }
 
@@ -88,10 +90,15 @@ impl Fixture {
     }
 
     fn inputs(&self, days: i64) -> Inputs<'_> {
+        self.inputs_at(Timestamp::now() + SignedDuration::from_hours(24 * days))
+    }
+
+    fn inputs_at(&self, now: Timestamp) -> Inputs<'_> {
         Inputs {
             config: &self.config,
             paths: &self.paths,
-            now: Timestamp::now() + SignedDuration::from_hours(24 * days),
+            now,
+            time_zone: &self.time_zone,
             mounts: &self.mounts,
             keep_ids: &self.keep_ids,
             held: &self.held,
@@ -446,6 +453,33 @@ fn keep_until_keeps_the_item_to_the_end_of_the_date() {
         Some(Reason::KeepUntil),
         "a date that cannot be read keeps the item"
     );
+}
+
+#[test]
+fn keep_until_ends_at_the_end_of_the_date_in_the_local_time_zone() {
+    let mut f = fixture(Policy::All);
+    let now = Timestamp::now() + SignedDuration::from_hours(24 * 2);
+    // A time zone west of UTC where the local date is one day before the
+    // UTC date.
+    let hours_west = TimeZone::UTC.to_datetime(now).hour() + 1;
+    f.time_zone = TimeZone::fixed(jiff::tz::Offset::from_hours(-hours_west).unwrap());
+    let today = f.time_zone.to_datetime(now).date();
+    assert_eq!(
+        today,
+        TimeZone::UTC.to_datetime(now).date().yesterday().unwrap()
+    );
+    f.file("tmpaaaaaaaa/.keep-until", format!("{today}\n").as_bytes());
+    let yesterday = today.yesterday().unwrap();
+    f.file(
+        "tmpbbbbbbbb/.keep-until",
+        format!("{yesterday}\n").as_bytes(),
+    );
+    let scan = classify_root(&f.config.roots[0], &f.inputs_at(now)).unwrap();
+    assert_eq!(
+        scan.kept_reason(&f.path("tmpaaaaaaaa")),
+        Some(Reason::KeepUntil)
+    );
+    assert_eq!(scan.automatic_paths(), vec![f.path("tmpbbbbbbbb")]);
 }
 
 #[test]

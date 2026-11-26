@@ -58,7 +58,7 @@ A keep rule protects the whole item, also the build output in it. harava examine
 | Reason | Rule |
 |---|---|
 | `keep_file` | The item has a `.keep` file directly in it. A `.keep` file at a lower level has no effect. |
-| `keep_until` | The item has a `.keep-until` file directly in it, and the file starts with a date `YYYY-MM-DD`. harava keeps the item to the end of that date in UTC. When the file has no valid date, harava keeps the item, because a wrong date must not remove it. |
+| `keep_until` | The item has a `.keep-until` file directly in it, and the file starts with a date `YYYY-MM-DD`. harava keeps the item to the end of that date in the local time zone. When the file has no valid date, harava keeps the item, because a wrong date must not remove it. |
 | `exception` | A glob in `exceptions` in the config matches the path of the item or of a directory above it. |
 | `keep_decision` | A person kept the item from the menu (`harava keep`), and the decision did not end. |
 | `live_process` | A running process uses a file or a directory in the item: its working directory, an open file or a mapped file. harava compares the device and inode numbers that it reads in `/proc`. |
@@ -245,7 +245,7 @@ To keep an item to a date, write the date into `.keep-until` at the top of the i
 echo 2026-12-31 > ~/tmp/myapp-data/.keep-until
 ```
 
-harava keeps `~/tmp/myapp-data` to the end of 31 December 2026 (UTC).
+harava keeps `~/tmp/myapp-data` to the end of 31 December 2026 in the local time zone.
 
 A root `~/src/worktrees` with the policy `worktrees`:
 
