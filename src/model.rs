@@ -408,8 +408,16 @@ pub enum Action {
         /// The commit that the worktree and the branch must still be at.
         head: String,
     },
-    /// `podman image rm <id>`.
-    PodmanImageRm { id: String },
+    /// `podman image rm <id>`. `names` and `repo_digests` are the names and
+    /// the repository digests of the image when harava examined it. When
+    /// they changed, for example after a `podman tag`, the image is kept.
+    PodmanImageRm {
+        id: String,
+        #[serde(default)]
+        names: Vec<String>,
+        #[serde(default)]
+        repo_digests: Vec<String>,
+    },
     /// `podman container rm <id>`.
     PodmanContainerRm { id: String },
     /// `podman volume rm <name>` (never `--force`).

@@ -26,7 +26,11 @@ pub fn execute(
     dry_run: bool,
 ) -> Result<u64, PodmanError> {
     match &entry.action {
-        Action::PodmanImageRm { id } => remove_image(runner, id, dry_run)?,
+        Action::PodmanImageRm {
+            id,
+            names,
+            repo_digests,
+        } => remove_image(runner, id, names, repo_digests, dry_run)?,
         Action::PodmanContainerRm { id } => remove_container(runner, id, dry_run)?,
         Action::PodmanVolumeRm { name } => remove_volume(runner, name, dry_run)?,
         Action::PodmanUnshareRm { path, root } => {
@@ -37,26 +41,50 @@ pub fn execute(
     Ok(entry.subject.bytes)
 }
 
-/// `podman image rm -- <id>`. Podman refuses to remove an image with more
-/// than one name by its ID without `--force`. For such an image, harava
-/// gives all names: each name removes one name, and the last one removes the
-/// image. Thus harava first makes sure that no container uses the image.
-pub fn remove_image(runner: &Runner, id: &str, dry_run: bool) -> Result<(), PodmanError> {
-    if dry_run {
-        return Ok(());
-    }
-    let refuse = |reason: &str| PodmanError::Refused {
+/// `podman image rm -- <id>`, when the image still has the `names` and the
+/// `repo_digests` of the plan. A new name does not change the ID or the age
+/// of an image, thus without this check, a `podman tag` after the plan could
+/// make harava remove an image that a person named to keep.
+///
+/// Podman refuses to remove an image with more than one name by its ID
+/// without `--force`. For such an image, harava gives all names: each name
+/// removes one name, and the last one removes the image. Thus harava first
+/// makes sure that no container uses the image. A dry run does the same
+/// checks, and removes nothing.
+pub fn remove_image(
+    runner: &Runner,
+    id: &str,
+    names: &[String],
+    repo_digests: &[String],
+    dry_run: bool,
+) -> Result<(), PodmanError> {
+    let refuse = |reason: String| PodmanError::Refused {
         what: format!("image {id}"),
-        reason: reason.to_owned(),
+        reason,
     };
     local_info(runner)?;
     let images = list_images(runner)?;
     let image = images
         .iter()
         .find(|image| image.id == id)
-        .ok_or_else(|| refuse("podman has no image with this ID"))?;
+        .ok_or_else(|| refuse("podman has no image with this ID".into()))?;
+    if !same_items(&image.names, names) {
+        return Err(refuse(format!(
+            "its names changed after the plan: now {:?}, before {names:?}",
+            image.names
+        )));
+    }
+    if !same_items(&image.repo_digests, repo_digests) {
+        return Err(refuse(format!(
+            "its repository digests changed after the plan: now {:?}, before {repo_digests:?}",
+            image.repo_digests
+        )));
+    }
     if image.containers > 0 {
-        return Err(refuse("a container uses the image"));
+        return Err(refuse("a container uses the image".into()));
+    }
+    if dry_run {
+        return Ok(());
     }
     let operands: Vec<&str> = if image.names.len() > 1 {
         image.names.iter().map(String::as_str).collect()
@@ -155,6 +183,16 @@ fn unshare_target(path: &Path, root: &Path, mounts: &MountTable) -> Result<PathB
     Ok(target)
 }
 
+/// True when the two lists have the same items, in any order.
+fn same_items(now: &[String], planned: &[String]) -> bool {
+    let sorted = |items: &[String]| {
+        let mut items = items.to_vec();
+        items.sort_unstable();
+        items
+    };
+    sorted(now) == sorted(planned)
+}
+
 fn podman_rm(runner: &Runner, command: &[&str], operands: &[&str]) -> Result<(), PodmanError> {
     let cmd = podman(command).args(operands).timeout(REMOVE_TIMEOUT);
     runner.run_ok(&cmd)?;
@@ -209,15 +247,23 @@ mod tests {
         }
     }
 
+    /// The commands that only read.
+    fn reads_only(line: &str) -> bool {
+        ["info ", "image ls ", "volume inspect "]
+            .iter()
+            .any(|start| line.starts_with(start))
+    }
+
     #[test]
-    fn dry_run_runs_no_command_for_any_action() {
+    fn dry_run_runs_no_removal_command_for_any_action() {
         let tree = Tree::new();
         let file = tree.file("root/container_images_storage1/overlay/layer");
-        // The fake has no answers: a command that runs fails, and the log
-        // shows it.
-        let podman = FakePodman::new();
+        let image = fake::dangling_image(&fake::id('a'));
+        // The fake answers only the commands that read: a removal command
+        // fails, and the log shows it.
+        let podman = FakePodman::local().json("image ls --format json", json!([image]));
         let actions = [
-            Action::PodmanImageRm { id: fake::id('a') },
+            planned(&image),
             Action::PodmanContainerRm { id: fake::id('c') },
             Action::PodmanVolumeRm {
                 name: "myapp-target".into(),
@@ -236,7 +282,8 @@ mod tests {
             );
             assert_eq!(bytes.unwrap(), 1234);
         }
-        assert!(podman.log().is_empty(), "{:?}", podman.log());
+        let log = podman.log();
+        assert!(log.iter().all(|line| reads_only(line)), "{log:?}");
         assert!(file.exists());
     }
 
@@ -321,7 +368,9 @@ mod tests {
                 json!([fake::image(&id, &["docker.io/library/alpine:3.20"], 0)]),
             )
             .ok(&format!("image rm -- {id}"));
-        remove_image(&podman.runner(), &id, false).unwrap();
+        let names = ["docker.io/library/alpine:3.20".to_owned()];
+        let digests = [format!("docker.io/library/alpine@sha256:{}", fake::id('f'))];
+        remove_image(&podman.runner(), &id, &names, &digests, false).unwrap();
         assert_eq!(
             podman.log()[1..],
             [
@@ -339,13 +388,17 @@ mod tests {
             "docker.io/library/postgres:latest",
         ];
         let line = format!("image rm -- {} {}", names[0], names[1]);
+        let image = fake::image(&id, &names, 0);
         let podman = FakePodman::local()
-            .json(
-                "image ls --format json",
-                json!([fake::image(&id, &names, 0)]),
-            )
+            .json("image ls --format json", json!([image]))
             .ok(&line);
-        remove_image(&podman.runner(), &id, false).unwrap();
+        execute(
+            &podman.runner(),
+            &MountTable::default(),
+            &entry(planned(&image)),
+            false,
+        )
+        .unwrap();
         assert_eq!(podman.log().last(), Some(&line));
     }
 
@@ -353,15 +406,96 @@ mod tests {
     fn an_image_that_a_container_uses_now_or_that_is_gone_is_not_removed() {
         let id = fake::id('a');
         let names = ["docker.io/library/postgres:16", "example.org/postgres:16"];
-        let podman = FakePodman::local().json(
-            "image ls --format json",
-            json!([fake::image(&id, &names, 1)]),
-        );
-        let error = remove_image(&podman.runner(), &id, false).unwrap_err();
-        assert!(matches!(error, PodmanError::Refused { .. }), "{error}");
-        let error = remove_image(&podman.runner(), &fake::id('b'), false).unwrap_err();
-        assert!(matches!(error, PodmanError::Refused { .. }), "{error}");
+        let image = fake::image(&id, &names, 1);
+        let podman = FakePodman::local().json("image ls --format json", json!([image]));
+        let mut gone = planned(&image);
+        if let Action::PodmanImageRm { id, .. } = &mut gone {
+            *id = fake::id('b');
+        }
+        for action in [planned(&image), gone] {
+            let error = execute(
+                &podman.runner(),
+                &MountTable::default(),
+                &entry(action),
+                false,
+            )
+            .unwrap_err();
+            assert!(matches!(error, PodmanError::Refused { .. }), "{error}");
+        }
         assert!(podman.log().iter().all(|line| !line.contains(" rm ")));
+    }
+
+    /// The image action of a plan for an image in the JSON of `podman image
+    /// ls`.
+    fn planned(image: &serde_json::Value) -> Action {
+        let strings = |key: &str| -> Vec<String> {
+            image[key]
+                .as_array()
+                .map(|items| {
+                    let text = |item: &serde_json::Value| item.as_str().unwrap().to_owned();
+                    items.iter().map(text).collect()
+                })
+                .unwrap_or_default()
+        };
+        Action::PodmanImageRm {
+            id: image["Id"].as_str().unwrap().to_owned(),
+            names: strings("Names"),
+            repo_digests: strings("RepoDigests"),
+        }
+    }
+
+    #[test]
+    fn an_image_whose_names_changed_after_the_plan_is_not_removed() {
+        let id = fake::id('a');
+        let postgres = "docker.io/library/postgres:16";
+        let tagged = fake::image(&id, &[postgres, "localhost/mine:1"], 0);
+        let mut moved = fake::image(&id, &[postgres], 0);
+        moved["RepoDigests"] = json!([format!("example.org/postgres@sha256:{}", fake::id('9'))]);
+        let cases = [
+            // A dangling image that got a name with `podman tag`.
+            (planned(&fake::dangling_image(&id)), tagged.clone()),
+            // An image that got one more name.
+            (planned(&fake::image(&id, &[postgres], 0)), tagged),
+            // An image whose repository digest is different.
+            (planned(&fake::image(&id, &[postgres], 0)), moved),
+        ];
+        for (action, now) in cases {
+            for dry_run in [false, true] {
+                let podman = FakePodman::local()
+                    .json("image ls --format json", json!([now]))
+                    .ok(&format!("image rm -- {id}"))
+                    .ok("image rm -- *");
+                let result = execute(
+                    &podman.runner(),
+                    &MountTable::default(),
+                    &entry(action.clone()),
+                    dry_run,
+                );
+                let error = result.expect_err(&format!("{action:?}"));
+                assert!(matches!(error, PodmanError::Refused { .. }), "{error}");
+                assert!(error.to_string().contains("changed"), "{error}");
+                let log = podman.log();
+                assert!(log.iter().all(|line| !line.contains(" rm ")), "{log:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dry_run_examines_the_image_and_removes_nothing() {
+        let id = fake::id('a');
+        let image = fake::image(&id, &["docker.io/library/alpine:3.20"], 0);
+        let podman = FakePodman::local().json("image ls --format json", json!([image]));
+        let bytes = execute(
+            &podman.runner(),
+            &MountTable::default(),
+            &entry(planned(&image)),
+            true,
+        );
+        assert_eq!(bytes.unwrap(), 1234);
+        assert_eq!(
+            podman.log(),
+            ["info --format json", "image ls --format json"]
+        );
     }
 
     #[test]

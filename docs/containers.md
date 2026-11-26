@@ -28,7 +28,8 @@ harava removes Podman images, containers and volumes, and the Go build cache, on
 
 - Age: Podman does not record when it pulled an image, or when a container used it last. The age of an image is the ctime of its directory in the image storage, for example `~/.local/share/containers/storage/overlay-images/<id>`. This is the time of the pull or the build. The `Created` field of an image is the upstream build time, thus harava does not use it.
 - A registry digest is a `RepoDigests` value that does not start with `localhost/`. Podman also shows such a digest for an image that was built on this machine and has a registry name. harava cannot tell this image from a pulled image. Thus the age limit of an image with a registry digest is longer than the age limit of a dangling image.
-- The removal is `podman image rm -- <id>`. Podman refuses to remove an image with more than one name by its ID without `--force`. For such an image, harava gives all its names to `podman image rm`: each name removes one name, and the last name removes the image. Before this, harava makes sure again that no container uses the image.
+- The plan entry has the names and the repository digests of the image. Before the removal, harava reads the image again with `podman image ls`. It does not remove the image when its names or its digests are different, or when a container uses it. A `podman tag` does not change the ID or the age of an image, thus without this check, harava could remove an image that a person named after the plan. A dry run does the same checks.
+- The removal is `podman image rm -- <id>`. Podman refuses to remove an image with more than one name by its ID without `--force`. For such an image, harava gives all its names to `podman image rm`: each name removes one name, and the last name removes the image.
 - The size is the size that Podman shows. It includes the layers that other images share, thus a removal can free less.
 
 ## Containers

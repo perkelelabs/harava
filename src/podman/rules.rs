@@ -57,6 +57,8 @@ pub fn classify(inventory: &Inventory, rules: &Rules<'_>) -> Findings {
         };
         let action = Action::PodmanImageRm {
             id: image.id.clone(),
+            names: image.names.clone(),
+            repo_digests: image.repo_digests.clone(),
         };
         let verdict = judge_image(image, inventory, age, rules);
         findings.add(subject, Class::ContainerImage, action, verdict, rules.now);
@@ -645,7 +647,14 @@ mod tests {
         );
         let entry = &findings.entries[0];
         assert_eq!(entry.class, Class::ContainerImage);
-        assert_eq!(entry.action, Action::PodmanImageRm { id: image });
+        assert_eq!(
+            entry.action,
+            Action::PodmanImageRm {
+                id: image,
+                names: Vec::new(),
+                repo_digests: Vec::new(),
+            }
+        );
         assert!(findings.suggestions.is_empty());
         assert!(nothing(&world.classify(later(6))));
     }
@@ -720,7 +729,11 @@ mod tests {
         assert_eq!(suggestions(&findings), [(LOCAL, Reason::LocalOnlyImage)]);
         assert_eq!(
             findings.suggestions[0].action,
-            Some(Action::PodmanImageRm { id: image })
+            Some(Action::PodmanImageRm {
+                id: image,
+                names: vec![LOCAL.to_owned()],
+                repo_digests: vec![digest(LOCAL)],
+            })
         );
         assert!(nothing(&world.classify(later(6))));
     }

@@ -72,7 +72,7 @@ An object with a `type` field. The other fields depend on the type.
 |---|---|---|
 | `remove_tree` | `path`, `root` | harava removes the tree below the root. |
 | `remove_worktree` | `repository`, `worktree`, `branch`, `head` | `git worktree remove`, then the local branch is deleted. `head` is the commit of the worktree when harava examined it. When the worktree or the branch is at a different commit, harava does not remove it. |
-| `podman_image_rm` | `id` | `podman image rm` |
+| `podman_image_rm` | `id`, `names`, `repo_digests` | `podman image rm`. `names` and `repo_digests` are the lists of the image when harava examined it. When the image has different names or digests, harava does not remove it. |
 | `podman_container_rm` | `id` | `podman container rm` |
 | `podman_volume_rm` | `name` | `podman volume rm` |
 | `go_clean_cache` | none | `go clean -cache` |
