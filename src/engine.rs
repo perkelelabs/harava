@@ -137,11 +137,12 @@ impl<'a> Engine<'a> {
     /// Reads the inputs of the rules. A podman failure is kept as a note:
     /// then the plan has no podman entries.
     pub fn new(ctx: &'a Context, config: &'a Config, lock: &'a RunLock) -> anyhow::Result<Self> {
+        // A root that the config refuses now gives a note in the plan.
         let roots = config
             .roots
             .iter()
             .filter_map(|root| {
-                let canonical = fs::canonicalize(root.path(&ctx.paths)).ok()?;
+                let canonical = crate::config::resolve_root(root, &ctx.paths).ok()??;
                 Some((root, canonical))
             })
             .collect();
@@ -525,7 +526,10 @@ impl<'a> Engine<'a> {
                     .find(|(_, canonical)| canonical == root)
                     .map(|(root, _)| *root)
                     .ok_or_else(|| {
-                        format!("its root {} is no longer in the config", root.display())
+                        format!(
+                            "its root {} is no longer in the config, or the config refuses it now",
+                            root.display()
+                        )
                     })?;
                 self.examine(path, root)
             }

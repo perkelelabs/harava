@@ -870,6 +870,38 @@ fn tree_entry(w: &World, relative: &str) -> PlanEntry {
 }
 
 #[test]
+fn a_root_that_becomes_a_link_to_home_after_the_config_check_is_skipped() {
+    let w = World::new();
+    w.file("tmpk2j4h1x9/data.bin", b"x");
+    let planned = tree_entry(&w, "tmp/tmpaaaaaaaa");
+    let config = Config::load(&w.ctx.paths).unwrap();
+    fs::remove_dir(w.path("tmp")).unwrap();
+    symlink(&w.home, w.path("tmp")).unwrap();
+    let lock = RunLock::acquire(&w.ctx.paths).unwrap();
+    let engine = Engine::new(&w.ctx, &config, &lock).unwrap();
+    let scan = engine.plan();
+    assert!(
+        scan.plan
+            .entries
+            .iter()
+            .all(|entry| entry.action == Action::GoCleanCache),
+        "{:#?}",
+        scan.plan.entries
+    );
+    assert!(scan.suggestions.is_empty(), "{:#?}", scan.suggestions);
+    assert!(
+        scan.notes
+            .iter()
+            .any(|note| note.starts_with("cannot examine the root ~/tmp")),
+        "{:?}",
+        scan.notes
+    );
+    let error = engine.recheck_planned(&planned).unwrap_err();
+    assert!(error.contains("the config refuses it now"), "{error}");
+    assert!(w.exists("tmpk2j4h1x9/data.bin"));
+}
+
+#[test]
 fn a_permission_failure_is_removed_with_podman_unshare() {
     let w = World::new();
     w.file("tmp/build/locked/file", b"x")

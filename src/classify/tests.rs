@@ -1233,7 +1233,7 @@ fn an_unreadable_worktree_in_a_worktrees_root_keeps_only_its_build_output() {
 // Items that are not examined.
 
 #[test]
-fn tool_storage_below_a_root_is_never_examined() {
+fn a_root_that_holds_tool_storage_is_refused() {
     let mut f = fixture(Policy::All);
     f.config.roots[0].path = "~/.cache".to_owned();
     let cache = f.home.join(".cache");
@@ -1246,11 +1246,18 @@ fn tool_storage_below_a_root_is_never_examined() {
     .unwrap();
     fs::create_dir_all(cache.join("other")).unwrap();
     fs::write(cache.join("other/CACHEDIR.TAG"), TAG).unwrap();
-    let scan = f.scan(30);
-    assert_eq!(scan.automatic_paths(), vec![cache.join("other")]);
-    assert!(scan.suggestions.is_empty());
-    let skipped: Vec<_> = scan.skipped.iter().map(|s| s.path.clone()).collect();
-    assert_eq!(skipped, vec![go_build]);
+    // The config refuses such a root, and the classifier checks it again.
+    let inputs = f.inputs(30);
+    let error = classify_root(&f.config.roots[0], &inputs).unwrap_err();
+    assert!(
+        error.to_string().contains("only its own tool cleans"),
+        "{error}"
+    );
+    let error = classify_path(&go_build, &f.config.roots[0], &inputs).unwrap_err();
+    assert!(
+        error.to_string().contains("only its own tool cleans"),
+        "{error}"
+    );
 }
 
 #[test]

@@ -36,7 +36,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
-use crate::config::{Config, Policy, Root};
+use crate::config::{self, Config, Policy, Root};
 use crate::fsops::{self, DirVisit, EntryKind, MountTable, Visit, Walk};
 use crate::model::{
     self, Action, Class, Decision, Item, ItemId, PlanEntry, Proof, Reason, Subject, Suggestion,
@@ -286,10 +286,13 @@ struct Scanner<'a> {
 impl<'a> Scanner<'a> {
     fn new(root: &'a Root, inputs: &'a Inputs<'a>) -> io::Result<Option<Self>> {
         let root_as_configured = root.path(inputs.paths);
-        let root_path = match fs::canonicalize(&root_as_configured) {
-            Ok(path) => path,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        // The checks of the config again: a symbolic link in the path can
+        // change after the config check, and make the root a wide
+        // directory.
+        let root_path = match config::resolve_root(root, inputs.paths) {
+            Ok(Some(path)) => path,
+            Ok(None) => return Ok(None),
+            Err(error) => return Err(io::Error::other(format!("{error:#}"))),
         };
         let root_device = fs::metadata(&root_path)?.dev();
         let mut exceptions = GlobSetBuilder::new();
