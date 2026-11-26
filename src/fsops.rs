@@ -157,6 +157,9 @@ pub enum Visit {
     /// Measure this directory as a separate item (it is in
     /// [`Walk::marked`]), and do not visit below it.
     Mark,
+    /// Measure this directory as a separate item, and visit the
+    /// subdirectories too. A marked directory below it is also measured.
+    MarkAndContinue,
     /// Do not visit below this directory. The walk still measures it.
     SkipBelow,
 }
@@ -333,6 +336,10 @@ impl<F: FnMut(&DirVisit<'_>) -> Visit> Walker<'_, F> {
             match (self.visitor)(&view) {
                 Visit::Continue => frame.visit_below = true,
                 Visit::Mark => frame.mark = depth > 0,
+                Visit::MarkAndContinue => {
+                    frame.mark = depth > 0;
+                    frame.visit_below = true;
+                }
                 Visit::SkipBelow => {}
             }
         }
@@ -1113,6 +1120,32 @@ mod tests {
         assert!(target.bytes >= 30_000 && target.bytes < walk.item.bytes);
         assert!(!visited.contains(&t.path("root/proj/target/debug")));
         assert!(visited.contains(&t.path("root/proj/src")));
+    }
+
+    #[test]
+    fn mark_and_continue_measures_a_directory_and_marks_below_it() {
+        let t = tree();
+        t.file("root/repo/wt/src/main.rs", b"fn main() {}");
+        t.file("root/repo/wt/target/CACHEDIR.TAG", b"Signature: x");
+        t.file("root/repo/wt/target/debug/app", &[1u8; 30_000]);
+        let walk = walk(&t.path("root/repo"), &no_mounts(), 3, |dir| {
+            if dir.path.ends_with("wt") {
+                Visit::MarkAndContinue
+            } else if dir.has("CACHEDIR.TAG", EntryKind::File) {
+                Visit::Mark
+            } else {
+                Visit::Continue
+            }
+        })
+        .unwrap();
+        let paths: Vec<&Path> = walk.marked.iter().map(|m| m.path.as_path()).collect();
+        assert_eq!(
+            paths,
+            vec![t.path("root/repo/wt/target"), t.path("root/repo/wt")]
+        );
+        let (target, worktree) = (&walk.marked[0], &walk.marked[1]);
+        assert!(target.bytes >= 30_000 && target.bytes < worktree.bytes);
+        assert!(worktree.bytes < walk.item.bytes);
     }
 
     #[test]
