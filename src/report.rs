@@ -53,6 +53,9 @@ pub struct HistoryReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingReport {
     pub version: u32,
+    /// [`Plan::id`], for `harava approve --plan`. `None` when there is no
+    /// pending plan.
+    pub plan_id: Option<String>,
     /// `None` when there is no pending plan.
     pub created: Option<Timestamp>,
     pub count: usize,
@@ -64,6 +67,7 @@ impl PendingReport {
     pub fn new(plan: Option<&Plan>) -> Self {
         Self {
             version: FORMAT_VERSION,
+            plan_id: plan.map(Plan::id),
             created: plan.map(|plan| plan.created),
             count: plan.map_or(0, |plan| plan.entries.len()),
             bytes: plan.map_or(0, Plan::bytes),

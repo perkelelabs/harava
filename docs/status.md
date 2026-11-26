@@ -261,6 +261,7 @@ The same object is in `recent`, in `harava history --json` and in each line of `
 | Field | Type | Meaning |
 |---|---|---|
 | `version` | integer | The format version. |
+| `plan_id` | string or null | The ID of the plan, 16 hex characters: a hash of the entries. Two plans with the same entries have the same ID. `null` when there is no pending plan. |
 | `created` | time or null | The time of the dry run that made the plan. `null` when there is no pending plan. |
 | `count` | integer | Number of entries. |
 | `bytes` | integer | Sum of `bytes` of the entries. |
@@ -282,6 +283,7 @@ The same object is in `recent`, in `harava history --json` and in each line of `
 ```json
 {
   "version": 1,
+  "plan_id": "72927672ff034c7b",
   "created": "2026-11-26T11:42:00Z",
   "count": 2,
   "bytes": 18228445184,

@@ -475,6 +475,15 @@ impl Plan {
     pub fn bytes(&self) -> u64 {
         self.entries.iter().map(|entry| entry.subject.bytes).sum()
     }
+
+    /// A stable ID of the entries, 16 hex characters. `approve` refuses a
+    /// plan with a different ID, so that a person approves only the list that
+    /// they saw. Two plans with the same entries have the same ID, also when
+    /// they have a different `created` time.
+    pub fn id(&self) -> String {
+        let entries = serde_json::to_vec(&self.entries).expect("plan entries serialize");
+        ItemId::hash(&[b"plan", &entries]).0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -713,6 +722,47 @@ mod tests {
         assert_ne!(id, ItemId::for_path(path, 2049, 8));
         assert_eq!(id.as_str().len(), 16);
         assert!(id.as_str().chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn plan_id_depends_on_the_entries_only() {
+        let path = PathBuf::from("/h/tmp/tmpk2j4h1x9");
+        let item = Item {
+            path: path.clone(),
+            bytes: 100,
+            newest_change: Some(time("2026-11-20T00:00:00Z")),
+            unreadable: false,
+            device: 1,
+            inode: 2,
+        };
+        let entry = PlanEntry::automatic(
+            Subject::from_item(&item),
+            Action::RemoveTree {
+                path,
+                root: "/h/tmp".into(),
+            },
+            Class::Temporary,
+            Proof::new(Reason::TempName, "tmp and 8 characters").unwrap(),
+        );
+        let plan = Plan {
+            created: time("2026-11-26T12:00:00Z"),
+            entries: vec![entry],
+        };
+        let id = plan.id();
+        assert_eq!(id.len(), 16);
+        let later = Plan {
+            created: time("2026-11-27T12:00:00Z"),
+            ..plan.clone()
+        };
+        assert_eq!(later.id(), id);
+        let mut bigger = plan.clone();
+        bigger.entries[0].subject.bytes = 101;
+        assert_ne!(bigger.id(), id);
+        let empty = Plan {
+            entries: Vec::new(),
+            ..plan
+        };
+        assert_ne!(empty.id(), id);
     }
 
     #[test]

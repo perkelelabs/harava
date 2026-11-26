@@ -9,7 +9,7 @@
 //! | File | Content | Written by |
 //! |---|---|---|
 //! | `suggestions.json` | [`LastScan`]: time, reclaimable bytes, suggestions | `scan`, `clean` |
-//! | `pending.json` | the [`Plan`] of the last dry run | `clean` (dry run), `approve` |
+//! | `pending.json` | the [`Plan`] of the last dry run and its ID | `clean` (dry run), `approve` |
 //! | `usage.json` | the usage summary, [`UsageEntry`] | `scan`, `clean` |
 //! | `keep.json` | [`KeepDecision`]s from the menu | `keep`, `unkeep` |
 //! | `pause` | the [`Pause`] | `pause`, `resume` |
@@ -44,7 +44,7 @@ pub const STATE_VERSION: u32 = 1;
 /// The result of the last `scan` or `clean`, in `suggestions.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastScan {
-    /// The end of the scan.
+    /// The start of the scan: the time of the command.
     pub time: Timestamp,
     /// The size of the automatic plan of the scan: what `clean` in apply
     /// mode removes.
@@ -195,13 +195,36 @@ pub fn save_last_scan(paths: &Paths, scan: &LastScan) -> anyhow::Result<()> {
     save(&paths.suggestions_file(), scan)
 }
 
+/// `pending.json`: the plan and its ID. The ID is there for the reader of
+/// the file; [`load_pending`] makes sure that it agrees with the entries.
+#[derive(Serialize, Deserialize)]
+struct PendingFile {
+    plan_id: String,
+    #[serde(flatten)]
+    plan: Plan,
+}
+
 /// The plan of the last dry run, or `None` when there is no pending plan.
 pub fn load_pending(paths: &Paths) -> anyhow::Result<Option<Plan>> {
-    load(&paths.pending_file())
+    let path = paths.pending_file();
+    let Some(file) = load::<PendingFile>(&path)? else {
+        return Ok(None);
+    };
+    ensure!(
+        file.plan_id == file.plan.id(),
+        "{} is not valid: its plan_id does not agree with its entries \
+         (harava does not change it: correct or remove the file)",
+        path.display()
+    );
+    Ok(Some(file.plan))
 }
 
 pub fn save_pending(paths: &Paths, plan: &Plan) -> anyhow::Result<()> {
-    save(&paths.pending_file(), plan)
+    let file = PendingFile {
+        plan_id: plan.id(),
+        plan: plan.clone(),
+    };
+    save(&paths.pending_file(), &file)
 }
 
 /// Removes the pending plan, for example after `approve`.
@@ -490,6 +513,21 @@ mod tests {
         clear_pending(&paths).unwrap();
         assert_eq!(load_pending(&paths).unwrap(), None);
         assert_corrupt_is_reported(&paths, &paths.pending_file(), load_pending);
+    }
+
+    #[test]
+    fn pending_file_has_the_plan_id_and_a_changed_entry_is_refused() {
+        let (_dir, paths) = home();
+        save_pending(&paths, &plan()).unwrap();
+        let text = fs::read_to_string(paths.pending_file()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["plan_id"], plan().id());
+        let changed = text.replace("\"bytes\": 1048576", "\"bytes\": 2097152");
+        assert_ne!(changed, text);
+        fs::write(paths.pending_file(), &changed).unwrap();
+        let error = format!("{:#}", load_pending(&paths).unwrap_err());
+        assert!(error.contains("plan_id does not agree"), "{error}");
+        assert_eq!(fs::read_to_string(paths.pending_file()).unwrap(), changed);
     }
 
     #[test]
