@@ -940,6 +940,80 @@ fn a_podman_that_is_not_installed_allows_the_removals_of_trees() {
 }
 
 #[test]
+fn approve_skips_the_entries_whose_rules_changed_after_the_plan() {
+    let w = World::new();
+    w.write_config(
+        r#"{"roots": [{"path": "~/tmp", "policy": "all"}, {"path": "~/build", "policy": "all"},
+            {"path": "~/cache", "policy": "all"}], "unknown_size_limit": "1M", "go_cache_limit": "4K"}"#,
+    );
+    let main = w.repository();
+    let head = w.worktree(&main, "feature-x");
+    w.gh(&[("feature-x", &head)]);
+    w.file("tmp/tmpbbbbbbbb/fixtures/case.txt", b"x")
+        .file("build/tmpk2j4h1x9/x", b"x")
+        .file("cache/tmpaaaaaaaa/x", b"x");
+    w.run("harava clean").unwrap();
+    let plan_id = w.pending().plan_id.unwrap();
+    assert_eq!(w.pending().entries.len(), 5, "{:#?}", w.pending().entries);
+
+    w.run("harava root remove ~/build").unwrap();
+    w.run("harava config set roots.1.policy suggest-only")
+        .unwrap();
+    w.run(r#"harava config set exceptions ["~/tmp/*/fixtures"]"#)
+        .unwrap();
+    w.commit(&w.path("tmp/feature-x"), "late.txt");
+    let output = w.run(&format!("harava approve --plan {plan_id}")).unwrap();
+    for skipped in [
+        "Skipped ~/build/tmpk2j4h1x9: its root",
+        "Skipped ~/cache/tmpaaaaaaaa: it is no longer removed automatically",
+        "Skipped ~/tmp/tmpbbbbbbbb: it is kept: matches an exception",
+        "Skipped ~/tmp/feature-x: it is no longer removed automatically",
+    ] {
+        assert!(output.contains(skipped), "{skipped}: {output}");
+    }
+    assert!(output.contains("Removed 1 item"), "{output}");
+    for file in [
+        "build/tmpk2j4h1x9/x",
+        "cache/tmpaaaaaaaa/x",
+        "tmp/tmpbbbbbbbb/fixtures/case.txt",
+        "tmp/feature-x/late.txt",
+    ] {
+        assert!(w.exists(file), "{file} must stay");
+    }
+    assert!(w.branch_exists(&main, "feature-x"));
+}
+
+#[test]
+fn a_merged_worktree_with_a_repository_below_an_ignored_directory_stays() {
+    let w = World::new();
+    let main = w.repository();
+    w.worktree(&main, "feature-n");
+    let worktree = w.path("tmp/feature-n");
+    fs::write(worktree.join(".gitignore"), "target/\nnested/\n").unwrap();
+    w.git(&worktree, &["add", ".gitignore"]);
+    w.git(&worktree, &["commit", "-q", "-m", "ignore nested"]);
+    w.git(&worktree, &["push", "-q", "origin", "feature-n"]);
+    let head = w.git(&worktree, &["rev-parse", "HEAD"]);
+    w.gh(&[("feature-n", &head)]);
+    // A separate repository two levels below the ignored directory, with a
+    // commit that exists only here.
+    let experiment = worktree.join("nested/experiment");
+    fs::create_dir_all(&experiment).unwrap();
+    w.git(&experiment, &["init", "-q"]);
+    w.commit(&experiment, "idea.txt");
+    w.run("harava config set mode apply").unwrap();
+    let output = w.run("harava clean").unwrap();
+    assert!(
+        w.exists("tmp/feature-n/nested/experiment/idea.txt"),
+        "{output}"
+    );
+    assert!(w.branch_exists(&main, "feature-n"));
+    let item = suggested(&w, "feature-n");
+    assert_eq!(item.reason, Reason::IgnoredRepository);
+    assert_eq!(item.action, None);
+}
+
+#[test]
 fn a_linked_worktree_in_a_suggest_only_root_has_no_action() {
     let w = World::new();
     w.write_config(
