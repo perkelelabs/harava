@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# A fake harava for the extension tests. It answers with the fixtures in
+# fixtures/ and removes nothing. Never put it in the PATH of a real session.
+#
+# HARAVA_FAKE_STATE is a directory that the test owns:
+#   calls.log   one line for each call, with the arguments
+#   scenario    the name of a file in fixtures/scenarios/ without .jq, or
+#               "error": then each command fails. Default: ok
+#   config.json the config; `config set` changes it. A copy of
+#               fixtures/config.json at the first call.
+set -euo pipefail
+
+fixtures="$(dirname "$(readlink -f "$0")")/fixtures"
+state="${HARAVA_FAKE_STATE:?HARAVA_FAKE_STATE is not set}"
+config="$state/config.json"
+
+printf '%s\n' "$*" >> "$state/calls.log"
+[[ -f $config ]] || cp "$fixtures/config.json" "$config"
+scenario=$(/usr/bin/cat "$state/scenario" 2>/dev/null || echo ok)
+
+if [[ $scenario == error ]]; then
+  echo "cannot read the state files: permission denied (fake error)" >&2
+  exit 1
+fi
+
+# A dotted config key, for example roots.0.policy, as a jq path.
+jq_path='$key | split(".") | map(tonumber? // .)'
+
+case "${1:-} ${2:-}" in
+  "status "*)
+    jq -f "$fixtures/scenarios/$scenario.jq" "$fixtures/status.json" |
+      jq --slurpfile config "$config" \
+        '.target_free_percent = $config[0].target_free_percent | .mode = $config[0].mode'
+    ;;
+  "pending --json")
+    /usr/bin/cat "$fixtures/pending.json"
+    ;;
+  "history --json")
+    limit=1000000
+    [[ ${3:-} == --limit ]] && limit=$4
+    jq --argjson limit "$limit" '.entries |= .[:$limit]' "$fixtures/history.json"
+    ;;
+  "config get")
+    jq --arg key "${3:-}" "if \$key == \"\" then . else getpath($jq_path) end" "$config"
+    ;;
+  "config set")
+    value=$(jq -n --arg value "$4" 'try ($value | fromjson) catch $value')
+    jq --arg key "$3" --argjson value "$value" "setpath($jq_path; \$value)" "$config" > "$config.new"
+    mv "$config.new" "$config"
+    ;;
+  "rule list")
+    jq --slurpfile keeps "$fixtures/keeps.json" \
+      '{version: 1, rules: .standing_rules, keeps: $keeps[0]}' "$config"
+    ;;
+  "clean "*)
+    # Long enough for the test to see the spinner.
+    sleep 2
+    ;;
+  "scan "* | "approve "* | "remove "* | "keep "* | "unkeep "* | "rule cancel" | "pause "* | "resume "*)
+    ;;
+  *)
+    echo "fake harava: unknown command: $*" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "time": "2026-11-26T11:42:00Z",
+      "name": "tmpk2j4h1x9",
+      "path": "/home/user/tmp/tmpk2j4h1x9",
+      "class": "temporary",
+      "rule": "temp_name",
+      "bytes": 1048576000,
+      "trigger": "auto",
+      "dry_run": true
+    },
+    {
+      "time": "2026-11-26T08:15:00Z",
+      "name": "myapp-target",
+      "path": "/home/user/tmp/myapp-target",
+      "class": "build_output",
+      "rule": "cargo_target",
+      "bytes": 2900000000,
+      "trigger": "auto",
+      "dry_run": false
+    },
+    {
+      "time": "2026-11-25T18:03:00Z",
+      "name": "myapp-old-run",
+      "path": "/home/user/tmp/myapp-old-run",
+      "class": "unknown",
+      "rule": "small_unknown",
+      "bytes": 52428800,
+      "trigger": "manual",
+      "dry_run": false
+    },
+    {
+      "time": "2026-11-24T10:00:00Z",
+      "name": "example-image",
+      "path": null,
+      "class": "container_image",
+      "rule": "pullable_image",
+      "bytes": 1300000000,
+      "trigger": "auto",
+      "dry_run": false
+    },
+    {
+      "time": "2026-11-24T09:00:00Z",
+      "name": "pytest-of-user",
+      "path": "/home/user/tmp/pytest-of-user",
+      "class": "temporary",
+      "rule": "temp_name",
+      "bytes": 420000000,
+      "trigger": "auto",
+      "dry_run": false
+    },
+    {
+      "time": "2026-11-12T16:20:00Z",
+      "name": "myapp-venv",
+      "path": "/home/user/tmp/myapp-venv",
+      "class": "build_output",
+      "rule": "python_venv",
+      "bytes": 900000000,
+      "trigger": "auto",
+      "dry_run": false
+    }
+  ]
+}

@@ -1,0 +1,160 @@
+{
+  "version": 1,
+  "harava_version": "0.1.0",
+  "free_bytes": 620000000000,
+  "total_bytes": 2000000000000,
+  "target_free_percent": 15,
+  "state": "ok",
+  "mode": "dry-run",
+  "paused_until": null,
+  "freed_today_bytes": 2900000000,
+  "freed_total_bytes": 547000000000,
+  "freed_since": "2026-11-24T09:00:00Z",
+  "reclaimable_bytes": 12000000000,
+  "suggested_bytes": 12760000000,
+  "suggested_count": 4,
+  "pending_count": 0,
+  "pending_bytes": 0,
+  "last_scan": "2026-11-26T11:42:00Z",
+  "suggestions": [
+    {
+      "id": "6f1c2a9e0b7d4e35",
+      "name": "myapp-cache",
+      "path": null,
+      "bytes": 8300000000,
+      "newest_change": "2026-11-11T10:00:00Z",
+      "kind": "item",
+      "class": "volume",
+      "reason": "volume_suggest",
+      "reason_text": "volume class is set to suggest",
+      "age_days": 15,
+      "group_decision": false,
+      "action": {"type": "podman_volume_rm", "name": "myapp-cache"},
+      "hint": null,
+      "members": []
+    },
+    {
+      "id": "c84d07e5a2f913b6",
+      "name": "myapp-*",
+      "path": "/home/user/tmp",
+      "bytes": 4400000000,
+      "newest_change": "2026-11-10T09:00:00Z",
+      "kind": "group",
+      "class": "unknown",
+      "reason": "large_unknown",
+      "reason_text": "large item with no known class",
+      "age_days": 16,
+      "group_decision": true,
+      "action": null,
+      "hint": null,
+      "members": [
+        {
+          "id": "1a2b3c4d5e6f7081",
+          "name": "myapp-data",
+          "path": "/home/user/tmp/myapp-data",
+          "bytes": 3200000000,
+          "newest_change": "2026-11-10T09:00:00Z",
+          "kind": "item",
+          "class": "unknown",
+          "reason": "large_unknown",
+          "reason_text": "large item with no known class",
+          "age_days": 16,
+          "group_decision": true,
+          "action": {"type": "remove_tree", "path": "/home/user/tmp/myapp-data", "root": "/home/user/tmp"},
+          "hint": null,
+          "members": []
+        },
+        {
+          "id": "9e8d7c6b5a4f3021",
+          "name": "myapp-logs",
+          "path": "/home/user/tmp/myapp-logs",
+          "bytes": 1200000000,
+          "newest_change": "2026-11-08T17:30:00Z",
+          "kind": "item",
+          "class": "unknown",
+          "reason": "large_unknown",
+          "reason_text": "large item with no known class",
+          "age_days": 17,
+          "group_decision": true,
+          "action": {"type": "remove_tree", "path": "/home/user/tmp/myapp-logs", "root": "/home/user/tmp"},
+          "hint": null,
+          "members": []
+        }
+      ]
+    },
+    {
+      "id": "4d3c2b1a09f8e7d6",
+      "name": "build-scratch",
+      "path": "/home/user/tmp/build-scratch",
+      "bytes": 60000000,
+      "newest_change": "2026-11-17T08:00:00Z",
+      "kind": "item",
+      "class": "unknown",
+      "reason": "small_unknown",
+      "reason_text": "small item with no known class",
+      "age_days": 9,
+      "group_decision": true,
+      "action": {"type": "remove_tree", "path": "/home/user/tmp/build-scratch", "root": "/home/user/tmp"},
+      "hint": null,
+      "members": []
+    }
+  ],
+  "usage": [
+    {"kind": "podman_volumes", "path": null, "bytes": 98000000000},
+    {"kind": "podman_images", "path": null, "bytes": 45000000000},
+    {"kind": "directory", "path": "/home/user/.cache", "bytes": 30000000000},
+    {"kind": "directory", "path": "/home/user/.cache/example-tool", "bytes": 12000000000}
+  ],
+  "recent": [
+    {
+      "time": "2026-11-26T11:42:00Z",
+      "name": "tmpk2j4h1x9",
+      "path": "/home/user/tmp/tmpk2j4h1x9",
+      "class": "temporary",
+      "rule": "temp_name",
+      "bytes": 1048576000,
+      "trigger": "auto",
+      "dry_run": true
+    },
+    {
+      "time": "2026-11-26T08:15:00Z",
+      "name": "myapp-target",
+      "path": "/home/user/tmp/myapp-target",
+      "class": "build_output",
+      "rule": "cargo_target",
+      "bytes": 2900000000,
+      "trigger": "auto",
+      "dry_run": false
+    },
+    {
+      "time": "2026-11-25T18:03:00Z",
+      "name": "myapp-old-run",
+      "path": "/home/user/tmp/myapp-old-run",
+      "class": "unknown",
+      "rule": "small_unknown",
+      "bytes": 52428800,
+      "trigger": "manual",
+      "dry_run": false
+    },
+    {
+      "time": "2026-11-24T10:00:00Z",
+      "name": "example-image",
+      "path": null,
+      "class": "container_image",
+      "rule": "pullable_image",
+      "bytes": 1300000000,
+      "trigger": "auto",
+      "dry_run": false
+    },
+    {
+      "time": "2026-11-24T09:00:00Z",
+      "name": "pytest-of-user",
+      "path": "/home/user/tmp/pytest-of-user",
+      "class": "temporary",
+      "rule": "temp_name",
+      "bytes": 420000000,
+      "trigger": "auto",
+      "dry_run": false
+    }
+  ]
+}

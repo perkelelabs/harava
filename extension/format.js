@@ -1,0 +1,156 @@
+// Pure helpers for the menu: text formats and the decisions that follow from
+// one `harava status` (docs/status.md). No GNOME imports, so that
+// test/unit.js can run them in plain gjs.
+
+const UNITS = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// Decimal units, as the GNOME file manager shows them: "8.3 GB", "618 GB".
+export function formatBytes(bytes) {
+    let value = bytes;
+    let unit = 0;
+    while (value >= 1000 && unit < UNITS.length - 1) {
+        value /= 1000;
+        unit++;
+    }
+    if (unit === 0)
+        return `${bytes} B`;
+    const number = value < 10 ? value.toFixed(1) : Math.round(value).toString();
+    return `${number} ${UNITS[unit]}`;
+}
+
+export function freePercent(status) {
+    if (status.total_bytes <= 0)
+        return 0;
+    return Math.floor(status.free_bytes * 100 / status.total_bytes);
+}
+
+export function targetBytes(status) {
+    return Math.round(status.total_bytes * status.target_free_percent / 100);
+}
+
+export function isBelowTarget(status) {
+    return status.free_bytes * 100 < status.target_free_percent * status.total_bytes;
+}
+
+// The color of the top bar text: orange below the target, red below half
+// of the target (ADR 0003).
+export function spaceLevel(status) {
+    if (status.free_bytes * 200 < status.target_free_percent * status.total_bytes)
+        return 'critical';
+    return isBelowTarget(status) ? 'warning' : 'normal';
+}
+
+// The extension runs one `harava scan` each time free space crosses below
+// the target. The first status after enable is the base line, not a crossing.
+export function crossedBelowTarget(previous, status) {
+    return previous !== null && !isBelowTarget(previous) && isBelowTarget(status);
+}
+
+// Items of the suggestion list: a group gives its members.
+export function suggestedItems(status) {
+    return status.suggestions.flatMap(s => s.kind === 'group' ? s.members : [s]);
+}
+
+// The notification for a new `last_scan` (docs/status.md): it has new
+// suggestions, or free space is below the target. Null when there is
+// nothing to tell, and for the first status after enable.
+export function scanNotification(previous, status) {
+    if (previous === null || status.last_scan === null ||
+        status.last_scan === previous.last_scan)
+        return null;
+    const known = new Set(suggestedItems(previous).map(s => s.id));
+    const fresh = suggestedItems(status).filter(s => !known.has(s.id));
+    const lines = [];
+    if (fresh.length > 0) {
+        const bytes = fresh.reduce((sum, s) => sum + s.bytes, 0);
+        const noun = fresh.length === 1 ? 'suggested removal' : 'suggested removals';
+        lines.push(`${fresh.length} new ${noun}, ${formatBytes(bytes)}.`);
+    }
+    if (isBelowTarget(status)) {
+        lines.push(`Free space is ${freePercent(status)}%, below the target of ` +
+            `${status.target_free_percent}%.`);
+    }
+    if (lines.length === 0)
+        return null;
+    return {title: 'harava', body: lines.join('\n')};
+}
+
+export function formatAgo(time, now) {
+    const seconds = Math.max(0, Math.floor((now - Date.parse(time)) / 1000));
+    if (seconds < 60)
+        return 'just now';
+    if (seconds < 3600)
+        return `${Math.floor(seconds / 60)}m ago`;
+    if (seconds < 86400)
+        return `${Math.floor(seconds / 3600)}h ago`;
+    return `${Math.floor(seconds / 86400)}d ago`;
+}
+
+export function formatDay(time) {
+    const date = new Date(time);
+    return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
+}
+
+function startOfDay(date) {
+    const start = new Date(date);
+    start.setHours(0, 0, 0, 0);
+    return start;
+}
+
+// "14:05" for a time today, else "Nov 28 14:05". Local time.
+export function formatClock(time, now) {
+    const date = new Date(time);
+    const hours = String(date.getHours()).padStart(2, '0');
+    const minutes = String(date.getMinutes()).padStart(2, '0');
+    const clock = `${hours}:${minutes}`;
+    if (startOfDay(date).getTime() === startOfDay(now).getTime())
+        return clock;
+    return `${formatDay(time)} ${clock}`;
+}
+
+export function formatAgeDays(days) {
+    if (days === null)
+        return 'age unknown';
+    return days === 1 ? '1 day old' : `${days} days old`;
+}
+
+export function classLabel(name) {
+    return name.replaceAll('_', ' ');
+}
+
+export function tildePath(path, home) {
+    if (path === home)
+        return '~';
+    if (path.startsWith(`${home}/`))
+        return `~${path.slice(home.length)}`;
+    return path;
+}
+
+// "Today", "Yesterday", "This week" (since Monday) and "Older", in local
+// time. Only groups with entries. The sums leave out dry run lines, as the
+// freed sums of `harava status` do.
+export function groupHistory(entries, now) {
+    const today = startOfDay(now);
+    const yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    const week = new Date(today);
+    week.setDate(today.getDate() - (today.getDay() + 6) % 7);
+    const groups = [
+        {title: 'Today', from: today},
+        {title: 'Yesterday', from: yesterday},
+        {title: 'This week', from: week},
+        {title: 'Older', from: new Date(0)},
+    ].map(group => ({...group, entries: [], freedBytes: 0, dryRunBytes: 0}));
+    for (const entry of entries) {
+        const time = Date.parse(entry.time);
+        const group = groups.find(g => time >= g.from.getTime());
+        group.entries.push(entry);
+        if (entry.dry_run)
+            group.dryRunBytes += entry.bytes;
+        else
+            group.freedBytes += entry.bytes;
+    }
+    return groups.filter(g => g.entries.length > 0);
+}

@@ -1,0 +1,49 @@
+{
+  "age_days": {
+    "container": 7,
+    "empty_volume": 1,
+    "image": 7,
+    "model_cache": 7,
+    "package_cache": 14,
+    "suggestion": 7,
+    "temporary": 1,
+    "unknown": 14,
+    "volume": 7,
+    "worktree_without_pr": 30
+  },
+  "exceptions": ["~/tmp/data-*"],
+  "gh_accounts": [],
+  "go_cache_limit": "15G",
+  "mode": "dry-run",
+  "roots": [
+    {
+      "build_output_age_days": null,
+      "path": "~/tmp",
+      "policy": "all"
+    },
+    {
+      "build_output_age_days": 5,
+      "path": "~/src/worktrees",
+      "policy": "worktrees"
+    }
+  ],
+  "standing_rules": [
+    {
+      "id": "7e6d5c4b3a291807",
+      "decision": "keep",
+      "directory": "/home/user/tmp",
+      "class": "unknown",
+      "reason": "work_files",
+      "created": "2026-11-20T10:00:00Z"
+    }
+  ],
+  "target_free_percent": 15,
+  "unknown_size_limit": "100M",
+  "volume_classes": {
+    "build_output": "suggest",
+    "empty_anonymous": "suggest",
+    "go_cache": "suggest",
+    "package_cache": "suggest",
+    "zig_cache": "suggest"
+  }
+}

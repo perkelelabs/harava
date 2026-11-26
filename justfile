@@ -28,3 +28,7 @@ check: fmt-check lint test
 # Run harava with arguments, for example `just run status`.
 run *args:
     cargo run --quiet -- {{args}}
+
+# Run the unit tests of the extension helpers. Needs gjs, not GNOME Shell.
+ext-unit:
+    gjs -m extension/test/unit.js

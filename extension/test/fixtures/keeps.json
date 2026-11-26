@@ -1,0 +1,16 @@
+[
+  {
+    "id": "a1b2c3d4e5f60718",
+    "name": "example-dataset",
+    "path": "/home/user/tmp/example-dataset",
+    "until": "2026-12-03T10:00:00Z",
+    "created": "2026-11-26T10:00:00Z"
+  },
+  {
+    "id": "b2c3d4e5f6071829",
+    "name": "example-volume",
+    "path": null,
+    "until": null,
+    "created": "2026-11-21T08:30:00Z"
+  }
+]
