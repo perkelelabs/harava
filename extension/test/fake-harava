@@ -12,6 +12,8 @@
 #               when the timer runs a long clean.
 #   config.json the config; `config set` and `root add|remove` change it. A
 #               copy of fixtures/config.json at the first call.
+#   output.log  for `clean`: one line for each call, which tells if the
+#               output got to the extension or the write failed.
 set -euo pipefail
 
 fixtures="$(dirname "$(readlink -f "$0")")/fixtures"
@@ -99,8 +101,16 @@ case "${1:-} ${2:-}" in
       '{version: 1, rules: .standing_rules, keeps: $keeps[0]}' "$config"
     ;;
   "clean "*)
-    # Long enough for the test to see the spinner.
+    # Long enough for the test to see the spinner. Then output, as harava
+    # gives it. When the extension stopped reading (a cancel closes the
+    # pipes), the writes fail with EPIPE; output.log records the result.
     sleep 2
+    trap '' PIPE
+    if echo "fake clean: nothing removed" && echo "fake clean: done" >&2; then
+      echo "clean: output written" >> "$state/output.log"
+    else
+      echo "clean: output write failed" >> "$state/output.log"
+    fi
     ;;
   "scan "* | "remove "* | "keep "* | "unkeep "* | "rule cancel" | "pause "* | "resume "*)
     ;;

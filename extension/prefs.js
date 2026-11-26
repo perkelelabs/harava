@@ -54,6 +54,7 @@ export default class HaravaPreferences extends ExtensionPreferences {
 class PreferencesController {
     constructor(window) {
         this._window = window;
+        // Stops the reads of the config when the window closes.
         this._cancellable = new Gio.Cancellable();
         // The changes run one after the other, in the order of the clicks.
         this._queue = Promise.resolve();
@@ -106,40 +107,42 @@ class PreferencesController {
             this._window.set_visible_page_name(visible);
     }
 
-    // A failed change shows the message of harava and reads the config
-    // again, so that the window shows the real values.
+    // The commands of a change have no cancellable, so that a change runs to
+    // its end also when the window closes. A failed change shows the message
+    // of harava and reads the config again, so that the window shows the
+    // real values. After the window closes, a change touches no widget.
     _enqueue(task, reload) {
         this._queue = this._queue.then(async () => {
+            let failure = null;
             try {
                 await task();
             } catch (error) {
-                if (isCancelled(error))
-                    return;
-                this._window.add_toast(new Adw.Toast({title: error.message, use_markup: false, timeout: 0}));
-                await this.load();
-                return;
+                failure = error;
             }
-            if (reload)
+            if (this._cancellable.is_cancelled())
+                return;
+            if (failure !== null)
+                this._window.add_toast(new Adw.Toast({title: failure.message, use_markup: false, timeout: 0}));
+            if (failure !== null || reload)
                 await this.load();
         });
     }
 
     _set(key, value) {
-        this._enqueue(() => runHarava(['config', 'set', key, JSON.stringify(value)],
-            this._cancellable), false);
+        this._enqueue(() => runHarava(['config', 'set', key, JSON.stringify(value)], null), false);
     }
 
     // Reads a list again before the change, so that a change of the list
     // since the window opened is not lost.
     _editList(key, edit) {
         this._enqueue(async () => {
-            const list = await runHaravaConfig(['config', 'get', key], this._cancellable);
-            await runHarava(['config', 'set', key, JSON.stringify(edit(list))], this._cancellable);
+            const list = await runHaravaConfig(['config', 'get', key], null);
+            await runHarava(['config', 'set', key, JSON.stringify(edit(list))], null);
         }, true);
     }
 
     _command(args) {
-        this._enqueue(() => runHarava(args, this._cancellable), true);
+        this._enqueue(() => runHarava(args, null), true);
     }
 
     _errorPage(error) {

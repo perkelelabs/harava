@@ -298,15 +298,22 @@ class HaravaIndicator extends PanelMenu.Button {
     }
 
     // Runs a command that changes state, then reads the status again. A
-    // failure shows a notification with the message of harava.
+    // failure shows a notification with the message of harava. The command
+    // has no cancellable, so that a disable does not cut its pipes: it runs
+    // to its end. After a disable, no new command starts, and the end of a
+    // command touches no widget.
     async _run(args) {
+        if (this._cancellable.is_cancelled())
+            return false;
         try {
-            await runHarava(args, this._cancellable);
+            await runHarava(args, null);
         } catch (error) {
-            if (!isCancelled(error))
+            if (!this._cancellable.is_cancelled())
                 this._notify(`harava ${args[0]} failed`, error.message);
             return false;
         }
+        if (this._cancellable.is_cancelled())
+            return false;
         await this.refresh();
         return true;
     }

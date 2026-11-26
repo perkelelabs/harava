@@ -70,7 +70,7 @@ function actions() {
 }
 
 function resetFake(scenario) {
-    for (const name of ['plan_id', 'busy', 'config.json'])
+    for (const name of ['plan_id', 'busy', 'config.json', 'output.log'])
         GLib.unlink(`${FAKE}/${name}`);
     writeFile(`${FAKE}/scenario`, scenario);
 }
@@ -726,13 +726,15 @@ const TESTS = [
         await waitFor('the status', () => panelLabel().text === '31%');
     }],
 
-    ['disable during clean stops the extension cleanly', async driver => {
+    ['disable during clean lets clean run to its end, then stops cleanly', async driver => {
         const box = await openMenu(driver);
         await clickButton(driver, box, 'Clean now');
         await waitFor('the call clean', () => calls().includes('clean'));
         await setEnabled(false);
-        await sleep(2500);
-        expect('no status read after the cancelled clean', calls(), ['status', 'clean']);
+        const output = await waitFor('the end of clean', () => readFile(`${FAKE}/output.log`), 6000);
+        expect('the pipes of clean stay open', output, 'clean: output written\n');
+        await sleep(300);
+        expect('no status read after disable', calls(), ['status', 'clean']);
         await setEnabled(true);
         await waitFor('the status', () => ind() && panelLabel().text === '31%');
         expect('not cleaning', ind()._cleaning, false);

@@ -1,6 +1,6 @@
 # GNOME Shell extension
 
-The extension `harava@repo.pet` in `extension/` shows the state of harava in the GNOME Shell top bar. It only shows the output of `harava status` and calls `harava` commands (ADR 0001). It does not remove files and it does not write `config.json`. It runs each command with an asynchronous `Gio.Subprocess`, so a slow command does not block the Shell.
+The extension `harava@repo.pet` in `extension/` shows the state of harava in the GNOME Shell top bar. It only shows the output of `harava status` and calls `harava` commands (ADR 0001). It does not remove files and it does not write `config.json`. It runs each command with an asynchronous `Gio.Subprocess`, so a slow command does not block the Shell. A command that changes state (for example `clean`, `remove` or `config set`) runs to its end, also when GNOME Shell disables the extension or the preferences window closes. Then the extension does not read the status again and shows no result. A disable stops only the commands that read (`status`, `pending`, `history`, `config get`, `rule list`).
 
 The extension supports GNOME Shell 46.
 
@@ -118,7 +118,7 @@ The sandbox has two extensions: `harava@repo.pet` from the package, and the test
 
 `PATH` of the sandbox has `extension/test/fake-harava` as `harava`. The fake answers with `extension/test/fixtures/`, writes each call to a log and removes nothing. A file `scenario` selects a fixture variant: `ok`, `below-target`, `critical`, `dry-run`, `paused`, `paused-forever`, `future-version`, `error`, or a status that is not correct: `not-an-object`, `no-version` or `no-fields`. A file `plan_id` replaces the plan ID, as a new dry run does. A file `busy` makes the commands that take the run lock fail.
 
-Each test clicks with a virtual pointer, as a person does. Before each click, a pick of the stage makes sure that the point is on the widget. Then the test compares the log of the fake with the expected commands, and examines the widgets, the dialogs and the notifications. The tests cover each control of the menu, the levels and the cards of each scenario, the notifications, the one scan for each crossing, the refused plan, the error rows, a missing binary, the gear that opens the real preferences window, and disable and enable, also during `clean` and with an open dialog.
+Each test clicks with a virtual pointer, as a person does. Before each click, a pick of the stage makes sure that the point is on the widget. Then the test compares the log of the fake with the expected commands, and examines the widgets, the dialogs and the notifications. The tests cover each control of the menu, the levels and the cards of each scenario, the notifications, the one scan for each crossing, the refused plan, the error rows, a missing binary, the gear that opens the real preferences window, and disable and enable, also during `clean` and with an open dialog. The fake `clean` writes output after its sleep and records in `output.log` if the write failed, so that a test finds the pipes that a disable closed.
 
 After the tests, the script searches the log of the shell for `JS ERROR`, critical GJS messages and unhandled promise rejections. An error with `harava` in its message or stack is a failure. Errors of other Shell components show only as information.
 

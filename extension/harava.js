@@ -43,8 +43,12 @@ export function isCancelled(error) {
 // Runs `harava ARGS` and gives its standard output. Throws
 // HaravaMissingError, HaravaError (exit code not 0, with the message from
 // standard error), or a cancel error from Gio.
+//
+// Give a cancellable only to a command that changes nothing. A cancel closes
+// the pipes, and a command that writes after that gets EPIPE in the middle
+// of its work. A command that changes state gets null and runs to its end.
 export async function runHarava(args, cancellable) {
-    // After disable, no new command starts.
+    // After a cancel, no new command starts.
     cancellable?.set_error_if_cancelled();
     const binary = findHarava();
     if (binary === null)
