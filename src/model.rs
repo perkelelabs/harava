@@ -421,7 +421,14 @@ pub enum Action {
     /// `podman container rm <id>`.
     PodmanContainerRm { id: String },
     /// `podman volume rm <name>` (never `--force`).
-    PodmanVolumeRm { name: String },
+    PodmanVolumeRm {
+        name: String,
+        /// The creation time that podman showed when harava examined the
+        /// volume. A volume with the same name and another time is a new
+        /// volume, and harava keeps it.
+        #[serde(default)]
+        created: String,
+    },
     /// `go clean -cache`.
     GoCleanCache,
     /// `podman unshare` removal of a tree below a root, for files that a
@@ -793,10 +800,15 @@ mod tests {
         );
         let action = Action::PodmanVolumeRm {
             name: "myapp-target".into(),
+            created: "2026-11-01T10:00:00Z".into(),
         };
         assert_eq!(
             serde_json::to_value(&action).unwrap(),
-            serde_json::json!({"type": "podman_volume_rm", "name": "myapp-target"})
+            serde_json::json!({
+                "type": "podman_volume_rm",
+                "name": "myapp-target",
+                "created": "2026-11-01T10:00:00Z",
+            })
         );
     }
 

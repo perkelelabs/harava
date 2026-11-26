@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use super::PodmanError;
-use super::inventory::{list_images, local_info, podman};
+use super::inventory::{inspect_volume, list_images, local_info, podman};
 use crate::fsops::{self, MountTable};
 use crate::model::{Action, PlanEntry};
 use crate::run::Runner;
@@ -32,7 +32,7 @@ pub fn execute(
             repo_digests,
         } => remove_image(runner, id, names, repo_digests, dry_run)?,
         Action::PodmanContainerRm { id } => remove_container(runner, id, dry_run)?,
-        Action::PodmanVolumeRm { name } => remove_volume(runner, name, dry_run)?,
+        Action::PodmanVolumeRm { name, created } => remove_volume(runner, name, created, dry_run)?,
         Action::PodmanUnshareRm { path, root } => {
             remove_unshare(runner, mounts, path, root, dry_run)?;
         }
@@ -103,13 +103,32 @@ pub fn remove_container(runner: &Runner, id: &str, dry_run: bool) -> Result<(), 
     podman_rm(runner, &["container", "rm", "--"], &[id])
 }
 
-/// `podman volume rm -- <name>`. Podman refuses a volume that a container
-/// uses.
-pub fn remove_volume(runner: &Runner, name: &str, dry_run: bool) -> Result<(), PodmanError> {
+/// `podman volume rm -- <name>`, when the volume still has the creation
+/// time `created` of the plan. Another time is a new volume with the same
+/// name. Podman refuses a volume that a container uses. A dry run does the
+/// same checks, and removes nothing.
+pub fn remove_volume(
+    runner: &Runner,
+    name: &str,
+    created: &str,
+    dry_run: bool,
+) -> Result<(), PodmanError> {
+    let refuse = |reason: String| PodmanError::Refused {
+        what: format!("volume {name}"),
+        reason,
+    };
+    local_info(runner)?;
+    let volume =
+        inspect_volume(runner, name)?.ok_or_else(|| refuse("podman has no such volume".into()))?;
+    if volume.created != created {
+        return Err(refuse(format!(
+            "it is a new volume with the same name: made at {}, before {created}",
+            volume.created
+        )));
+    }
     if dry_run {
         return Ok(());
     }
-    local_info(runner)?;
     podman_rm(runner, &["volume", "rm", "--"], &[name])
 }
 
@@ -247,6 +266,9 @@ mod tests {
         }
     }
 
+    /// The creation time of `fake::volume`.
+    const VOLUME_CREATED: &str = "2026-11-01T10:00:00.5+02:00";
+
     /// The commands that only read.
     fn reads_only(line: &str) -> bool {
         ["info ", "image ls ", "volume inspect "]
@@ -261,12 +283,19 @@ mod tests {
         let image = fake::dangling_image(&fake::id('a'));
         // The fake answers only the commands that read: a removal command
         // fails, and the log shows it.
-        let podman = FakePodman::local().json("image ls --format json", json!([image]));
+        let volume = fake::volume("myapp-target", Path::new("/var/empty/_data"), false);
+        let podman = FakePodman::local()
+            .json("image ls --format json", json!([image]))
+            .json(
+                "volume inspect --format json -- myapp-target",
+                json!([volume]),
+            );
         let actions = [
             planned(&image),
             Action::PodmanContainerRm { id: fake::id('c') },
             Action::PodmanVolumeRm {
                 name: "myapp-target".into(),
+                created: VOLUME_CREATED.into(),
             },
             Action::PodmanUnshareRm {
                 path: tree.path("root/container_images_storage1"),
@@ -289,9 +318,19 @@ mod tests {
 
     #[test]
     fn a_volume_is_removed_with_volume_rm_and_no_force() {
-        let podman = FakePodman::local().ok("volume rm -- myapp-target");
+        let podman = FakePodman::local()
+            .json(
+                "volume inspect --format json -- myapp-target",
+                json!([fake::volume(
+                    "myapp-target",
+                    Path::new("/var/empty/_data"),
+                    false
+                )]),
+            )
+            .ok("volume rm -- myapp-target");
         let action = Action::PodmanVolumeRm {
             name: "myapp-target".into(),
+            created: VOLUME_CREATED.into(),
         };
         let bytes = execute(
             &podman.runner(),
@@ -302,8 +341,57 @@ mod tests {
         assert_eq!(bytes.unwrap(), 1234);
         assert_eq!(
             podman.log(),
-            ["info --format json", "volume rm -- myapp-target"]
+            [
+                "info --format json",
+                "volume inspect --format json -- myapp-target",
+                "volume rm -- myapp-target"
+            ]
         );
+    }
+
+    #[test]
+    fn a_new_volume_with_the_name_of_the_plan_is_not_removed() {
+        let mut newer = fake::volume("myapp-target", Path::new("/var/empty/_data"), false);
+        newer["CreatedAt"] = json!("2026-11-20T08:00:00+02:00");
+        let action = Action::PodmanVolumeRm {
+            name: "myapp-target".into(),
+            created: VOLUME_CREATED.into(),
+        };
+        for dry_run in [false, true] {
+            let podman = FakePodman::local()
+                .json(
+                    "volume inspect --format json -- myapp-target",
+                    json!([newer]),
+                )
+                .ok("volume rm -- myapp-target");
+            let result = execute(
+                &podman.runner(),
+                &MountTable::default(),
+                &entry(action.clone()),
+                dry_run,
+            );
+            let error = result.unwrap_err();
+            assert!(matches!(error, PodmanError::Refused { .. }), "{error}");
+            let log = podman.log();
+            assert!(log.iter().all(|line| reads_only(line)), "{log:?}");
+        }
+        // A volume that is gone.
+        let podman = FakePodman::local()
+            .fail(
+                "volume inspect --format json -- myapp-target",
+                125,
+                "Error: no such volume myapp-target",
+            )
+            .ok("volume rm -- myapp-target");
+        let result = execute(
+            &podman.runner(),
+            &MountTable::default(),
+            &entry(action),
+            false,
+        );
+        assert!(result.is_err());
+        let log = podman.log();
+        assert!(log.iter().all(|line| reads_only(line)), "{log:?}");
     }
 
     #[test]
@@ -316,12 +404,21 @@ mod tests {
 
     #[test]
     fn a_refusal_of_podman_is_an_error_with_its_text() {
-        let podman = FakePodman::local().fail(
-            "volume rm -- myapp-db",
-            2,
-            "Error: volume myapp-db is being used by the following container(s)",
-        );
-        let error = remove_volume(&podman.runner(), "myapp-db", false).unwrap_err();
+        let podman = FakePodman::local()
+            .json(
+                "volume inspect --format json -- myapp-db",
+                json!([fake::volume(
+                    "myapp-db",
+                    Path::new("/var/empty/_data"),
+                    false
+                )]),
+            )
+            .fail(
+                "volume rm -- myapp-db",
+                2,
+                "Error: volume myapp-db is being used by the following container(s)",
+            );
+        let error = remove_volume(&podman.runner(), "myapp-db", VOLUME_CREATED, false).unwrap_err();
         assert!(error.to_string().contains("is being used"), "{error}");
     }
 
@@ -338,7 +435,7 @@ mod tests {
             .ok("unshare *");
         let runner = podman.runner();
         let results = [
-            remove_volume(&runner, "myapp-target", false),
+            remove_volume(&runner, "myapp-target", VOLUME_CREATED, false),
             remove_container(&runner, &fake::id('c'), false),
             remove_unshare(
                 &runner,

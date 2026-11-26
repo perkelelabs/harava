@@ -75,6 +75,8 @@ For each other volume, harava walks the content directory (`.../volumes/<name>/_
 3. The volume has a proof and its class is `auto`, but it is newer than the age limit: kept. harava removes it when it is old enough.
 4. All other volumes: a suggestion when they are older than `age_days.suggestion` (7 days).
 
+The plan entry of a volume has its creation time. Before the removal, harava reads the volume again with `podman volume inspect`. It does not remove the volume when the creation time is different: that is a new volume with the same name. A dry run does the same check.
+
 The reason of a volume suggestion:
 
 | Reason | Condition |

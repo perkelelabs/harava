@@ -280,6 +280,7 @@ mod tests {
         let mut other = entry.clone();
         other.action = Action::PodmanVolumeRm {
             name: "myapp-target".into(),
+            created: "2026-11-01T10:00:00Z".into(),
         };
         let error = execute(&go.runner(), &other, false).unwrap_err();
         assert!(matches!(error, GoCacheError::NotGoAction(_)), "{error}");

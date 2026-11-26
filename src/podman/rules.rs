@@ -100,6 +100,7 @@ pub fn classify(inventory: &Inventory, rules: &Rules<'_>) -> Findings {
         };
         let action = Action::PodmanVolumeRm {
             name: volume.name.clone(),
+            created: volume.created.clone(),
         };
         let verdict = judge_volume(volume, &measured, age, rules, &names);
         findings.add(subject, Class::Volume, action, verdict, rules.now);
@@ -843,7 +844,8 @@ mod tests {
         assert_eq!(
             entry.action,
             Action::PodmanVolumeRm {
-                name: "myapp-target".into()
+                name: "myapp-target".into(),
+                created: "2026-11-01T10:00:00Z".into(),
             }
         );
         assert!(entry.subject.bytes > 0);
@@ -866,7 +868,8 @@ mod tests {
         assert_eq!(
             findings.suggestions[0].action,
             Some(Action::PodmanVolumeRm {
-                name: "myapp-target".into()
+                name: "myapp-target".into(),
+                created: "2026-11-01T10:00:00Z".into(),
             })
         );
         assert!(!findings.suggestions[0].group_decision);
@@ -914,7 +917,13 @@ mod tests {
                 Reason::EmptyAnonymousVolume
             )]
         );
-        assert_eq!(findings.entries[0].action, Action::PodmanVolumeRm { name });
+        assert_eq!(
+            findings.entries[0].action,
+            Action::PodmanVolumeRm {
+                name,
+                created: "2026-11-01T10:00:00Z".into(),
+            }
+        );
         assert!(nothing(&world.classify(later(0))));
     }
 

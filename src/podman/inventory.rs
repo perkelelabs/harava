@@ -236,6 +236,17 @@ pub(super) fn list_images(runner: &Runner) -> Result<Vec<Image>, PodmanError> {
     Ok(images.into_iter().map(Image::from).collect())
 }
 
+/// One volume, from `podman volume inspect`. `None` when podman shows no
+/// volume with this name.
+pub(super) fn inspect_volume(runner: &Runner, name: &str) -> Result<Option<Volume>, PodmanError> {
+    let args = ["volume", "inspect", "--format", "json", "--", name];
+    let volumes: Vec<RawVolume> = podman_json(runner, &args, LIST_TIMEOUT)?;
+    Ok(volumes
+        .into_iter()
+        .map(Volume::from)
+        .find(|volume| volume.name == name))
+}
+
 fn list_containers(runner: &Runner) -> Result<Vec<Container>, PodmanError> {
     let ids =
         runner.run_ok(&podman(&["ps", "--all", "--quiet", "--no-trunc"]).timeout(LIST_TIMEOUT))?;

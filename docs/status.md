@@ -74,7 +74,7 @@ An object with a `type` field. The other fields depend on the type.
 | `remove_worktree` | `repository`, `worktree`, `branch`, `head` | `git worktree remove`, then the local branch is deleted. `head` is the commit of the worktree when harava examined it. When the worktree or the branch is at a different commit, harava does not remove it. |
 | `podman_image_rm` | `id`, `names`, `repo_digests` | `podman image rm`. `names` and `repo_digests` are the lists of the image when harava examined it. When the image has different names or digests, harava does not remove it. |
 | `podman_container_rm` | `id` | `podman container rm` |
-| `podman_volume_rm` | `name` | `podman volume rm` |
+| `podman_volume_rm` | `name`, `created` | `podman volume rm`. `created` is the creation time that Podman showed when harava examined the volume. When the volume has a different time, it is a new volume with the same name, and harava does not remove it. |
 | `go_clean_cache` | none | `go clean -cache` |
 | `podman_unshare_rm` | `path`, `root` | Removal through `podman unshare`, for files that a subuid owns. |
 
@@ -136,7 +136,7 @@ The same object is in `recent`, in `harava history --json` and in each line of `
       "reason_text": "volume class is set to suggest",
       "age_days": 15,
       "group_decision": false,
-      "action": {"type": "podman_volume_rm", "name": "myapp-cache"},
+      "action": {"type": "podman_volume_rm", "name": "myapp-cache", "created": "2026-11-01T10:00:00.5+02:00"},
       "hint": null,
       "members": []
     },
