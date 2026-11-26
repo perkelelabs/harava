@@ -29,6 +29,25 @@ check: fmt-check lint test
 run *args:
     cargo run --quiet -- {{args}}
 
+# Install the release binary to ~/.local/bin and the systemd user units. The timer stays off.
+install: build
+    install -D -m 0755 target/release/harava "$HOME/.local/bin/harava"
+    install -D -m 0644 systemd/harava.service "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/harava.service"
+    install -D -m 0644 systemd/harava.timer "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/harava.timer"
+    systemctl --user daemon-reload
+
+# Start the daily timer that runs harava clean.
+enable-timer:
+    systemctl --user enable --now harava.timer
+
+# Stop the timer, and remove the units and the binary. The config and the state stay.
+uninstall:
+    -systemctl --user disable --now harava.timer
+    rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/harava.service"
+    rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/harava.timer"
+    systemctl --user daemon-reload
+    rm -f "$HOME/.local/bin/harava"
+
 # Run the unit tests of the extension helpers. Needs gjs, not GNOME Shell.
 ext-unit:
     gjs -m extension/test/unit.js

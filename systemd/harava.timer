@@ -1,0 +1,11 @@
+[Unit]
+Description=Run harava clean one time each day
+
+[Timer]
+OnCalendar=daily
+# Run at the next start when the computer was off at the time.
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

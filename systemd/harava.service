@@ -1,0 +1,10 @@
+[Unit]
+Description=harava: remove old build output and temporary files
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/harava clean
+# A cleaner must not slow down the work of the user.
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
