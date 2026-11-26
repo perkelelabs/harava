@@ -7,7 +7,7 @@
 - Several agents share one working tree: it must compile at every save. Land changes across modules in one compiling step (add new API first, switch callers, then remove old)
 - Never block the GNOME Shell main loop: call the backend with async `Gio.Subprocess`, never synchronous spawn or file reads of unknown size
 - Safety before features. Remove files only below a configured root (the only exception: the caches outside the roots, the Go build cache and the Podman storage, which harava removes only through their own tool), never follow symbolic links, never cross to another file system. When the classifier is not sure, the item is a suggestion, not an automatic removal. Every rule that removes something has a test
-- The default mode is `dry-run`: an automatic run lists what it would remove and removes nothing. Dry run covers every remover, also `podman` and the Go cache. The user examines the list and can approve it (`harava approve`), which removes only the listed items. Automatic removal starts only when the user changes the mode to `apply`
+- The default mode is `dry-run`: an automatic run lists what it would remove and removes nothing. Dry run covers every remover, also `podman` and the Go cache. The user examines the list (`harava pending`) and can approve it (`harava approve --plan <PLAN_ID>`), which removes only the listed items. Automatic removal starts only when the user changes the mode to `apply`
 - Tests build their directory trees in a `tempfile::TempDir`. No test touches the real home directory, real worktrees or real container volumes
 - Config is one JSON file, `~/.config/harava/config.json`, read at each start; no secrets in config
 - No AI features

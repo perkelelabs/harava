@@ -19,20 +19,45 @@ Run `just` to list the recipes.
 | `just lint` | Run clippy. A warning is an error. |
 | `just check` | Do the same checks as the CI: `fmt-check`, `lint` and `test`. |
 | `just run <args>` | Run harava, for example `just run config get mode`. |
+| `just install` | Build the release binary, copy it to `~/.local/bin/harava`, copy the systemd user units of `systemd/` to `~/.config/systemd/user/`, and run `systemctl --user daemon-reload`. It does not enable the timer. |
+| `just enable-timer` | Enable and start the daily timer: `systemctl --user enable --now harava.timer`. |
+| `just uninstall` | Stop and disable the timer, and remove the units and the binary. The config and the state files stay. |
+| `just ext-unit` | Run the unit tests of the extension helpers. Needs `gjs`, not GNOME Shell. |
+| `just ext-pack` | Make the extension package `target/harava@repo.pet.zip`, with no test files. |
+| `just ext-test` | Run the extension tests in an isolated headless GNOME Shell. |
+| `just ext-install <dir>` | Install the extension package to a directory, normally `~/.local/share/gnome-shell/extensions`. |
 
-The CI workflow `.github/workflows/ci.yml` runs `just fmt-check`, `just lint` and `just test`.
+The CI workflow `.github/workflows/ci.yml` runs `just fmt-check`, `just lint` and `just test`. The GNOME Shell extension and its tests are in [extension.md](extension.md).
+
+## Installation
+
+1. `just install`. The binary goes to `~/.local/bin/harava`, and the units `harava.service` and `harava.timer` go to `~/.config/systemd/user/`. The service runs `harava clean` with a low CPU and IO priority.
+2. Optional: add your cleaning paths. The default root is `~/tmp`. For example `harava root add ~/src/worktrees --policy worktrees`. See [config.md](config.md).
+3. `just enable-timer`. The timer runs `harava clean` one time each day. When the computer was off at that time, the timer runs it at the next start (`Persistent=true`).
+4. The default mode is `dry-run`. Thus the first `clean` removes nothing: it writes the list of what it would remove to the pending plan. Run `harava clean` to make the list at once.
+5. `harava pending` shows the list, with the class and the reason of each item, and the plan ID.
+6. `harava approve --plan <PLAN_ID>` removes the items of the list. harava examines each item again before the removal, and skips an item that changed. When a later dry run replaced the list, harava refuses the approval: run `harava pending` again.
+7. `harava approve --plan <PLAN_ID> --apply` also changes the mode to `apply`. Then the timer removes the proven items with no question. `harava config set mode dry-run` turns the automatic removal off again.
+8. Install the GNOME Shell extension for the top bar menu: see [extension.md](extension.md).
+
+`harava pause 1h`, `harava pause until-tomorrow` and `harava pause forever` stop the automatic removal for a time. `harava resume` ends the pause.
 
 ## Tests
 
 - A test makes its files in a `tempfile::TempDir`. No test reads or changes the real home directory, real worktrees or real container volumes.
 - A test does not run the real `gh`, `podman` or `go`. It writes a fake command with `testutil::write_script` into a directory from `testutil::exec_tempdir`, and gives that directory to `run::Runner::with_path`.
+- The end-to-end tests in `src/engine/tests.rs` run the commands with a temporary home, a real git repository with a bare origin, a fake `/proc` and fake `gh`, `podman` and `go`. The time of their context is 40 days later, because a test cannot make a file old (ADR 0005).
+- `tests/closed_output.rs` runs the binary with a temporary `HOME`, no other environment variables, and a `PATH` with only a fake `go`.
 - `testutil::exec_tempdir` makes the directory below `target/test-tmp/`, because `/tmp` can be mounted `noexec`. A test that does not run a program can use `TempDir::new()`.
 - A mount point test uses an injected `fsops::MountTable`, because a test cannot make a mount without root.
 
 ## Manual runs
 
-Do not run `harava` on your real home directory during development. Give it a temporary home:
+Do not run `harava` on your real home directory during development. Give it a temporary home, and a `PATH` with no real `podman`, `go` or `gh`:
 
 ```sh
-HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_STATE_HOME= just run config get
+just build
+try=$(mktemp -d)
+mkdir "$try/home" "$try/bin"
+env -i HOME="$try/home" PATH="$try/bin" target/release/harava scan
 ```

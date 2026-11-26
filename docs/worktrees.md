@@ -96,7 +96,7 @@ The pattern is a glob for `HOST/OWNER/NAME`, and the case of the letters is not 
 
 ## Removal
 
-Before the removal, harava examines the worktree again. It does not remove the worktree when one of these is true:
+Right before the removal, harava examines the worktree again with the classifier (keep rules, processes, container mounts) and with a new assessment (`git` and `gh`). It skips the worktree when the result is different from the plan or the suggestion, for example when the head commit moved. Then the remover examines it one more time. It does not remove the worktree when one of these is true:
 
 - The worktree is no longer a linked worktree of the same main repository.
 - The head commit or the branch is not the same as in the plan.
@@ -106,5 +106,9 @@ Before the removal, harava examines the worktree again. It does not remove the w
 Then harava measures the size of the worktree, and runs `git -C <repository> worktree remove <worktree>`. It never uses `--force`. When git refuses, for example because the worktree contains submodules, the worktree becomes a `git_refused` suggestion.
 
 Then harava deletes the local branch with `git branch -D`, but only when the branch still points to the head commit of the plan. Else the branch stays.
+
+When a person removes a suggested worktree with the reason `unpushed_commits` or `no_remote` (`harava remove <ID>`), harava removes the worktree directory but keeps the branch, because its commits can exist nowhere else. `git worktree add <path> <branch>` makes a worktree for the branch again.
+
+When harava cannot examine a worktree, for example because its main repository is gone, the worktree is not removed automatically. The classifier applies its suggestion conditions to the directory, as to other items in the root, and the output has a note.
 
 A dry run does the checks, which only read, and measures the size. It does not run `git worktree remove` or `git branch -D`.

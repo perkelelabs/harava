@@ -14,6 +14,8 @@ harava config set exceptions '["~/tmp/data-*"]'
 
 A key is a dotted path. A number selects an item of a list (`roots.0.policy`). The value is read as JSON when it is valid JSON, else as a string. `set` checks the complete new config, and writes nothing when it is not valid.
 
+`config set`, `root add` and `root remove` hold the run lock while they read and write the file, so that a parallel change is not lost. During a long `clean`, they stop with "another harava run is active".
+
 ## Keys
 
 | Key | Default | Meaning |
@@ -35,11 +37,22 @@ A size is a string with a binary unit `K`, `M`, `G` or `T` (powers of 1024), or 
 
 | Field | Meaning |
 |---|---|
-| `path` | An absolute path, or a path that starts with `~/`. It cannot be `/`, the home directory, a directory above it, or a directory in the tool storage (`~/.local/share/containers`, `~/.cache/go-build`, `~/go/pkg/mod`). |
+| `path` | An absolute path, or a path that starts with `~/`. It cannot be `/`, the home directory, a directory above it, a directory in the tool storage (`~/.local/share/containers`, `~/.cache/go-build`, `~/go/pkg/mod`), or a directory that contains tool storage (for example `~/.cache` or `~/.local`). |
 | `policy` | `all`: all rules. `worktrees`: worktree rules and build output. `build-output`: build output only. `suggest-only`: no automatic removal, only suggestions. |
 | `build_output_age_days` | The build output age in this root. `null` uses the default of the policy: 3 days for `all`, 7 days for the other policies. |
 
 No worktree root is in the defaults. Add one, for example `{"path": "~/src/worktrees", "policy": "worktrees", "build_output_age_days": null}`.
+
+To add or remove one root, and keep the other entries of the config as they are:
+
+```sh
+harava root add ~/src/worktrees --policy worktrees   # the default policy is suggest-only
+harava root remove ~/src/worktrees                   # also as an absolute path
+```
+
+`root add` needs an existing directory. It writes the path with `~/` when the path is below the home directory. It refuses a path that is a root already, a path with `..`, and a path in or above the tool storage, also through a symbolic link.
+
+When the real Go build cache, the Go module cache or the podman storage of `go env` and `podman info` is in a root, harava does not remove or suggest it, and also not an item that contains it. Only the tool cleans its storage.
 
 ## Age limits
 

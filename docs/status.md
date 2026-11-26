@@ -33,12 +33,12 @@ This file defines each field. The Rust types are in `src/report.rs` and `src/mod
 | `freed_today_bytes` | integer | Sum of the removals since 00:00 local time. Dry run lines are not included. |
 | `freed_total_bytes` | integer | Sum of all removals. Dry run lines are not included. |
 | `freed_since` | time or null | The time of the first removal that is not a dry run. |
-| `reclaimable_bytes` | integer | Size of the items that the automatic removal removes, from the last `scan` or `clean`. |
+| `reclaimable_bytes` | integer | Size of the items that the automatic removal removes, from the last `scan` or `clean`. After a `clean` in mode `apply`, only the items whose removal failed. `approve` subtracts the items that it removed. |
 | `suggested_bytes` | integer | Sum of `bytes` of all `suggestions`. |
 | `suggested_count` | integer | Number of suggested items. A group counts its members. |
 | `pending_count` | integer | Number of entries in the pending plan. 0 when there is no pending plan. |
 | `pending_bytes` | integer | Sum of `bytes` of the pending entries. |
-| `last_scan` | time or null | The end of the last `scan` or `clean`. The extension sends a notification when this value changes and there are new suggestions, or free space is below the target. |
+| `last_scan` | time or null | The start of the last `scan` or `clean`. The extension sends a notification when this value changes and there are new suggestions, or free space is below the target. |
 | `suggestions` | list of suggestion | The suggested removals, the largest first. |
 | `usage` | list of usage entry | "Where is the rest?": large places that harava does not clean, the largest first. |
 | `recent` | list of history entry | The last removals, the newest first. |
@@ -258,10 +258,12 @@ The same object is in `recent`, in `harava history --json` and in each line of `
 
 ## `harava pending --json`
 
+The plan of the last dry run of `harava clean`. When a pending plan exists, `plan_id` is always a string. When there is no pending plan, the output is `{"version": 1, "plan_id": null, "created": null, "count": 0, "bytes": 0, "entries": []}`. A dry run that finds nothing to remove removes the pending plan.
+
 | Field | Type | Meaning |
 |---|---|---|
 | `version` | integer | The format version. |
-| `plan_id` | string or null | The ID of the plan, 16 hex characters: a hash of the entries. Two plans with the same entries have the same ID. `null` when there is no pending plan. |
+| `plan_id` | string or null | The ID of the plan, 16 hex characters: a hash of the entries. Give it to `harava approve --plan <PLAN_ID>`. Two plans with the same entries have the same ID. `null` when there is no pending plan. |
 | `created` | time or null | The time of the dry run that made the plan. `null` when there is no pending plan. |
 | `count` | integer | Number of entries. |
 | `bytes` | integer | Sum of `bytes` of the entries. |
@@ -395,12 +397,18 @@ The extension does not change files. It calls these commands with an asynchronou
 | Keep similar items now and in the future | `harava keep --standing <GROUP_ID>` |
 | Cancel a keep decision | `harava unkeep <ID>` |
 | Show or cancel the standing rules | `harava rule list --json`, `harava rule cancel <RULE_ID>` |
-| Remove the items of the pending plan | `harava approve` |
-| Remove the items of the pending plan, and turn on the automatic removal | `harava approve --apply` |
+| Remove the items of the pending plan | `harava approve --plan <PLAN_ID>` |
+| Remove the items of the pending plan, and turn on the automatic removal | `harava approve --plan <PLAN_ID> --apply` |
 | Read or change a setting | `harava config get <KEY>`, `harava config set <KEY> <VALUE>` |
+| Add a cleaning path | `harava root add <PATH> --policy suggest-only` |
+| Remove a cleaning path | `harava root remove <PATH>`, with the path as `harava config get roots` shows it |
 
 - `remove` refuses a group ID. The extension gives the member IDs that it showed, so that a new similar item is not removed before a person sees it.
-- `remove` and `approve` remove in all modes, because a person selected the items. `--dry-run` does all checks and removes nothing. Before each removal, harava examines the item again. It skips an item that is no longer a suggestion (or no longer in the plan), that has a different ID, or that is newer than shown.
+- `remove` refuses an item with `action: null`, for example a kind cluster or a worktree with changes that are not committed, and shows its `hint`. `remove --standing` also refuses a group when one of its members has no action. `keep` and `keep --standing` accept these items.
+- `approve` needs the `plan_id` of the list that the person saw. When a later dry run replaced the pending plan, `approve` refuses and removes nothing. After the removals, `approve` removes the pending plan; with `--apply`, it changes the mode to `apply`.
+- `remove` and `approve` remove in all modes, because a person selected the items. `--dry-run` does all checks and removes nothing. Right before each removal, harava examines the item again with the current config, keep rules, processes and container mounts. It skips an item that is no longer a suggestion (or no longer removed by the same rule for `approve`), that has a different ID or a different removal (for example a new head commit of a worktree), that is newer than shown, or whose root is no longer in the config. The Go build cache must only be still larger than its limit. The output tells why an item was skipped.
+- `remove` of a worktree with the reason `unpushed_commits` (or `no_remote`) removes the worktree directory but keeps the branch, because its commits can exist nowhere else.
+- A command that writes the config (`config set`, `root add`, `root remove`, a standing rule, `approve --apply`) holds the run lock. During a long `clean`, such a command fails with "another harava run is active". Try again later.
 - `remove --standing` and `keep --standing` also accept the ID of a single item with `group_decision: true`. A single similar item has no group row, thus the output has no group ID for it. The rule then uses the parent directory, the class and the reason of the item, and its ID is the group ID that a group of such items would have.
 - A standing rule is in the config. Its ID is the ID of the group that it was made from. A standing "remove" rule uses the age limit of the class. The next `clean` applies it.
 

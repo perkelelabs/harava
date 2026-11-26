@@ -11,6 +11,7 @@ harava removes Podman images, containers and volumes, and the Go build cache, on
 - Each removal is one `podman` command without `--force`. Thus Podman itself refuses to remove an object that a container uses.
 - In a dry run, harava runs no `podman` command and no `go` command.
 - The bind mount sources of the running containers go to the keep rules. harava keeps an item in a root when a running container mounts it.
+- When a root holds the podman storage (`graphRoot` of `podman info`, and the volume directory) or the real Go build cache or module cache, harava does not remove or suggest it there, and also not an item that contains it.
 - Images, containers and volumes have no path in the output. Thus a person cannot make a group decision for them.
 - After a removal, the history shows the size of the plan entry, because Podman does not tell how much space a removal freed.
 
@@ -96,7 +97,7 @@ The orphan rule only changes the reason of a suggestion. It never gives an autom
 
 ## Files that a subuid owns
 
-Rootless Podman maps the users in a container to subuids. A temporary item such as `container_images_storage*` or `buildah-cache-*` can contain files that a subuid owns. harava cannot remove these files itself. Thus it removes the item with `podman unshare rm -rf --one-file-system -- <path>`.
+Rootless Podman maps the users in a container to subuids. A temporary item such as `container_images_storage*` or `buildah-cache-*` can contain files that a subuid owns. harava cannot remove these files itself. Thus it removes the item with `podman unshare rm -rf --one-file-system -- <path>`. harava also uses this command for the rest of an item in a root when its own remover gets a permission error (`EACCES` or `EPERM`) for a part of the item.
 
 Before the command, harava examines the path. It refuses the removal when one of these conditions is true:
 

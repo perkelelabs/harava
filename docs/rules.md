@@ -17,7 +17,7 @@ An item is one entry directly in a root: a directory, a file or a symbolic link.
 
 A proof can also apply to a directory in the item, for example `myapp/target`. Then harava removes only that directory, and applies the rules to the rest of the item.
 
-Before `harava approve` or `harava remove` removes an item, harava examines the top-level item again with the same rules. When the result is different, harava does not remove the item.
+Right before `harava approve`, `harava remove` or `harava clean` in mode `apply` removes an item, harava examines the top-level item again with the same rules, the current config, keep decisions, processes and container mounts. When the result is different, or the item is newer than in the plan, harava does not remove the item.
 
 ## Skipped items
 
