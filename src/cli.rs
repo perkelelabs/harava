@@ -7,6 +7,8 @@ use std::str::FromStr;
 use clap::{Args, Parser, Subcommand};
 use jiff::SignedDuration;
 
+use crate::config::Policy;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "harava",
@@ -52,6 +54,10 @@ pub enum Command {
     /// Read or change the config.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Add or remove a cleaning path (a root). The other roots stay as they
+    /// are.
+    #[command(subcommand)]
+    Root(RootCommand),
 }
 
 #[derive(Debug, Args)]
@@ -185,6 +191,28 @@ pub struct HistoryArgs {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum RootCommand {
+    /// Add a root. The path must be a directory: an absolute path, or a
+    /// path that starts with `~/`. harava refuses a path that is in the tool
+    /// storage or contains it (`~/.local/share/containers`,
+    /// `~/.cache/go-build`, `~/go/pkg/mod`).
+    Add {
+        path: String,
+        /// `all`, `worktrees`, `build-output` or `suggest-only`.
+        #[arg(long, default_value = "suggest-only", value_parser = parse_policy)]
+        policy: Policy,
+    },
+    /// Remove a root. Give the path as `harava config get roots` shows it,
+    /// for example `~/src/worktrees`, or as an absolute path.
+    Remove { path: String },
+}
+
+fn parse_policy(text: &str) -> Result<Policy, String> {
+    serde_json::from_value(serde_json::Value::String(text.to_owned()))
+        .map_err(|_| format!("{text:?} is not all, worktrees, build-output or suggest-only"))
+}
+
+#[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Print the JSON value of a dotted key, for example `age_days.temporary`.
     /// Without a key, print the whole config.
@@ -249,6 +277,27 @@ mod tests {
         let error = parse("harava approve").unwrap_err().to_string();
         assert!(error.contains("--plan"), "{error}");
         assert!(parse("harava approve --apply").is_err());
+    }
+
+    #[test]
+    fn root_add_has_the_policy_suggest_only_by_default() {
+        let Command::Root(RootCommand::Add { path, policy }) =
+            parse("harava root add ~/src/new").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((path.as_str(), policy), ("~/src/new", Policy::SuggestOnly));
+        let Command::Root(RootCommand::Add { policy, .. }) =
+            parse("harava root add /srv/build --policy build-output").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(policy, Policy::BuildOutput);
+        assert!(parse("harava root add ~/x --policy sometimes").is_err());
+        assert!(matches!(
+            parse("harava root remove ~/src/new").unwrap(),
+            Command::Root(RootCommand::Remove { .. })
+        ));
     }
 
     #[test]

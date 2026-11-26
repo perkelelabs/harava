@@ -6,7 +6,7 @@
 //!
 //! The commands that read, change and write state or the config (`scan`,
 //! `clean`, `approve`, `remove`, `keep`, `unkeep`, `rule cancel`,
-//! `config set`) take the lock in `state` first.
+//! `config set`, `root add`, `root remove`) take the lock in `state` first.
 //! `pause` and `resume` do not: they only replace or remove the pause file,
 //! and a pause must also work while a long `clean` runs.
 //!
@@ -14,8 +14,9 @@
 //! the pipe, the command still finishes its removals and its state files.
 
 use std::collections::HashSet;
+use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, bail, ensure};
 use jiff::tz::TimeZone;
@@ -24,9 +25,9 @@ use serde::Serialize;
 
 use crate::cli::{
     ApproveArgs, CleanArgs, Command, ConfigCommand, HistoryArgs, JsonArgs, KeepArgs, PauseArgs,
-    PauseFor, RemoveArgs, RuleCommand, UnkeepArgs,
+    PauseFor, RemoveArgs, RootCommand, RuleCommand, UnkeepArgs,
 };
-use crate::config::{Config, StandingRule};
+use crate::config::{self as config_file, Config, Policy, Root, StandingRule};
 use crate::engine::{self, Checked, Engine, Outcome, Summary};
 use crate::fsops::{self, DiskSpace, MountTable};
 use crate::model::{
@@ -94,6 +95,7 @@ pub fn run(ctx: &Context, command: &Command, out: &mut dyn Write) -> anyhow::Res
         Command::Status => status(ctx, out),
         Command::History(args) => history(ctx, args, out),
         Command::Config(command) => config(ctx, command, out),
+        Command::Root(command) => root(ctx, command, out),
     }
 }
 
@@ -510,6 +512,87 @@ fn suggested(rows: &[Suggestion]) -> String {
     let count = rows.iter().map(|row| row.member_ids().len()).sum();
     let bytes = rows.iter().map(|row| row.subject.bytes).sum();
     count_and_size(count, bytes)
+}
+
+/// `root add <PATH> [--policy <POLICY>]` and `root remove <PATH>`. They
+/// change one root and keep the other entries of the config.
+pub fn root(ctx: &Context, command: &RootCommand, out: &mut dyn Write) -> anyhow::Result<()> {
+    match command {
+        RootCommand::Add { path, policy } => root_add(ctx, path, *policy, out),
+        RootCommand::Remove { path } => root_remove(ctx, path, out),
+    }
+}
+
+fn root_add(ctx: &Context, text: &str, policy: Policy, out: &mut dyn Write) -> anyhow::Result<()> {
+    let path = root_path(&ctx.paths, text)?;
+    let canonical = fs::canonicalize(&path)
+        .ok()
+        .filter(|canonical| canonical.is_dir())
+        .with_context(|| format!("{text} is not a directory"))?;
+    // The config check compares the path as written; this one also finds
+    // tool storage through a symbolic link.
+    config_file::check_tool_storage(&canonical, text, &ctx.paths)?;
+    let _lock = RunLock::acquire(&ctx.paths)?;
+    let mut config = Config::load(&ctx.paths)?;
+    let exists = config.roots.iter().any(|root| {
+        let other = root_path(&ctx.paths, &root.path).ok();
+        other.as_ref() == Some(&path)
+            || other.and_then(|other| fs::canonicalize(other).ok()) == Some(canonical.clone())
+    });
+    ensure!(!exists, "{text} is a root already");
+    let shown = ctx.paths.display(&path);
+    config.roots.push(Root {
+        path: shown.clone(),
+        policy,
+        build_output_age_days: None,
+    });
+    config.validate(&ctx.paths)?;
+    config.save(&ctx.paths)?;
+    writeln!(
+        out,
+        "Added the root {shown} with the policy {}.",
+        code(policy)
+    )?;
+    Ok(())
+}
+
+fn root_remove(ctx: &Context, text: &str, out: &mut dyn Write) -> anyhow::Result<()> {
+    let path = root_path(&ctx.paths, text)?;
+    let _lock = RunLock::acquire(&ctx.paths)?;
+    let mut config = Config::load(&ctx.paths)?;
+    let before = config.roots.len();
+    config
+        .roots
+        .retain(|root| root_path(&ctx.paths, &root.path).ok().as_ref() != Some(&path));
+    ensure!(
+        config.roots.len() < before,
+        "{text} is not a root: harava config get roots shows the roots"
+    );
+    config.save(&ctx.paths)?;
+    writeln!(
+        out,
+        "Removed the root {}. harava does not examine it any more.",
+        ctx.paths.display(&path)
+    )?;
+    Ok(())
+}
+
+/// A root path with `~` expanded, with no `.` components and no end slash.
+fn root_path(paths: &Paths, text: &str) -> anyhow::Result<PathBuf> {
+    let expanded = paths.expand(text);
+    ensure!(
+        expanded.is_absolute(),
+        "{text:?} is not an absolute path or a path that starts with ~/"
+    );
+    let mut path = PathBuf::new();
+    for component in expanded.components() {
+        match component {
+            Component::ParentDir => bail!("{text:?} has a '..' component"),
+            Component::CurDir => {}
+            other => path.push(other),
+        }
+    }
+    Ok(path)
 }
 
 /// `pending [--json]`: the plan of the last dry run.
@@ -1311,6 +1394,74 @@ mod tests {
         let _other_run = RunLock::acquire(&ctx.paths).unwrap();
         let error = run_line(&ctx, "harava config set mode dry-run").unwrap_err();
         assert!(error.to_string().contains("another harava run is active"));
+    }
+
+    #[test]
+    fn root_add_and_remove_change_one_root_and_refuse_tool_storage() {
+        let home = TempDir::new().unwrap();
+        let ctx = context(&home);
+        for dir in ["src/new", ".cache/go-build", "go/pkg/mod"] {
+            fs::create_dir_all(home.path().join(dir)).unwrap();
+        }
+        assert_eq!(
+            run_line(&ctx, "harava root add ~/src/new").unwrap(),
+            "Added the root ~/src/new with the policy suggest-only.\n"
+        );
+        let config = Config::load(&ctx.paths).unwrap();
+        assert_eq!(config.roots.len(), 2);
+        assert_eq!(config.roots[0], Config::default().roots[0]);
+        assert_eq!(config.roots[1].path, "~/src/new");
+        assert_eq!(config.roots[1].policy, Policy::SuggestOnly);
+
+        let absolute = home.path().join("src/./new/");
+        for (line, message) in [
+            (
+                format!("harava root add {}", absolute.display()),
+                "is a root already",
+            ),
+            (
+                "harava root add ~/.cache".into(),
+                "contains ~/.cache/go-build",
+            ),
+            ("harava root add ~/go".into(), "contains ~/go/pkg/mod"),
+            (
+                "harava root add ~/.cache/go-build".into(),
+                "is in ~/.cache/go-build",
+            ),
+            ("harava root add ~/missing".into(), "is not a directory"),
+            ("harava root add src/new".into(), "not an absolute path"),
+            ("harava root add ~/src/../src/new".into(), "'..'"),
+        ] {
+            let error = run_line(&ctx, &line).unwrap_err();
+            assert!(error.to_string().contains(message), "{line}: {error}");
+        }
+        assert_eq!(Config::load(&ctx.paths).unwrap().roots.len(), 2);
+
+        let output = run_line(
+            &ctx,
+            &format!(
+                "harava root remove {}",
+                home.path().join("src/new").display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            "Removed the root ~/src/new. harava does not examine it any more.\n"
+        );
+        assert_eq!(
+            Config::load(&ctx.paths).unwrap().roots,
+            Config::default().roots
+        );
+        let error = run_line(&ctx, "harava root remove ~/src/new").unwrap_err();
+        assert!(error.to_string().contains("is not a root"), "{error}");
+
+        run_line(&ctx, "harava root add ~/src/new/ --policy build-output").unwrap();
+        let config = Config::load(&ctx.paths).unwrap();
+        assert_eq!(config.roots[1].policy, Policy::BuildOutput);
+        run_line(&ctx, "harava root remove ~/src/new").unwrap();
+        run_line(&ctx, "harava root remove ~/tmp").unwrap();
+        assert!(Config::load(&ctx.paths).unwrap().roots.is_empty());
     }
 
     #[test]
