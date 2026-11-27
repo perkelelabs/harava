@@ -19,7 +19,7 @@ The extension supports GNOME Shell 46.
 
 ## Top bar
 
-The top bar shows the harava icon and the free space, for example `31%`. The text is orange when free space is below the target, and red when free space is below half of the target (ADR 0003). The text is `!` when the extension cannot read the status.
+The top bar shows the harava icon and the free space, for example `31%`. The text is orange when free space is below the target, and red when free space is below half of the target (ADR 0003). The text is `!` when the extension cannot read the status. A blue dot at the top right of the icon shows that the menu has a message that you did not see (see "Messages").
 
 The extension reads `harava status` when the menu opens and every 10 minutes.
 
@@ -29,10 +29,11 @@ The extension reads `harava status` when the menu opens and every 10 minutes.
 |---|---|
 | Gear | Opens the preferences window. |
 | `...` | Shows "Scan now (no removal)" (`harava scan`), "Open history file" and "About". |
+| Messages | Below the header. See "Messages". |
 | Bar | The used space. The marker shows the target. The striped part is the space that must stay free. |
 | "Change" | Sets the free space target to 5, 10, 15, 20 or 25 percent: `harava config set target_free_percent N`. |
 | Status card | Shows when `state` is not `ok`. Below the target with items to remove, it has a "Clean now" button. |
-| Dry run card | Shows in `dry-run` mode when the pending plan has items. It opens the list of `harava pending --json`. "Remove these" runs `harava approve --plan <PLAN_ID>`. "Remove and turn on automatic removal" runs `harava approve --plan <PLAN_ID> --apply`. A second dialog asks before the removal. When `plan_id` is `null`, there is no plan, and a notification tells that the list is empty. When the output has no `plan_id` string (an old harava), the dialog shows the list with no approval and asks for an update of harava. |
+| Dry run card | Shows in `dry-run` mode when the pending plan has items. It opens the list of `harava pending --json`. "Remove these" runs `harava approve --plan <PLAN_ID>`. "Remove and turn on automatic removal" runs `harava approve --plan <PLAN_ID> --apply`. A second dialog asks before the removal. When `plan_id` is `null`, there is no plan, and a message tells that the list is empty. When the output has no `plan_id` string (an old harava), the dialog shows the list with no approval and asks for an update of harava. |
 | FREED TODAY, TOTAL FREED, RECLAIMABLE | Values from `harava status`. |
 | Suggested removals | One row for each suggestion or group, with the size, the reason, the age and the class. A row shows the `hint` of the item, or of the first 3 members of a group. An item with no `action` gets no removal choice, because harava does not remove it (for example a worktree with a detached HEAD). A group with such a member shows how many members harava cannot remove, and offers only "Keep 7d", "Keep all N" and "Open". |
 | Where is the rest? | The `usage` list. A directory row has "Open" and "Add as cleaning path". |
@@ -61,15 +62,20 @@ The commands are in [status.md](status.md), "Commands for decisions".
 
 The plan ID of `approve` comes from the `pending --json` output that the dialog showed. When a later dry run replaced the plan, harava refuses the approval and removes nothing.
 
-## Notifications
+## Messages
 
-- The first status after the start of the extension is the base line. It gives no notification.
-- When `last_scan` changes, the extension sends a notification when the scan found new suggestions or free space is below the target.
-- Each time free space goes from the target or more to below the target, the extension runs one `harava scan`. The scan removes nothing. It updates the suggestions and the status card. A change of the target is not a crossing: the extension compares only two statuses with the same target.
-- When a command fails, a notification shows the message of harava, for example "another harava run is active" while the timer runs `clean`.
-- A click on a notification opens the menu.
+The extension sends no desktop notifications. The menu is the user interface of harava, and all messages show in the message area of the menu, below the header. The area shows the newest 5 messages, the newest first. Each message has an icon for its kind (information, done or error), the text, the time (for example `14:05`) and a close button that removes the message.
 
-Known limitation: GNOME Shell disables the extension at the lock screen and enables it again after the unlock. The disable destroys the notification source of harava, thus each lock removes the harava notifications, also the ones that you did not read. After the unlock, the extension starts a new base line. Thus a scan that ends while the screen is locked gives no notification, and a crossing below the target during the lock gives no extra scan. A command that runs at the lock runs to its end, but gives no notification. The status card and the top bar show the correct state after the unlock.
+- A new scan: when `last_scan` changes and the scan found new suggestions or free space is below the target, for example "1 new suggested removal, 5.0 GB." and "Free space is 12%, below the target of 15%." The first status after the start of the extension is the base line. It gives no message.
+- A command that you start from the menu ("Clean now", "Remove", "Keep", "Keep 7d", the approval of the dry run list, "Pause", "Resume", "Change", "Scan now" and "Add as cleaning path"): a short text when the command is done, for example "The automatic removal is paused until tomorrow." When the command fails, the message is the error text of harava, for example "another harava run is active" while the timer runs `clean`.
+- "Open", "Open history file", "Show all" and the dry run card: a message only when they fail, or when the dry run list is empty.
+- Each time free space goes from the target or more to below the target, the extension runs one `harava scan`. The scan removes nothing. It updates the suggestions and the status card, and its new `last_scan` gives the message about the free space. This scan gives no "done" message, only a message when it fails. A change of the target is not a crossing: the extension compares only two statuses with the same target.
+
+While the menu has a message that you did not see, the top bar shows a blue dot on the harava icon. When you open the menu, the dot goes away. A message that comes while the menu is open gives no dot.
+
+An error of `harava status` is not a message. The menu shows it in place of the status (see "Errors"), and the top bar text is `!`.
+
+At the lock screen, GNOME Shell disables the extension, and after the unlock it enables the extension again. The disable removes the menu and its messages. Thus after the unlock, the message list is empty again, also when it had messages that you did not see, and the icon has no dot. The extension starts a new base line. Thus a scan that ends while the screen is locked gives no message, and a crossing below the target during the lock gives no extra scan. A command that runs at the lock runs to its end, but gives no message. The status card and the top bar show the correct state after the unlock.
 
 ## Errors
 
@@ -98,7 +104,7 @@ The changes run one after the other, in the order of the clicks. When harava ref
 
 | Recipe | Function |
 |---|---|
-| `just ext-unit` | Runs `extension/test/unit.js` with `gjs`: the text formats, the levels, the crossing and the notification text of `format.js`. It needs no GNOME Shell. |
+| `just ext-unit` | Runs `extension/test/unit.js` with `gjs`: the text formats, the levels, the crossing and the message text of a new scan in `format.js`. It needs no GNOME Shell. |
 | `just ext-test` | Runs `ext-unit`, makes the package, and runs `extension/test/run-shell-test.sh`: the tests in an isolated headless GNOME Shell and the check of the preferences window. |
 | `just ext-test <TEXT>` | Runs only the shell tests whose names contain `<TEXT>`, and no preferences check. |
 
@@ -120,7 +126,7 @@ The sandbox has two extensions: `harava@repo.pet` from the package, and the test
 
 `PATH` of the sandbox has `extension/test/fake-harava` as `harava`, and links to the other programs of `/usr/bin` and `/bin`. It has no other `harava`, so the test of a missing binary is correct also when harava is installed. The fake answers with `extension/test/fixtures/`, writes each call to a log and removes nothing. A file `scenario` selects a fixture variant: `ok`, `below-target`, `critical`, `dry-run`, `paused`, `paused-forever`, `future-version`, `worktree-group`, `many` (long lists), `error`, or a status that is not correct: `not-an-object`, `no-version` or `no-fields`. A file `plan_id` replaces the plan ID, as a new dry run does. The value `null` gives no plan, and `missing` gives an output with no `plan_id`. A file `busy` makes the commands that take the run lock fail: the removals, the decisions, `config set` and `root add|remove`.
 
-Each test clicks with a virtual pointer, as a person does. Before each click, a pick of the stage makes sure that the point is on the widget. Then the test compares the log of the fake with the expected commands, and examines the widgets, the dialogs and the notifications. The tests cover each control of the menu (also each pause length, each choice of the decision dialogs and "Open" of a usage row), the levels and the cards of each scenario, the notifications, the one scan for each crossing, the refused plan, a plan with no ID, the long lists, the error rows, a status that the menu cannot show, a missing binary, the gear that opens the real preferences window, a dialog that cannot get the input, and disable and enable, also during `clean` and with an open dialog. The fake `clean` writes output after its sleep and records in `output.log` if the write failed, so that a test finds the pipes that a disable closed.
+Each test clicks with a virtual pointer, as a person does. Before each click, a pick of the stage makes sure that the point is on the widget. Then the test compares the log of the fake with the expected commands, and examines the widgets, the dialogs and the messages of the menu. The tests cover each control of the menu (also each pause length, each choice of the decision dialogs and "Open" of a usage row), the levels and the cards of each scenario, the messages, their limit and their close button, the dot on the icon, the one scan for each crossing, the refused plan, a plan with no ID, the long lists, the error rows, a status that the menu cannot show, a missing binary, the gear that opens the real preferences window, a dialog that cannot get the input, and disable and enable, also during `clean` and with an open dialog. The fake `clean` writes output after its sleep and records in `output.log` if the write failed, so that a test finds the pipes that a disable closed. After each test, the driver makes sure that GNOME Shell has no notification source and no notification of harava.
 
 After the tests, the script searches the log of the shell for `JS ERROR`, critical GJS messages and unhandled promise rejections. The stack of a critical GJS message, for example "has been already disposed" after a use of a destroyed widget, is a part of the error. An error with `harava` in its message or stack is a failure. Errors of other Shell components show only as information.
 

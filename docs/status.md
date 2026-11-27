@@ -38,7 +38,7 @@ This file defines each field. The Rust types are in `src/report.rs` and `src/mod
 | `suggested_count` | integer | Number of suggested items. A group counts its members. |
 | `pending_count` | integer | Number of entries in the pending plan. 0 when there is no pending plan. |
 | `pending_bytes` | integer | Sum of `bytes` of the pending entries. |
-| `last_scan` | time or null | The start of the last `scan` or `clean`. The extension sends a notification when this value changes and there are new suggestions, or free space is below the target. |
+| `last_scan` | time or null | The start of the last `scan` or `clean`. The extension shows a message in its menu when this value changes and there are new suggestions, or free space is below the target. |
 | `suggestions` | list of suggestion | The suggested removals, the largest first. |
 | `usage` | list of usage entry | "Where is the rest?": large places that harava does not clean, the largest first. |
 | `recent` | list of history entry | The last removals, the newest first. |
