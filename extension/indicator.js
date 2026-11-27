@@ -8,31 +8,33 @@ import GObject from 'gi://GObject';
 import St from 'gi://St';
 
 import * as Animation from 'resource:///org/gnome/shell/ui/animation.js';
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {openDialog} from './dialogs.js';
 import {
     classLabel, crossedBelowTarget, formatAgeDays, formatAgo, formatBytes,
-    formatClock, formatDay, freePercent, groupHistory, scanNotification,
+    formatClock, formatDay, freePercent, groupHistory, scanMessage,
     spaceLevel, targetBytes, tildePath,
 } from './format.js';
 import {HaravaMissingError, isCancelled, runHarava, runHaravaJson} from './harava.js';
 import {
-    SpaceBar, StatColumn, button, hbox, iconButton, label, moreRow, recentRow,
-    spacer, staticItem, suggestionRow, usageRow, vbox, wrap,
+    SpaceBar, StatColumn, button, hbox, iconButton, label, messageRow, moreRow,
+    recentRow, spacer, staticItem, suggestionRow, usageRow, vbox, wrap,
 } from './rows.js';
 
 const REFRESH_SECONDS = 10 * 60;
 const TARGET_CHOICES = [5, 10, 15, 20, 25];
+// The button text, the duration of `harava pause` and the message when the
+// pause is set.
 const PAUSE_CHOICES = [
-    ['1 hour', '1h'],
-    ['Until tomorrow', 'until-tomorrow'],
-    ['Until I resume', 'forever'],
+    ['1 hour', '1h', 'The automatic removal is paused for 1 hour.'],
+    ['Until tomorrow', 'until-tomorrow', 'The automatic removal is paused until tomorrow.'],
+    ['Until I resume', 'forever', 'The automatic removal is paused until you resume it.'],
 ];
 const RECENT_ROWS = 4;
+// The messages of the menu, at most. A new message removes the oldest.
+const MESSAGE_ROWS = 5;
 // The rows of a submenu, at most. The lists are the largest first.
 const MENU_ROWS = 20;
 const HISTORY_LIMIT = 500;
@@ -59,18 +61,40 @@ class HaravaIndicator extends PanelMenu.Button {
         this._refreshAgain = false;
         this._cleaning = false;
         this._dialog = null;
-        this._source = null;
+        // The messages of the menu, the newest first: {kind, text, time}.
+        this._messages = [];
         // For each submenu, the JSON of the list that its rows show.
         this._submenuKeys = new Map();
-        this._gicon = Gio.icon_new_for_string(`${extension.path}/icons/harava-symbolic.svg`);
 
         this._panelLabel = new St.Label({
             text: '',
             style_class: 'harava-panel-label',
             y_align: Clutter.ActorAlign.CENTER,
         });
+        // A dot on the top right corner of the icon while the menu has a
+        // message that the person did not see. BinLayout uses the alignment
+        // of a child only when the child expands.
+        this._marker = new St.Widget({
+            style_class: 'harava-panel-marker',
+            x_expand: true,
+            y_expand: true,
+            x_align: Clutter.ActorAlign.END,
+            y_align: Clutter.ActorAlign.START,
+            visible: false,
+        });
+        const icon = new St.Widget({
+            layout_manager: new Clutter.BinLayout(),
+            x_expand: false,
+            y_expand: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        icon.add_child(new St.Icon({
+            gicon: Gio.icon_new_for_string(`${extension.path}/icons/harava-symbolic.svg`),
+            style_class: 'system-status-icon',
+        }));
+        icon.add_child(this._marker);
         const panelBox = new St.BoxLayout({style_class: 'panel-status-menu-box'});
-        panelBox.add_child(new St.Icon({gicon: this._gicon, style_class: 'system-status-icon'}));
+        panelBox.add_child(icon);
         panelBox.add_child(this._panelLabel);
         this.add_child(panelBox);
 
@@ -80,6 +104,9 @@ class HaravaIndicator extends PanelMenu.Button {
 
         this.menu.connect('open-state-changed', (_menu, open) => {
             if (open) {
+                // The person sees the messages now.
+                this._marker.visible = false;
+                this._showMessages();
                 this.refresh();
             } else {
                 // The menu opens again with no choice row open.
@@ -99,7 +126,6 @@ class HaravaIndicator extends PanelMenu.Button {
         this._cancellable.cancel();
         GLib.source_remove(this._timeoutId);
         this._dialog?.close();
-        this._source?.destroy();
         super._onDestroy();
     }
 
@@ -121,11 +147,16 @@ class HaravaIndicator extends PanelMenu.Button {
         this.menu.addMenuItem(header);
 
         this._moreSection = new PopupMenu.PopupMenuSection();
-        this._moreSection.addAction('Scan now (no removal)', () => this._run(['scan']));
+        this._moreSection.addAction('Scan now (no removal)', () =>
+            this._run(['scan'], 'The scan is done. Nothing was removed.'));
         this._moreSection.addAction('Open history file', () => this._openHistoryFile());
         this._moreSection.addAction('About', () => this._showAbout());
         this._moreSection.actor.visible = false;
         this.menu.addMenuItem(this._moreSection);
+
+        this._messageSection = new PopupMenu.PopupMenuSection();
+        this._messageSection.actor.visible = false;
+        this.menu.addMenuItem(this._messageSection);
 
         this._errorLabel = wrap(label('', 'harava-error-text'));
         this._errorItem = staticItem('harava-error');
@@ -235,7 +266,7 @@ class HaravaIndicator extends PanelMenu.Button {
 
         this._pauseButton = button('Pause', () => {
             if (this._status?.state === 'paused')
-                this._run(['resume']);
+                this._run(['resume'], 'The automatic removal is on again.');
             else
                 this._pauseChoices.visible = !this._pauseChoices.visible;
         });
@@ -245,7 +276,7 @@ class HaravaIndicator extends PanelMenu.Button {
 
         this._pauseChoices = staticItem('harava-choices');
         this._pauseChoices.add_child(hbox('harava-row-buttons', PAUSE_CHOICES.map(
-            ([text, duration]) => button(text, () => this._pause(duration)))));
+            ([text, duration, done]) => button(text, () => this._pause(duration, done)))));
         this._pauseChoices.visible = false;
         section.addMenuItem(this._pauseChoices);
     }
@@ -271,7 +302,7 @@ class HaravaIndicator extends PanelMenu.Button {
     }
 
     // A status that the menu cannot show is an error, as a failed command
-    // is. The last good status stays the base line for the notifications.
+    // is. The last good status stays the base line for the messages.
     async _readStatus() {
         let status;
         try {
@@ -285,34 +316,62 @@ class HaravaIndicator extends PanelMenu.Button {
         const previous = this._status;
         this._status = status;
 
-        const message = scanNotification(previous, status);
+        const message = scanMessage(previous, status);
         if (message !== null)
-            this._notify(message.title, message.body);
+            this._addMessage('info', message);
         // One scan for each crossing below the target (C7, ADR 0003). It
         // removes nothing.
         if (crossedBelowTarget(previous, status))
             this._run(['scan']);
     }
 
-    // Runs a command that changes state, then reads the status again. A
-    // failure shows a notification with the message of harava. The command
-    // has no cancellable, so that a disable does not cut its pipes: it runs
-    // to its end. After a disable, no new command starts, and the end of a
-    // command touches no widget.
-    async _run(args) {
+    // Runs a command that changes state, then reads the status again. The
+    // menu shows the text `done` when the command is done, or the message of
+    // harava when it fails. The command has no cancellable, so that a
+    // disable does not cut its pipes: it runs to its end. After a disable,
+    // no new command starts, and the end of a command touches no widget.
+    async _run(args, done = null) {
         if (this._cancellable.is_cancelled())
             return false;
         try {
             await runHarava(args, null);
         } catch (error) {
-            if (!this._cancellable.is_cancelled())
-                this._notify(`harava ${args[0]} failed`, error.message);
+            this._addMessage('error', error.message);
             return false;
         }
         if (this._cancellable.is_cancelled())
             return false;
+        if (done !== null)
+            this._addMessage('done', done);
         await this.refresh();
         return true;
+    }
+
+    // kind: 'info', 'done' or 'error'. When the menu is closed, the dot on
+    // the icon shows until the menu opens. After a disable, it does nothing.
+    _addMessage(kind, text) {
+        if (this._cancellable.is_cancelled())
+            return;
+        this._messages.unshift({kind, text, time: new Date()});
+        this._messages.splice(MESSAGE_ROWS);
+        if (!this.menu.isOpen)
+            this._marker.visible = true;
+        this._showMessages();
+    }
+
+    _closeMessage(message) {
+        this._messages = this._messages.filter(other => other !== message);
+        this._showMessages();
+    }
+
+    // At most MESSAGE_ROWS rows, so the rows are built again at each change
+    // and when the menu opens, for the format of the time.
+    _showMessages() {
+        const now = new Date();
+        this._messageSection.removeAll();
+        for (const message of this._messages)
+            this._messageSection.addMenuItem(messageRow(message, now, () => this._closeMessage(message)));
+        this._messageSection.actor.visible = this._messages.length > 0;
     }
 
     _showError(error) {
@@ -421,7 +480,7 @@ class HaravaIndicator extends PanelMenu.Button {
             remove: suggestion => this._decide(suggestion, 'remove'),
             keep: suggestion => this._decide(suggestion, 'keep'),
             keepDays: (suggestion, days) => this._run(['keep', '--days', String(days),
-                ...this._itemIds(suggestion)]),
+                ...this._itemIds(suggestion)], `harava keeps ${this._itemNames(suggestion)} for ${days} days.`),
             open: suggestion => this._showInFileManager(suggestion.path,
                 suggestion.kind === 'item'),
         };
@@ -476,11 +535,20 @@ class HaravaIndicator extends PanelMenu.Button {
             : [suggestion.id];
     }
 
+    // The name of an item, or "N items" for a group, for a message.
+    _itemNames(suggestion) {
+        return suggestion.kind === 'group'
+            ? plural(suggestion.members.length, 'item', 'items')
+            : suggestion.name;
+    }
+
     async _clean() {
         if (this._cleaning)
             return;
         this._setCleaning(true);
-        await this._run(['clean']);
+        await this._run(['clean'], this._status?.mode === 'dry-run'
+            ? 'The dry run is done. Nothing was removed.'
+            : 'Clean is done.');
         if (!this._cancellable.is_cancelled())
             this._setCleaning(false);
     }
@@ -498,12 +566,13 @@ class HaravaIndicator extends PanelMenu.Button {
 
     _setTarget(percent) {
         this._targetChoices.visible = false;
-        this._run(['config', 'set', 'target_free_percent', String(percent)]);
+        this._run(['config', 'set', 'target_free_percent', String(percent)],
+            `The free space target is ${percent}% now.`);
     }
 
-    _pause(duration) {
+    _pause(duration, done) {
         this._pauseChoices.visible = false;
-        this._run(['pause', duration]);
+        this._run(['pause', duration], done);
     }
 
     // Opens a dialog (dialogs.js) and gives the selected value, or null.
@@ -529,10 +598,11 @@ class HaravaIndicator extends PanelMenu.Button {
     // removal always asks, a keep asks only for this scope.
     async _decide(suggestion, decision) {
         const ids = this._itemIds(suggestion);
+        const names = this._itemNames(suggestion);
         const remove = decision === 'remove';
         const scoped = suggestion.group_decision;
         if (!remove && !scoped) {
-            await this._run(['keep', ...ids]);
+            await this._run(['keep', ...ids], `harava keeps ${names}.`);
             return;
         }
         const verb = remove ? 'Remove' : 'Keep';
@@ -572,10 +642,16 @@ class HaravaIndicator extends PanelMenu.Button {
         if (scope === null)
             return;
         const standing = scope === 'standing';
-        if (remove)
-            await this._run(['remove', ...standing ? ['--standing', suggestion.id] : [], ...ids]);
-        else
-            await this._run(standing ? ['keep', '--standing', suggestion.id] : ['keep', ...ids]);
+        if (remove) {
+            await this._run(['remove', ...standing ? ['--standing', suggestion.id] : [], ...ids],
+                `The removal of ${names} is done.` +
+                (standing ? ` A standing rule removes ${similar} later.` : ''));
+        } else if (standing) {
+            await this._run(['keep', '--standing', suggestion.id],
+                `harava keeps ${names} and ${similar} now and later.`);
+        } else {
+            await this._run(['keep', ...ids], `harava keeps ${names}.`);
+        }
     }
 
     async _showPending() {
@@ -585,12 +661,12 @@ class HaravaIndicator extends PanelMenu.Button {
             pending = await runHaravaJson(['pending', '--json'], this._cancellable);
         } catch (error) {
             if (!isCancelled(error))
-                this._notify('harava pending failed', error.message);
+                this._addMessage('error', error.message);
             return;
         }
         // plan_id is null when there is no plan.
         if (pending.plan_id === null || pending.count === 0) {
-            this._notify('harava', 'The dry run list is empty.');
+            this._addMessage('info', 'The dry run list is empty.');
             this.refresh();
             return;
         }
@@ -631,8 +707,11 @@ class HaravaIndicator extends PanelMenu.Button {
         });
         // With the plan ID, harava refuses a plan that a later dry run made
         // after this dialog showed the list.
-        if (confirmed)
-            await this._run(['approve', '--plan', pending.plan_id, ...apply ? ['--apply'] : []]);
+        if (confirmed) {
+            await this._run(['approve', '--plan', pending.plan_id, ...apply ? ['--apply'] : []],
+                'The removal of the dry run list is done.' +
+                (apply ? ' The mode is apply now: the automatic removal is on.' : ''));
+        }
     }
 
     async _showHistory() {
@@ -643,7 +722,7 @@ class HaravaIndicator extends PanelMenu.Button {
                 this._cancellable);
         } catch (error) {
             if (!isCancelled(error))
-                this._notify('harava history failed', error.message);
+                this._addMessage('error', error.message);
             return;
         }
         const now = new Date();
@@ -693,8 +772,10 @@ class HaravaIndicator extends PanelMenu.Button {
                 'in the preferences.',
             choices: [{label: 'Add', value: true}],
         });
-        if (confirmed)
-            await this._run(['root', 'add', '--policy', 'suggest-only', '--', entry.path]);
+        if (confirmed) {
+            await this._run(['root', 'add', '--policy', 'suggest-only', '--', entry.path],
+                `${path} is a cleaning path now, with the policy suggest-only.`);
+        }
     }
 
     _openHistoryFile() {
@@ -706,7 +787,7 @@ class HaravaIndicator extends PanelMenu.Button {
                 Gio.AppInfo.launch_default_for_uri_finish(result);
             } catch (error) {
                 if (!isCancelled(error))
-                    this._notify('Cannot open the history file', error.message);
+                    this._addMessage('error', `Cannot open the history file. ${error.message}`);
             }
         });
     }
@@ -723,21 +804,8 @@ class HaravaIndicator extends PanelMenu.Button {
                     connection.call_finish(result);
                 } catch (error) {
                     if (!isCancelled(error))
-                        this._notify('Cannot open the file manager', error.message);
+                        this._addMessage('error', `Cannot open the file manager. ${error.message}`);
                 }
             });
-    }
-
-    _notify(title, body) {
-        if (this._source === null) {
-            this._source = new MessageTray.Source({title: 'harava', icon: this._gicon});
-            this._source.connect('destroy', () => {
-                this._source = null;
-            });
-            Main.messageTray.add(this._source);
-        }
-        const notification = new MessageTray.Notification({source: this._source, title, body});
-        notification.connect('activated', () => this.menu.open());
-        this._source.addNotification(notification);
     }
 });

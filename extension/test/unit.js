@@ -6,7 +6,7 @@ import System from 'system';
 
 import {
     crossedBelowTarget, formatAgeDays, formatAgo, formatBytes, formatClock,
-    freePercent, groupHistory, isBelowTarget, scanNotification, spaceLevel,
+    freePercent, groupHistory, isBelowTarget, scanMessage, spaceLevel,
     suggestedItems, targetBytes, tildePath,
 } from '../format.js';
 
@@ -64,20 +64,23 @@ check('group members count as items', suggestedItems(base).map(s => s.id),
 
 const newScan = {...base, last_scan: '2026-11-26T12:30:00Z'};
 const newItem = {...base.suggestions[2], id: 'ffffffffffffffff', bytes: 5000000000};
-check('no notification for the first status', scanNotification(null, base), null);
-check('no notification for the same last_scan', scanNotification(base, base), null);
-check('no notification for a new scan with nothing new', scanNotification(base, newScan), null);
+check('no message for the first status', scanMessage(null, base), null);
+check('no message for the same last_scan', scanMessage(base, base), null);
+check('no message for a new scan with nothing new', scanMessage(base, newScan), null);
 check('a new scan with a new suggestion',
-    scanNotification(base, {...newScan, suggestions: [...base.suggestions, newItem]}),
-    {title: 'harava', body: '1 new suggested removal, 5.0 GB.'});
+    scanMessage(base, {...newScan, suggestions: [...base.suggestions, newItem]}),
+    '1 new suggested removal, 5.0 GB.');
 check('a new scan below the target',
-    scanNotification(base, withFree(newScan, 250000000000)),
-    {title: 'harava', body: 'Free space is 12%, below the target of 15%.'});
+    scanMessage(base, withFree(newScan, 250000000000)),
+    'Free space is 12%, below the target of 15%.');
+check('a new scan with a new suggestion, below the target',
+    scanMessage(base, withFree({...newScan, suggestions: [...base.suggestions, newItem]}, 250000000000)),
+    '1 new suggested removal, 5.0 GB.\nFree space is 12%, below the target of 15%.');
 check('a new member of a group is new',
-    scanNotification(base, {
+    scanMessage(base, {
         ...newScan,
         suggestions: [{...base.suggestions[1], members: [...base.suggestions[1].members, newItem]}],
-    }).body, '1 new suggested removal, 5.0 GB.');
+    }), '1 new suggested removal, 5.0 GB.');
 
 const now = new Date(2026, 10, 26, 12, 0);
 check('ago just now', formatAgo(new Date(now - 30000).toISOString(), now), 'just now');

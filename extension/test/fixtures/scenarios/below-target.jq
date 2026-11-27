@@ -1,5 +1,5 @@
 # Free space 12%, below the target of 15%. A new scan found one new
-# suggestion, so the extension notifies.
+# suggestion, so the menu shows a message.
 .free_bytes = 250000000000
 | .state = "below_target_reclaimable"
 | .reclaimable_bytes = 18228445184

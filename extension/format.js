@@ -57,10 +57,10 @@ export function suggestedItems(status) {
     return status.suggestions.flatMap(s => s.kind === 'group' ? s.members : [s]);
 }
 
-// The notification for a new `last_scan` (docs/status.md): it has new
-// suggestions, or free space is below the target. Null when there is
-// nothing to tell, and for the first status after enable.
-export function scanNotification(previous, status) {
+// The text of the menu message for a new `last_scan` (docs/status.md): it
+// has new suggestions, or free space is below the target. Null when there
+// is nothing to tell, and for the first status after enable.
+export function scanMessage(previous, status) {
     if (previous === null || status.last_scan === null ||
         status.last_scan === previous.last_scan)
         return null;
@@ -76,9 +76,7 @@ export function scanNotification(previous, status) {
         lines.push(`Free space is ${freePercent(status)}%, below the target of ` +
             `${status.target_free_percent}%.`);
     }
-    if (lines.length === 0)
-        return null;
-    return {title: 'harava', body: lines.join('\n')};
+    return lines.length > 0 ? lines.join('\n') : null;
 }
 
 export function formatAgo(time, now) {

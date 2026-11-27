@@ -1,8 +1,8 @@
 // The tests of the harava extension in the headless test shell. The driver
 // (extension.js) runs them. A test clicks with the virtual pointer, as a
 // person does, and checks the calls in the log of the fake harava
-// (../fake-harava), the widgets and the notifications. Before each click, a
-// stage pick makes sure that the point is on the widget.
+// (../fake-harava), the widgets and the messages of the menu. Before each
+// click, a stage pick makes sure that the point is on the widget.
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
@@ -274,10 +274,26 @@ async function choose(driver, dialog, label) {
     await sleep(200);
 }
 
-function notifications() {
-    return Main.messageTray.getSources()
-        .filter(source => source.title === 'harava')
-        .flatMap(source => source.notifications);
+// The messages of the menu, the newest first: [kind, text]. The rows exist
+// also when the menu is closed.
+function messages() {
+    return [...descendants(ind().menu.box)]
+        .filter(actor => actor.has_style_class_name?.('harava-message'))
+        .map(message => [
+            ['info', 'done', 'error'].find(kind => message.has_style_class_name(`harava-message-${kind}`)),
+            [...descendants(message)].find(actor => actor.has_style_class_name?.('harava-message-text')).text,
+        ]);
+}
+
+// The row of a message, from its text.
+function messageRow(pattern) {
+    return ancestor(findLabel(ind().menu.box, pattern), actor =>
+        actor.has_style_class_name?.('harava-message'));
+}
+
+// The dot on the icon in the top bar.
+function markerShown() {
+    return isShown(ind(), actor => actor.has_style_class_name?.('harava-panel-marker'));
 }
 
 function prefsWindow() {
@@ -317,7 +333,7 @@ async function setEnabled(enabled) {
 }
 
 // Before each test: no dialog, no menu, the extension active, the scenario
-// "ok", one status read as the base line, and an empty log.
+// "ok", one status read as the base line, no message, and an empty log.
 async function setUp(driver) {
     for (const dialog of dialogs())
         dialog.close();
@@ -328,11 +344,17 @@ async function setUp(driver) {
     await waitFor('the indicator', () => ind());
     await ind().refresh();
     await quiet();
+    // The indicator stays from test to test, with the messages of the
+    // earlier tests.
+    ind()._messages = [];
+    ind()._showMessages();
+    ind()._marker.visible = false;
     writeFile(`${FAKE}/calls.log`, '');
     driver.fileManagerCalls.length = 0;
     await waitFor('no dialog', () => dialogs().length === 0);
 }
 
+// After each test, also after a failure.
 async function tearDown() {
     if (GLib.file_test(`${HARAVA}.off`, GLib.FileTest.EXISTS))
         GLib.rename(`${HARAVA}.off`, HARAVA);
@@ -382,6 +404,9 @@ const TESTS = [
         await quiet();
         expect('the spinner is hidden', ind()._spinner.visible, false);
         expect('calls', calls(), ['status', 'clean', 'status']);
+        expect('messages', messages(), [['done', 'The dry run is done. Nothing was removed.']]);
+        findLabel(box, 'The dry run is done. Nothing was removed.');
+        expect('the menu is open: no dot on the icon', markerShown(), false);
     }],
 
     ['Remove all of a group asks, then removes the shown members one time', async driver => {
@@ -398,6 +423,7 @@ const TESTS = [
         await choose(driver, dialog, 'Remove these 2');
         await waitForCall(`remove ${MEMBERS}`);
         expect('actions', actions(), [`remove ${MEMBERS}`]);
+        expect('messages', messages(), [['done', 'The removal of 2 items is done.']]);
     }],
 
     ['Remove now and later of a group removes the shown members and makes a rule', async driver => {
@@ -406,6 +432,8 @@ const TESTS = [
         await choose(driver, await waitForDialog('remove the group'), 'Remove now and later');
         await waitForCall(`remove --standing ${GROUP} ${MEMBERS}`);
         expect('actions', actions(), [`remove --standing ${GROUP} ${MEMBERS}`]);
+        expect('messages', messages(), [['done', 'The removal of 2 items is done. ' +
+            'A standing rule removes similar items in /home/user/tmp later.']]);
     }],
 
     ['Keep now and later of a group makes a standing keep rule', async driver => {
@@ -416,6 +444,8 @@ const TESTS = [
         await choose(driver, dialog, 'Keep now and later');
         await waitForCall(`keep --standing ${GROUP}`);
         expect('actions', actions(), [`keep --standing ${GROUP}`]);
+        expect('messages', messages(), [['done',
+            'harava keeps 2 items and similar items in /home/user/tmp now and later.']]);
     }],
 
     ['Remove now and later of an item with group_decision makes a standing rule', async driver => {
@@ -462,17 +492,18 @@ const TESTS = [
         await waitForCall(`keep ${VOLUME}`);
         expect('dialogs', dialogs().length, 0);
         expect('actions', actions(), [`keep ${VOLUME}`]);
+        expect('messages', messages(), [['done', 'harava keeps myapp-cache.']]);
     }],
 
-    ['a command that harava refuses gives a notification with the message', async driver => {
+    ['a command that harava refuses shows the message of harava in the menu', async driver => {
         writeFile(`${FAKE}/busy`, '');
-        const before = new Set(notifications());
         const submenu = await openSubmenu(driver, /^Suggested removals/);
         await clickButton(driver, row(submenu, 'myapp-cache'), 'Keep');
         await waitForCall(`keep ${VOLUME}`);
-        const fresh = notifications().filter(notification => !before.has(notification));
-        expect('notifications', fresh.map(n => [n.title, n.body]), [['harava keep failed',
-            `harava keep ${VOLUME}: another harava run is active`]]);
+        const text = `harava keep ${VOLUME}: another harava run is active`;
+        expect('messages', messages(), [['error', text]]);
+        findLabel(ind().menu.box, text);
+        expect('the menu is open: no dot on the icon', markerShown(), false);
     }],
 
     ['a group with a member that harava cannot remove offers no removal', async driver => {
@@ -523,6 +554,7 @@ const TESTS = [
         await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Keep 7d');
         await waitForCall(`keep --days 7 ${MEMBERS}`);
         expect('actions', actions(), [`keep --days 7 ${MEMBERS}`]);
+        expect('messages', messages(), [['done', 'harava keeps 2 items for 7 days.']]);
     }],
 
     ['Cancel in the removal dialog runs nothing', async driver => {
@@ -565,17 +597,43 @@ const TESTS = [
         expect('actions', actions(), ['config set target_free_percent 20']);
         findLabel(box, 'Keep 20% free · 400 GB');
         expect('the choices close', isShown(box, isButton('25%')), false);
+        expect('messages', messages(), [['done', 'The free space target is 20% now.']]);
     }],
 
-    ['a change of the target during a long clean gives a notification', async driver => {
+    ['the menu keeps the newest 5 messages, and the close button removes one', async driver => {
+        const box = await openMenu(driver);
+        for (const percent of [20, 25, 10, 5, 15]) {
+            await clickButton(driver, box, 'Change');
+            await clickButton(driver, box, `${percent}%`);
+            await waitForCall(`config set target_free_percent ${percent}`);
+        }
+        await clickButton(driver, box, 'Pause');
+        await clickButton(driver, box, '1 hour');
+        await waitForCall('pause 1h');
+        const pause = 'The automatic removal is paused for 1 hour.';
+        const target = percent => ['done', `The free space target is ${percent}% now.`];
+        expect('messages', messages(), [['done', pause], target(15), target(5), target(10), target(25)]);
+
+        const first = messageRow(pause);
+        findLabel(first, /^\d\d:\d\d$/);
+        const [, messageY] = first.get_transformed_position();
+        const [, freeY] = findLabel(box, /free of/).get_transformed_position();
+        expectTrue('the messages are above the free space row', messageY < freeY);
+        expectTrue(`the menu stays narrow: it is ${box.width} px wide`, box.width < 480);
+        await shot(driver, 'menu-messages', ind().menu.actor);
+
+        await clickButton(driver, first, 'Close the message');
+        expect('messages after the close', messages(), [target(15), target(5), target(10), target(25)]);
+        expect('the menu stays open', ind().menu.isOpen, true);
+    }],
+
+    ['a change of the target during a long clean shows the refusal in the menu', async driver => {
         writeFile(`${FAKE}/busy`, '');
-        const before = new Set(notifications());
         const box = await openMenu(driver);
         await clickButton(driver, box, 'Change');
         await clickButton(driver, box, '20%');
         await waitForCall('config set target_free_percent 20');
-        const fresh = notifications().filter(notification => !before.has(notification));
-        expect('notifications', fresh.map(n => [n.title, n.body]), [['harava config failed',
+        expect('messages', messages(), [['error',
             'harava config set target_free_percent 20: another harava run is active']]);
         expect('the target stays', JSON.parse(readFile(`${FAKE}/config.json`)).target_free_percent, 15);
         findLabel(box, 'Keep 15% free · 300 GB');
@@ -599,8 +657,7 @@ const TESTS = [
         expect('actions', actions(), ['config set target_free_percent 10', 'config set target_free_percent 15']);
     }],
 
-    ['below the target: orange text, one scan and one notification', async () => {
-        const before = new Set(notifications());
+    ['below the target: orange text, one scan, one message, and a dot until the menu opens', async driver => {
         setScenario('below-target');
         await ind().refresh();
         await waitForCall('scan');
@@ -609,11 +666,17 @@ const TESTS = [
         expect('text', panelLabel().text, '12%');
         expect('level classes', levelClasses(panelLabel()), ['harava-warning']);
         expect('scans', calls().filter(line => line === 'scan').length, 1);
-        const fresh = notifications().filter(notification => !before.has(notification));
-        expect('notifications', fresh.map(n => [n.title, n.body]), [['harava',
-            '1 new suggested removal, 5.0 GB.\nFree space is 12%, below the target of 15%.']]);
-        fresh[0].activate();
-        await waitFor('the notification opens the menu', () => ind().menu.isOpen);
+        const text = '1 new suggested removal, 5.0 GB.\nFree space is 12%, below the target of 15%.';
+        expect('messages', messages(), [['info', text]]);
+        expectTrue('the dot on the icon', markerShown());
+        await shot(driver, 'panel-marker', ind());
+        const box = await openMenu(driver);
+        findLabel(box, text);
+        expect('the menu is open: no dot on the icon', markerShown(), false);
+        await shot(driver, 'menu-message', ind().menu.actor);
+        closeMenu();
+        await sleep(300);
+        expect('the message stays, and the dot does not come back', [messages().length, markerShown()], [1, false]);
     }],
 
     ['below the target: the status card offers Clean now', async driver => {
@@ -666,6 +729,7 @@ const TESTS = [
         findLabel(box, /^Paused until \d\d:\d\d$|^Paused until \w{3} \d+ \d\d:\d\d$/);
         await clickButton(driver, box, 'Resume');
         await waitForCall('resume');
+        expect('messages', messages(), [['done', 'The automatic removal is on again.']]);
         setScenario('paused-forever');
         await ind().refresh();
         box = await openMenu(driver);
@@ -681,6 +745,7 @@ const TESTS = [
         await clickButton(driver, box, 'Until tomorrow');
         await waitForCall('pause until-tomorrow');
         expect('actions', actions(), ['pause until-tomorrow']);
+        expect('messages', messages(), [['done', 'The automatic removal is paused until tomorrow.']]);
     }],
 
     ['Pause for 1 hour and until I resume', async driver => {
@@ -691,6 +756,10 @@ const TESTS = [
             await waitForCall(`pause ${duration}`);
         }
         expect('actions', actions(), ['pause 1h', 'pause forever']);
+        expect('messages, the newest first', messages(), [
+            ['done', 'The automatic removal is paused until you resume it.'],
+            ['done', 'The automatic removal is paused for 1 hour.'],
+        ]);
     }],
 
     ['the dry run card lists the plan, and Remove these approves that plan', async driver => {
@@ -712,6 +781,8 @@ const TESTS = [
         await choose(driver, dialog, 'Remove 18 GB');
         await waitForCall(`approve --plan ${PLAN}`);
         expect('actions', actions(), ['pending --json', `approve --plan ${PLAN}`]);
+        expect('messages', messages(), [['done', 'The removal of the dry run list is done.']]);
+        expectTrue('the dialog closed the menu: a dot on the icon', markerShown());
     }],
 
     ['Remove and turn on automatic removal approves with --apply', async driver => {
@@ -722,24 +793,27 @@ const TESTS = [
         await choose(driver, await waitForDialog('the confirmation'), 'Remove 18 GB');
         await waitForCall(`approve --plan ${PLAN} --apply`);
         expect('actions', actions(), ['pending --json', `approve --plan ${PLAN} --apply`]);
+        expect('messages', messages(), [['done', 'The removal of the dry run list is done. ' +
+            'The mode is apply now: the automatic removal is on.']]);
     }],
 
-    ['a plan that a new dry run replaced is refused, with a notification', async driver => {
+    ['a plan that a new dry run replaced is refused, with a message in the menu', async driver => {
         setScenario('dry-run');
-        const before = new Set(notifications());
-        const box = await openMenu(driver);
+        let box = await openMenu(driver);
         await clickText(driver, box, 'Dry run: 2 items, 18 GB would be removed');
         const dialog = await waitForDialog('the dry run list');
         writeFile(`${FAKE}/plan_id`, 'feedfacecafebeef');
         await choose(driver, dialog, 'Remove these');
         await choose(driver, await waitForDialog('the confirmation'), 'Remove 18 GB');
         await waitForCall(`approve --plan ${PLAN}`);
-        const fresh = await waitFor('a notification', () => {
-            const list = notifications().filter(notification => !before.has(notification));
-            return list.length > 0 ? list : null;
-        });
-        expect('notification title', fresh.map(n => n.title), ['harava approve failed']);
-        expectTrue('the message of harava', fresh[0].body.includes('the pending plan is feedfacecafebeef'));
+        const [[kind, text]] = await waitFor('a message', () => messages().length > 0 ? messages() : null);
+        expect('kind', kind, 'error');
+        expectTrue(`the message of harava: ${text}`, text.startsWith(`harava approve --plan ${PLAN}: ` +
+            'the pending plan is feedfacecafebeef'));
+        expectTrue('the menu is closed: a dot on the icon', markerShown());
+        box = await openMenu(driver);
+        findLabel(box, text);
+        expect('the menu is open: no dot on the icon', markerShown(), false);
     }],
 
     ['a dry run list with no plan ID offers no approval', async driver => {
@@ -761,12 +835,11 @@ const TESTS = [
     ['a dry run with no plan tells that the list is empty', async driver => {
         setScenario('dry-run');
         writeFile(`${FAKE}/plan_id`, 'null');
-        const before = new Set(notifications());
         const box = await openMenu(driver);
         await clickText(driver, box, 'Dry run: 2 items, 18 GB would be removed');
         await waitForCall('pending --json');
-        const fresh = notifications().filter(notification => !before.has(notification));
-        expect('notifications', fresh.map(n => [n.title, n.body]), [['harava', 'The dry run list is empty.']]);
+        expect('messages', messages(), [['info', 'The dry run list is empty.']]);
+        expectTrue('the menu is closed: a dot on the icon', markerShown());
         expect('dialogs', dialogs().length, 0);
         expect('actions', actions(), ['pending --json']);
     }],
@@ -794,6 +867,8 @@ const TESTS = [
         await choose(driver, dialog, 'Add');
         await waitForCall('root add --policy suggest-only -- /home/user/.cache');
         expect('actions', actions(), ['root add --policy suggest-only -- /home/user/.cache']);
+        expect('messages', messages(), [['done',
+            '/home/user/.cache is a cleaning path now, with the policy suggest-only.']]);
     }],
 
     ['More, Scan now runs a scan', async driver => {
@@ -803,8 +878,11 @@ const TESTS = [
         await waitForCall('scan');
         expect('actions', actions(), ['scan']);
         expect('the menu closes', ind().menu.isOpen, false);
+        expect('messages', messages(), [['done', 'The scan is done. Nothing was removed.']]);
+        expectTrue('the menu is closed: a dot on the icon', markerShown());
         await openMenu(driver);
         expect('the More rows are closed again', isShown(box, isLabel('About')), false);
+        expect('the menu is open: no dot on the icon', markerShown(), false);
     }],
 
     ['More, About shows the versions', async driver => {
@@ -926,19 +1004,22 @@ const TESTS = [
         await choose(driver, await waitForDialog('about'), 'Close');
     }],
 
-    ['disable closes an open dialog and removes the notifications', async driver => {
+    ['disable closes an open dialog, and after enable the menu has no message', async driver => {
         setScenario('below-target');
         await ind().refresh();
         await waitForCall('scan');
-        expectTrue('a notification', notifications().length > 0);
+        expect('messages', messages().length, 1);
         const box = await openMenu(driver);
         await clickButton(driver, box, 'More');
         await clickText(driver, box, 'About');
         await waitForDialog('about');
         await setEnabled(false);
         await waitFor('no dialog', () => dialogs().length === 0, 3000);
-        expect('notifications', notifications().length, 0);
         await setEnabled(true);
+        await waitFor('the status', () => ind() && panelLabel().text === '12%');
+        await quiet();
+        expect('the first status is the base line: no message', messages(), []);
+        expect('no dot on the icon', markerShown(), false);
     }],
 ];
 

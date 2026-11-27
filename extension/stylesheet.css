@@ -11,6 +11,14 @@
   margin-left: 2px;
 }
 
+/* The dot on the icon: the menu has a message that the person did not see. */
+.harava-panel-marker {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background-color: #62a0ea;
+}
+
 .harava-menu {
   min-width: 400px;
 }
@@ -146,6 +154,24 @@
 .harava-error-text {
   color: #f66151;
   max-width: 368px;
+}
+
+/* The icon, the time and the close button take the rest of the width. */
+.harava-message-text {
+  max-width: 270px;
+}
+
+.harava-message-time {
+  font-size: 0.85em;
+  color: #c0bfbc;
+}
+
+.harava-message-error .harava-message-icon {
+  color: #f66151;
+}
+
+.harava-message-done .harava-message-icon {
+  color: #8ff0a4;
 }
 
 .harava-clean-button {

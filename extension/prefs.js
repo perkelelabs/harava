@@ -343,7 +343,7 @@ class PreferencesController {
         const space = new Adw.PreferencesGroup({
             title: 'Free space',
             description: 'The target changes only the color in the top bar, the status ' +
-                'card and the notifications. The removal rules stay the same.',
+                'card and the messages in the menu. The removal rules stay the same.',
         });
         space.add(this._spinRow('Free space target in percent', null,
             config.target_free_percent, 1, 90, value => this._set('target_free_percent', value)));

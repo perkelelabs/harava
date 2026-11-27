@@ -9,7 +9,7 @@ import St from 'gi://St';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {
-    classLabel, formatAgeDays, formatAgo, formatBytes, tildePath,
+    classLabel, formatAgeDays, formatAgo, formatBytes, formatClock, tildePath,
 } from './format.js';
 
 const HOME = GLib.get_home_dir();
@@ -229,6 +229,29 @@ export function usageRow(entry, on) {
     }
     const item = staticItem('harava-row');
     item.add_child(box);
+    return item;
+}
+
+const MESSAGE_ICONS = {
+    info: 'dialog-information-symbolic',
+    done: 'object-select-symbolic',
+    error: 'dialog-error-symbolic',
+};
+
+// One message of the menu: an icon for its kind, the text, the time and a
+// close button that calls onClose.
+export function messageRow(message, now, onClose) {
+    const icon = new St.Icon({
+        icon_name: MESSAGE_ICONS[message.kind],
+        style_class: 'popup-menu-icon harava-message-icon',
+    });
+    const item = staticItem(`harava-message harava-message-${message.kind}`);
+    item.add_child(hbox('harava-row-line', [
+        icon,
+        wrap(label(message.text, 'harava-message-text', {x_expand: true})),
+        label(formatClock(message.time, now), 'harava-message-time'),
+        iconButton('window-close-symbolic', 'Close the message', onClose),
+    ]));
     return item;
 }
 
