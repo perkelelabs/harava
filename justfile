@@ -62,8 +62,9 @@ ext-pack:
 ext-test only="": ext-unit ext-pack
     extension/test/run-shell-test.sh target/harava@repo.pet.zip "{{only}}"
 
-# Install the package to DIR, normally ~/.local/share/gnome-shell/extensions.
-ext-install dir: ext-pack
+# Install the extension to DIR, by default $XDG_DATA_HOME/gnome-shell/extensions. It does not enable it.
+ext-install dir=(data_directory() / "gnome-shell/extensions"): ext-pack
     rm -rf "{{dir}}/harava@repo.pet"
     mkdir -p "{{dir}}/harava@repo.pet"
     unzip -q target/harava@repo.pet.zip -d "{{dir}}/harava@repo.pet"
+    @echo "Log out and log in, then run: gnome-extensions enable harava@repo.pet"

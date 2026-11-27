@@ -25,7 +25,7 @@ Run `just` to list the recipes.
 | `just ext-unit` | Run the unit tests of the extension helpers. Needs `gjs`, not GNOME Shell. |
 | `just ext-pack` | Make the extension package `target/harava@repo.pet.zip`, with no test files. |
 | `just ext-test` | Run the extension tests in an isolated headless GNOME Shell. |
-| `just ext-install <dir>` | Install the extension package to a directory, normally `~/.local/share/gnome-shell/extensions`. |
+| `just ext-install [dir]` | Install the GNOME Shell extension to `$XDG_DATA_HOME/gnome-shell/extensions`, or to `~/.local/share/gnome-shell/extensions` when `XDG_DATA_HOME` is not set. GNOME Shell looks for the extensions of the user there. For development, give a different directory as the argument. It does not enable the extension. |
 
 The CI workflow `.github/workflows/ci.yml` runs `just fmt-check`, `just lint` and `just test`. The GNOME Shell extension and its tests are in [extension.md](extension.md).
 

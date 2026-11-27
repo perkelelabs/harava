@@ -10,10 +10,10 @@ The extension supports GNOME Shell 46.
 2. Install the extension:
 
    ```sh
-   just ext-install ~/.local/share/gnome-shell/extensions
+   just ext-install
    ```
 
-   `just ext-pack` makes the package `target/harava@repo.pet.zip`, with no test files.
+   The recipe installs the extension to `$XDG_DATA_HOME/gnome-shell/extensions`, or to `~/.local/share/gnome-shell/extensions` when `XDG_DATA_HOME` is not set. `just ext-install <dir>` installs it to a different directory. `just ext-pack` makes the package `target/harava@repo.pet.zip`, with no test files.
 3. Log out and log in. On Wayland, GNOME Shell loads a new extension only at the start of a session.
 4. Enable the extension: `gnome-extensions enable harava@repo.pet`.
 
