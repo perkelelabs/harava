@@ -296,6 +296,14 @@ function markerShown() {
     return isShown(ind(), actor => actor.has_style_class_name?.('harava-panel-marker'));
 }
 
+// The extension sends no desktop notifications (docs/extension.md): GNOME
+// Shell has no source and no notification of harava.
+function haravaNotificationSources() {
+    return Main.messageTray.getSources().filter(source => source.title === 'harava' ||
+        source.notifications.some(notification =>
+            /harava/.test(`${notification.title} ${notification.body}`)));
+}
+
 function prefsWindow() {
     return global.get_window_actors().map(actor => actor.meta_window)
         .find(window => window.get_title() === 'harava') ?? null;
@@ -363,6 +371,8 @@ async function tearDown() {
         window.delete(global.get_current_time());
         await waitFor('the preferences window closes', () => prefsWindow() === null);
     }
+    expect('the notification sources of harava',
+        haravaNotificationSources().map(source => source.title), []);
 }
 
 const TESTS = [
