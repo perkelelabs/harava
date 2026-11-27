@@ -6,7 +6,7 @@ Type=oneshot
 ExecStart=%h/.local/bin/harava clean
 # The user manager has a short PATH. harava needs git, gh, go and podman, and
 # without them it removes less (see docs/building.md).
-Environment=PATH=%h/.local/bin:%h/go/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=%h/.local/bin:%h/go/bin:%h/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
 # A cleaner must not slow down the work of the user.
 Nice=19
 CPUSchedulingPolicy=idle
