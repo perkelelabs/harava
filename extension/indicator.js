@@ -8,6 +8,7 @@ import GObject from 'gi://GObject';
 import St from 'gi://St';
 
 import * as Animation from 'resource:///org/gnome/shell/ui/animation.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
@@ -91,6 +92,7 @@ class HaravaIndicator extends PanelMenu.Button {
         this.menu.box.add_style_class_name('harava-menu');
         this._buildHeader();
         this._buildStatusSection();
+        this._buildContextMenu();
 
         this.menu.connect('open-state-changed', (_menu, open) => {
             if (open) {
@@ -120,7 +122,10 @@ class HaravaIndicator extends PanelMenu.Button {
     _onDestroy() {
         this._cancellable.cancel();
         GLib.source_remove(this._timeoutId);
+        if (this._quitId)
+            GLib.source_remove(this._quitId);
         this._dbus.unexport();
+        this._contextMenu.destroy();
         super._onDestroy();
     }
 
@@ -266,6 +271,51 @@ class HaravaIndicator extends PanelMenu.Button {
             ([text, duration, done]) => button(text, () => this._pause(duration, done)))));
         this._pauseChoices.visible = false;
         section.addMenuItem(this._pauseChoices);
+    }
+
+    // The menu of the secondary button. It has its own manager: the manager of
+    // the panel finds one menu for each button, and would open this one when
+    // the pointer comes from the open menu of a different button.
+    _buildContextMenu() {
+        const menu = new PopupMenu.PopupMenu(this, 0.5, St.Side.TOP);
+        menu.actor.add_style_class_name('panel-menu');
+        menu.actor.hide();
+        Main.uiGroup.add_child(menu.actor);
+        this._contextMenu = menu;
+        this._contextMenuManager = new PopupMenu.PopupMenuManager(this);
+        this._contextMenuManager.addMenu(menu);
+        menu.connect('open-state-changed', (_menu, open) => {
+            if (open)
+                this.add_style_pseudo_class('active');
+            else
+                this.remove_style_pseudo_class('active');
+        });
+
+        this._contextScanItem = menu.addAction('Scan again', () => this._scan());
+        menu.addAction('Settings', () => this._extension.openPreferences());
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        menu.addAction('Quit', () => this._quit());
+    }
+
+    vfunc_event(event) {
+        if (event.type() === Clutter.EventType.BUTTON_PRESS &&
+            event.get_button() === Clutter.BUTTON_SECONDARY) {
+            this._contextMenu.toggle();
+            return Clutter.EVENT_STOP;
+        }
+        return super.vfunc_event(event);
+    }
+
+    // The same as a disable in the Extensions application: the icon stays away
+    // until the person enables the extension again. The timer of harava is not
+    // a part of the extension. The disable destroys the menu, thus it waits for
+    // the end of the click.
+    _quit() {
+        this._quitId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._quitId = 0;
+            Main.extensionManager.disableExtension(this._extension.uuid);
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     // Reads `harava status` and shows it. A call during a read makes one more
@@ -516,6 +566,7 @@ class HaravaIndicator extends PanelMenu.Button {
         this._scanning = scanning;
         this._mainButton.reactive = !scanning;
         this._scanAgainButton.reactive = !scanning;
+        this._contextScanItem.setSensitive(!scanning);
         if (scanning) {
             this._mainLabel.text = 'Scanning';
             this._spinner.play();

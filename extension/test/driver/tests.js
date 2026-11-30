@@ -169,7 +169,7 @@ function levelClasses(actor) {
 }
 
 // A click with the virtual pointer in the middle of the widget.
-async function click(driver, actor, what) {
+async function click(driver, actor, what, mouseButton = Clutter.BUTTON_PRIMARY) {
     for (let parent = actor.get_parent(); parent; parent = parent.get_parent()) {
         if (parent instanceof St.ScrollView) {
             ensureActorVisibleInScrollView(parent, actor);
@@ -186,12 +186,28 @@ async function click(driver, actor, what) {
         throw new Error(`${what}: the point ${px},${py} is on ${describe(target)}, not on ${describe(actor)}`);
     driver.pointer.notify_absolute_motion(GLib.get_monotonic_time(), px, py);
     await sleep(40);
-    driver.pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY,
+    driver.pointer.notify_button(GLib.get_monotonic_time(), mouseButton,
         Clutter.ButtonState.PRESSED);
     await sleep(40);
-    driver.pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY,
+    driver.pointer.notify_button(GLib.get_monotonic_time(), mouseButton,
         Clutter.ButtonState.RELEASED);
     await sleep(250);
+}
+
+// Moves the pointer to the middle of the widget in small steps, so that GNOME
+// Shell sees the hover.
+async function movePointer(driver, actor) {
+    const [startX, startY] = global.get_pointer();
+    const [x, y] = actor.get_transformed_position();
+    const [width, height] = actor.get_transformed_size();
+    const steps = 20;
+    for (let step = 1; step <= steps; step++) {
+        driver.pointer.notify_absolute_motion(GLib.get_monotonic_time(),
+            Math.round(startX + (x + width / 2 - startX) * step / steps),
+            Math.round(startY + (y + height / 2 - startY) * step / steps));
+        await sleep(30);
+    }
+    await sleep(400);
 }
 
 // A click on a text: on the reactive widget that holds it.
@@ -213,10 +229,20 @@ async function openMenu(driver) {
     return indicator.menu.box;
 }
 
+// The menu of the secondary button.
+async function openContextMenu(driver) {
+    const indicator = ind();
+    await click(driver, indicator, 'the top bar button', Clutter.BUTTON_SECONDARY);
+    await waitFor('the context menu opens', () => indicator._contextMenu.isOpen);
+    return indicator._contextMenu.box;
+}
+
 function closeMenu() {
     const indicator = ind();
-    if (indicator?.menu.isOpen)
-        indicator.menu.close();
+    for (const menu of [indicator?.menu, indicator?._contextMenu]) {
+        if (menu?.isOpen)
+            menu.close();
+    }
 }
 
 // The messages of the menu, the newest first: [kind, text]. The rows exist
@@ -908,6 +934,66 @@ const TESTS = [
         const actor = window.get_compositor_private();
         await shot(driver, 'prefs-window', actor);
         expect('menu closed', ind().menu.isOpen, false);
+    }],
+
+    ['the secondary button opens a menu with Scan again, Settings and Quit', async driver => {
+        const box = await openContextMenu(driver);
+        expect('the items', shownTexts(box).map(actor => actor.text), ['Scan again', 'Settings', 'Quit']);
+        expect('the other menu is closed', ind().menu.isOpen, false);
+        expectTrue('the top bar button is active', ind().has_style_pseudo_class('active'));
+        await shot(driver, 'context-menu', ind()._contextMenu.actor);
+        await clickText(driver, box, 'Scan again');
+        await waitForCall('clean --dry-run');
+        expect('the context menu closes', ind()._contextMenu.isOpen, false);
+        expect('the top bar button is not active', ind().has_style_pseudo_class('active'), false);
+        expect('actions', actions(), ['clean --dry-run']);
+    }],
+
+    ['a pointer that comes from the menu of a different button opens the menu, not the context menu', async driver => {
+        const other = Main.panel.statusArea.dateMenu;
+        await openMenu(driver);
+        for (const [button, open] of [[other, [false, false, true]], [ind(), [true, false, false]]]) {
+            await movePointer(driver, button);
+            expect('the open menus', [ind().menu, ind()._contextMenu, other.menu].map(menu => menu.isOpen), open);
+        }
+        closeMenu();
+        await sleep(300);
+        await openContextMenu(driver);
+        await movePointer(driver, other);
+        await movePointer(driver, ind());
+        expect('only the context menu is open', [ind().menu.isOpen, ind()._contextMenu.isOpen], [false, true]);
+    }],
+
+    ['Scan again of the context menu does not start a second scan', async driver => {
+        const first = await openContextMenu(driver);
+        await clickText(driver, first, 'Scan again');
+        await waitFor('the call clean --dry-run', () => calls().includes('clean --dry-run'));
+        const box = await openContextMenu(driver);
+        expect('the item is not sensitive', find(box, 'the scan item', actor =>
+            actor.has_style_class_name?.('popup-menu-item')).reactive, false);
+        closeMenu();
+        await waitFor('the end of the scan', () => !ind()._scanning, 6000);
+        await quiet();
+        expect('actions', actions(), ['clean --dry-run']);
+        expect('messages', messages(), [['done', 'The scan is done. Nothing was removed.']]);
+        expectTrue('the dot on the icon', markerShown());
+        findLabel(await openContextMenu(driver), 'Scan again');
+    }],
+
+    ['Settings of the context menu opens the preferences window', async driver => {
+        await clickText(driver, await openContextMenu(driver), 'Settings');
+        await waitFor('the preferences window', () => prefsWindow(), 30000, 200);
+        expect('the context menu closes', ind()._contextMenu.isOpen, false);
+        await sleep(1000);
+    }],
+
+    ['Quit of the context menu disables the extension, and enable adds it again', async driver => {
+        await clickText(driver, await openContextMenu(driver), 'Quit');
+        await waitFor('the extension is off', () => extensionState() === ExtensionState.INACTIVE);
+        expect('no indicator', ind(), null);
+        expect('actions', actions(), []);
+        await setEnabled(true);
+        await waitFor('the status', () => ind() && panelLabel().text === '31%');
     }],
 
     ['disable removes the indicator, and enable adds it again', async () => {
