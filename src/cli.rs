@@ -27,8 +27,9 @@ pub enum Command {
     /// Classify all items, and write the suggestions and the usage summary.
     /// Removes nothing.
     Scan,
-    /// Make the removal plan and execute it. In dry-run mode, store the plan
-    /// as pending and remove nothing. During a pause, remove nothing.
+    /// Make the removal plan and execute it. In dry-run mode or with
+    /// --dry-run, store the plan as pending and remove nothing. During a
+    /// pause, remove nothing, and store the plan only with --dry-run.
     Clean(CleanArgs),
     /// Show the pending plan of the last dry run and its plan ID.
     Pending(JsonArgs),

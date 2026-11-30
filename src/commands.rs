@@ -158,8 +158,8 @@ pub fn scan(ctx: &Context, out: &mut dyn Write) -> anyhow::Result<()> {
 /// `clean [--dry-run]`: makes the plan and executes it. In mode `dry-run` or
 /// with `--dry-run`, the removers only do their checks, and the plan goes
 /// to `pending.json`. During a pause, it removes nothing and does not
-/// change the pending plan. It also saves the suggestions and the usage
-/// summary, as `scan` does.
+/// change the pending plan, but `--dry-run` does: a person asks for the list.
+/// It also saves the suggestions and the usage summary, as `scan` does.
 pub fn clean(ctx: &Context, args: &CleanArgs, out: &mut dyn Write) -> anyhow::Result<()> {
     let lock = RunLock::acquire(&ctx.paths)?;
     let config = Config::load(&ctx.paths)?;
@@ -170,7 +170,9 @@ pub fn clean(ctx: &Context, args: &CleanArgs, out: &mut dyn Write) -> anyhow::Re
     let planned_bytes = scan.plan.bytes();
     let planned_count = scan.plan.entries.len();
 
-    if let Some(pause) = state::load_pause(&ctx.paths, ctx.now)? {
+    if let Some(pause) = state::load_pause(&ctx.paths, ctx.now)?
+        && !args.dry_run
+    {
         save_scan(ctx, scan.suggestions, planned_bytes, &usage)?;
         let until = match pause.until() {
             Some(until) => format!("until {}", ctx.local(until)),
@@ -271,7 +273,7 @@ pub fn clean(ctx: &Context, args: &CleanArgs, out: &mut dyn Write) -> anyhow::Re
 pub fn approve(ctx: &Context, args: &ApproveArgs, out: &mut dyn Write) -> anyhow::Result<()> {
     let lock = RunLock::acquire(&ctx.paths)?;
     let plan = state::load_pending(&ctx.paths)?
-        .context("there is no pending plan: in dry-run mode, harava clean makes one")?;
+        .context("there is no pending plan: harava clean --dry-run makes one")?;
     let id = plan.id();
     ensure!(
         args.plan == id,
@@ -675,10 +677,7 @@ pub fn pending(ctx: &Context, args: &JsonArgs, out: &mut dyn Write) -> anyhow::R
         return write_json(out, &report);
     }
     let Some(plan) = plan else {
-        writeln!(
-            out,
-            "No pending plan. In dry-run mode, harava clean makes one."
-        )?;
+        writeln!(out, "No pending plan. harava clean --dry-run makes one.")?;
         return Ok(());
     };
     writeln!(

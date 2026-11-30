@@ -21,7 +21,7 @@ use serde_json::json;
 use super::*;
 use crate::commands::{self, Context};
 use crate::fsops::MountTable;
-use crate::model::{Mode, Reason, Subject, Trigger, UsageKind};
+use crate::model::{DiskState, Mode, Reason, Subject, Trigger, UsageKind};
 use crate::paths::Paths;
 use crate::podman::fake::{self, FakePodman};
 use crate::report::{PendingReport, Status};
@@ -1042,6 +1042,38 @@ fn approve_only_keeps_an_entry_that_it_skips_and_a_dry_run_changes_nothing() {
     assert!(output.starts_with("Skipped ~/tmp/tmpaaaaaaaa"), "{output}");
     assert!(w.exists("tmp/tmpaaaaaaaa/x"));
     assert_eq!(w.pending().plan_id, Some(plan_id));
+}
+
+#[test]
+fn an_explicit_dry_run_makes_the_list_in_the_two_modes_also_during_a_pause() {
+    for mode in ["dry-run", "apply"] {
+        let w = World::new();
+        w.run(&format!("harava config set mode {mode}")).unwrap();
+        w.run("harava pause forever").unwrap();
+        w.file("tmp/tmpaaaaaaaa/x", b"x");
+        w.run("harava clean").unwrap();
+        assert_eq!(w.pending().count, 0, "{mode}: the timer makes no list");
+
+        let output = w.run("harava clean --dry-run").unwrap();
+        assert!(output.contains("Nothing was removed"), "{mode}: {output}");
+        let pending = w.pending();
+        assert_eq!(pending.count, 2, "{mode}");
+        assert_eq!(w.status().reclaimable_bytes, pending.bytes, "{mode}");
+        assert!(w.history().iter().all(|line| line.dry_run), "{mode}");
+
+        // The timer does not change the list, and an item that is new after
+        // the list stays.
+        w.file("tmp/tmpbbbbbbbb/x", b"x");
+        w.run("harava clean").unwrap();
+        assert_eq!(w.pending().plan_id, pending.plan_id, "{mode}");
+        assert!(w.exists("tmp/tmpaaaaaaaa/x"), "{mode}");
+        assert!(!w.log("go.log").contains("clean -cache"), "{mode}");
+        let plan_id = pending.plan_id.unwrap();
+        w.run(&format!("harava approve --plan {plan_id}")).unwrap();
+        assert!(!w.exists("tmp/tmpaaaaaaaa"), "{mode}");
+        assert!(w.exists("tmp/tmpbbbbbbbb/x"), "{mode}");
+        assert_eq!(w.status().state, DiskState::Paused, "{mode}");
+    }
 }
 
 #[test]

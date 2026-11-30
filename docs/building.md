@@ -35,13 +35,13 @@ The CI workflow `.github/workflows/ci.yml` runs `just fmt-check`, `just lint` an
 1. `just install`. The binary goes to `~/.local/bin/harava`, and the units `harava.service` and `harava.timer` go to `~/.config/systemd/user/`. The service runs `harava clean` with a low CPU and IO priority. It sets `PATH` to `~/.local/bin`, `~/go/bin`, `~/.linuxbrew/bin`, `/home/linuxbrew/.linuxbrew/bin`, `/usr/local/go/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`, because the systemd user manager gives a short `PATH`. The two Homebrew directories are before the system directories, as `brew shellenv` puts them in a shell. `/home/linuxbrew/.linuxbrew` is the default prefix of Homebrew on Linux, and `~/.linuxbrew` is a custom prefix in the home directory. When `gh`, `go` or `podman` is in another directory, add the directory to the `Environment=PATH=` line of the unit. Each run writes a note for a tool that it does not find: without `gh` no worktree is removed automatically, without `go` the Go build cache is not cleaned, and without `podman` no container item is examined.
 2. Optional: add your cleaning paths. The default root is `~/tmp`. For example `harava root add ~/src/worktrees --policy worktrees`. See [config.md](config.md).
 3. `just enable-timer`. The timer runs `harava clean` one time each day. When the computer was off at that time, the timer runs it at the next start (`Persistent=true`).
-4. The default mode is `dry-run`. Thus the first `clean` removes nothing: it writes the list of what it would remove to the pending plan. Run `harava clean` to make the list at once.
+4. The default mode is `dry-run`. Thus the first `clean` removes nothing: it writes the list of what it would remove to the pending plan. Run `harava clean --dry-run` to make the list at once.
 5. `harava pending` shows the list, with the class and the reason of each item, and the plan ID.
 6. `harava approve --plan <PLAN_ID>` removes the items of the list. harava examines each item again before the removal, and skips an item that changed. The items that harava skipped or could not remove stay in the list. When the list changed after you read it, because of a later dry run or an earlier approval, harava refuses the approval: run `harava pending` again. The plan ID is different then.
 7. `harava approve --plan <PLAN_ID> --apply` also changes the mode to `apply`. Then the timer removes the proven items with no question. `harava config set mode dry-run` turns the automatic removal off again.
 8. Install the GNOME Shell extension for the top bar menu: see [extension.md](extension.md).
 
-`harava pause 1h`, `harava pause until-tomorrow` and `harava pause forever` stop the automatic removal for a time. `harava resume` ends the pause.
+`harava pause 1h`, `harava pause until-tomorrow` and `harava pause forever` stop the automatic removal for a time. During a pause, the timer does not change the list, but `harava clean --dry-run` makes a new one, and `harava approve` removes. `harava resume` ends the pause.
 
 ## Tests
 
