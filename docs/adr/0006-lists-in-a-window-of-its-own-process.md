@@ -1,6 +1,6 @@
 # The lists are in a window of its own process, the menu is a summary
 
-Status: accepted. Extends ADR-0001.
+Status: accepted. Extends ADR-0001. ADR 0007 adds the removal from the list and renames the dry run list to the removal list.
 
 A GNOME Shell menu holds the input grab, so it closes when a person clicks outside it, and a person cannot move it. A decision about a long list needs other windows at the same time, for example the file manager. Thus the suggestions, the dry run list, "Where is the rest?" and the history are in a GTK window (`extension/window/`), and the menu shows only the state and opens the window.
 

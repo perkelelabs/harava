@@ -20,7 +20,7 @@ A key is a dotted path. A number selects an item of a list (`roots.0.policy`). T
 
 | Key | Default | Meaning |
 |---|---|---|
-| `mode` | `"dry-run"` | `dry-run`: the automatic removal (`clean`, the timer) lists what it would remove and removes nothing. `apply`: the automatic removal removes. `remove` and `approve` remove in all modes. |
+| `mode` | `"dry-run"` | `dry-run`: the automatic removal (`clean`, the timer) makes the removal list and removes nothing. `apply`: `clean`, and thus the timer, makes its own list and removes it with no question. `clean --dry-run` makes the list and removes nothing in the two modes. `remove` and `approve` remove in the two modes, and the buttons of the menu and the window work in the same way (ADR 0007). The preferences window calls the values "Off (dry run)" and "On (apply)". |
 | `roots` | `[{"path": "~/tmp", "policy": "all", "build_output_age_days": null}]` | The directories whose top-level items harava examines. See "Roots". |
 | `age_days` | see "Age limits" | Age limits in days. |
 | `unknown_size_limit` | `"100M"` | An unknown item of this size or more is a "large unknown" suggestion. |
