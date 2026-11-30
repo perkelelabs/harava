@@ -939,6 +939,107 @@ fn a_podman_that_is_not_installed_allows_the_removals_of_trees() {
     assert!(output.contains("Dry run: 2 items"), "{output}");
 }
 
+/// The pending plan of two temporary directories and the Go build cache,
+/// and the ID of an entry from the end of its path.
+fn plan_of_three(w: &World) -> impl Fn(&str) -> String {
+    w.file("tmp/tmpaaaaaaaa/x", b"x")
+        .file("tmp/tmpbbbbbbbb/x", b"x");
+    w.run("harava clean").unwrap();
+    let pending = w.pending();
+    assert_eq!(pending.entries.len(), 3, "{:#?}", pending.entries);
+    move |name| {
+        let entry = pending
+            .entries
+            .iter()
+            .find(|entry| entry.subject.path.as_ref().unwrap().ends_with(name))
+            .unwrap();
+        entry.subject.id.to_string()
+    }
+}
+
+#[test]
+fn approve_only_removes_the_selected_entry_and_keeps_the_rest_of_the_plan() {
+    let w = World::new();
+    let id = plan_of_three(&w);
+    let plan_id = w.pending().plan_id.unwrap();
+
+    let only = format!(
+        "harava approve --plan {plan_id} --only {}",
+        id("tmpaaaaaaaa")
+    );
+    let output = w.run(&only).unwrap();
+    assert!(output.starts_with("Removed ~/tmp/tmpaaaaaaaa"), "{output}");
+    assert!(!w.exists("tmp/tmpaaaaaaaa"));
+    assert!(w.exists("tmp/tmpbbbbbbbb/x"));
+    assert!(!w.log("go.log").contains("clean -cache"));
+
+    // The rest is a new plan with a new ID, and the mode stays dry-run.
+    let rest = w.pending();
+    assert_eq!(rest.entries.len(), 2);
+    assert_ne!(rest.plan_id.as_deref(), Some(plan_id.as_str()));
+    let status = w.status();
+    assert_eq!((status.pending_count, status.mode), (2, Mode::DryRun));
+    assert_eq!(status.reclaimable_bytes, rest.bytes);
+    let newest = &w.history()[0];
+    assert_eq!((newest.dry_run, newest.trigger), (false, Trigger::Manual));
+    let error = w.run(&only).unwrap_err().to_string();
+    assert!(
+        error.contains("a later dry run replaced the list"),
+        "{error}"
+    );
+
+    let plan_id = rest.plan_id.unwrap();
+    w.run(&format!(
+        "harava approve --plan {plan_id} --only {} --only {}",
+        id("tmpbbbbbbbb"),
+        id("go-build")
+    ))
+    .unwrap();
+    assert!(!w.exists("tmp/tmpbbbbbbbb"));
+    assert!(w.log("go.log").contains("clean -cache"));
+    assert_eq!(w.pending().plan_id, None);
+}
+
+#[test]
+fn approve_only_refuses_an_id_that_is_not_in_the_plan() {
+    let w = World::new();
+    let id = plan_of_three(&w);
+    let plan_id = w.pending().plan_id.unwrap();
+    let error = w
+        .run(&format!(
+            "harava approve --plan {plan_id} --only {} --only 0123456789abcdef",
+            id("tmpaaaaaaaa")
+        ))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("no entry 0123456789abcdef"), "{error}");
+    assert!(w.exists("tmp/tmpaaaaaaaa/x"));
+    assert_eq!(w.pending().plan_id, Some(plan_id));
+}
+
+#[test]
+fn approve_only_keeps_an_entry_that_it_skips_and_a_dry_run_changes_nothing() {
+    let w = World::new();
+    let id = plan_of_three(&w);
+    let plan_id = w.pending().plan_id.unwrap();
+    let only = format!(
+        "harava approve --plan {plan_id} --only {}",
+        id("tmpaaaaaaaa")
+    );
+    let output = w.run(&format!("{only} --dry-run")).unwrap();
+    assert!(
+        output.starts_with("Would remove ~/tmp/tmpaaaaaaaa"),
+        "{output}"
+    );
+    assert!(w.exists("tmp/tmpaaaaaaaa/x"));
+
+    w.file("tmp/tmpaaaaaaaa/.keep", b"");
+    let output = w.run(&only).unwrap();
+    assert!(output.starts_with("Skipped ~/tmp/tmpaaaaaaaa"), "{output}");
+    assert!(w.exists("tmp/tmpaaaaaaaa/x"));
+    assert_eq!(w.pending().plan_id, Some(plan_id));
+}
+
 #[test]
 fn approve_skips_the_entries_whose_rules_changed_after_the_plan() {
     let w = World::new();

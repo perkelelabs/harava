@@ -13,7 +13,8 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {
     crossedBelowTarget, formatAgo, formatBytes, formatClock, formatDay,
-    freePercent, plural, recentTags, scanMessage, spaceLevel, targetBytes,
+    freePercent, plural, recentTags, scanMessage, showAllPage, spaceLevel,
+    targetBytes,
 } from './format.js';
 import {HaravaMissingError, isCancelled, runHarava, runHaravaJson} from './harava.js';
 import {
@@ -204,7 +205,7 @@ class HaravaIndicator extends PanelMenu.Button {
             this._recentDryRunTag = recentTag(true),
             this._recentRemovedTag = recentTag(false),
             spacer(),
-            button('Show all', () => this._openWindow('history'), 'flat'),
+            button('Show all', () => this._openWindow(showAllPage(this._status)), 'flat'),
         ]));
         section.addMenuItem(recentHeader);
         this._recentSection = new PopupMenu.PopupMenuSection();

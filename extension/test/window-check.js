@@ -27,6 +27,7 @@ const GROUP = '3240e10a2d591cd1';
 const MEMBERS = '1a2b3c4d5e6f7081 9e8d7c6b5a4f3021';
 const SCRATCH = '4d3c2b1a09f8e7d6';
 const PLAN = '5e2f8c1a9b7d4630';
+const TEMPORARY = '0d9c8b7a6f5e4d3c';
 const WORKTREES = '0a1b2c3d4e5f6071 1b2c3d4e5f607182';
 
 let failures = 0;
@@ -303,25 +304,45 @@ async function runChecks(app) {
     root = await open('dry-run', 'dry-run');
     expect('the plan shows, the largest first', [shows(root, summary), rowNames(root)],
         [true, ['/home/user/.cache/go-build', '/home/user/tmp/tmpk2j4h1x9']]);
-    click(root, 'Remove these');
+    click(root, 'Remove all');
     await waitForDialog();
     expect('the approval asks', question(), {title: 'Remove 2 items, 18 GB?', buttons: ['Cancel', 'Remove 18 GB']});
     await answer('Cancel');
     await quiet();
     expect('Cancel approves nothing', actions(), []);
-    click(root, 'Remove these');
+    click(root, 'Remove all');
     await waitForDialog();
     await answer('Remove 18 GB');
     await waitForCall(`approve --plan ${PLAN}`);
 
+    // One entry. The plan is new when the command runs.
     await open('dry-run', 'dry-run');
-    click(root, 'Remove and turn on automatic removal');
+    expect('the buttons of a plan entry', buttons(row(root, '/home/user/tmp/tmpk2j4h1x9')).map(buttonText),
+        ['Remove', 'Open']);
+    expect('a plan entry shows its proof', shows(root, 'the name matches tmp followed by 8 characters'), true);
+    click(row(root, '/home/user/tmp/tmpk2j4h1x9'), 'Remove');
+    await waitForDialog();
+    expect('the removal of one entry asks', question(),
+        {title: 'Remove /home/user/tmp/tmpk2j4h1x9, 1.0 GB?', buttons: ['Cancel', 'Remove this item']});
+    await answer('Cancel');
+    await quiet();
+    expect('Cancel removes no entry', actions(), []);
+    click(row(root, '/home/user/tmp/tmpk2j4h1x9'), 'Remove');
+    await waitForDialog();
+    writeFake('plan_id', 'feedfacecafebeef');
+    await answer('Remove this item');
+    await waitForCall(`approve --plan feedfacecafebeef --only ${TEMPORARY}`);
+    expect('only one command', actions(), [`approve --plan feedfacecafebeef --only ${TEMPORARY}`]);
+    expect('the result of harava shows', shows(root, `Skipped ${TEMPORARY}: fake harava`), true);
+
+    await open('dry-run', 'dry-run');
+    click(root, 'Remove all and turn on automatic removal');
     await waitForDialog();
     await answer('Remove 18 GB');
     await waitForCall(`approve --plan ${PLAN} --apply`);
 
     await open('dry-run', 'dry-run');
-    click(root, 'Remove these');
+    click(root, 'Remove all');
     await waitForDialog();
     writeFake('plan_id', 'feedfacecafebeef');
     await current().reload();

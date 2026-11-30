@@ -146,6 +146,14 @@ export function recentTags(entries) {
     return {dryRun, removed: dryRun && entries.some(entry => !entry.dry_run)};
 }
 
+// The page of "Show all". When the recent rows are only a dry run, they are
+// the items of the dry run list, where a person can decide about them.
+export function showAllPage(status) {
+    const isList = status.mode === 'dry-run' && status.pending_count > 0 &&
+        status.recent.every(entry => entry.dry_run);
+    return isList ? 'dry-run' : 'history';
+}
+
 // "Today", "Yesterday", "This week" (since Monday) and "Older", in local
 // time. Only groups with entries, the largest entry first. The sums leave out
 // dry run lines, as the freed sums of `harava status` do.

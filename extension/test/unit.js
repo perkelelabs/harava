@@ -6,10 +6,10 @@ import System from 'system';
 
 import {
     crossedBelowTarget, formatAgeDays, formatAgo, formatBytes, formatClock,
-    freePercent, groupHistory, isBelowTarget, recentTags, scanMessage, spaceLevel,
+    freePercent, groupHistory, isBelowTarget, recentTags, scanMessage, showAllPage, spaceLevel,
     suggestedItems, targetBytes, tildePath,
 } from '../format.js';
-import {approveDialogs, decide, historyRows, itemIds, mergeRows} from '../window/decide.js';
+import {approveDialogs, approveOne, decide, historyRows, itemIds, mergeRows} from '../window/decide.js';
 
 let failures = 0;
 
@@ -173,6 +173,33 @@ check('the approval asks with the size', [approve.question('approve').title, lab
     ['Remove 2 items, 18 GB?', ['Remove 18 GB']]);
 check('a plan with an ID has an approval', approve.canApprove, true);
 check('a plan with no ID has no approval', approveDialogs({...pending, plan_id: undefined}, now).canApprove, false);
+
+const [goCache, temporary] = pending.entries;
+const one = approveOne(temporary, '/home/user');
+check('the approval of one entry asks', [one.question.title, labels(one.question)],
+    ['Remove ~/tmp/tmpk2j4h1x9, 1.0 GB?', ['Remove this item']]);
+check('the approval of one entry', one.command(pending),
+    ['approve', '--plan', pending.plan_id, '--only', temporary.id]);
+check('the approval of one entry in a newer plan', one.command({...pending, plan_id: 'new', entries: [temporary]}),
+    ['approve', '--plan', 'new', '--only', temporary.id]);
+const refused = plan => {
+    try {
+        return one.command(plan);
+    } catch (error) {
+        return error.message;
+    }
+};
+const changed = 'The item changed after the window showed it, thus harava did not remove it.';
+check('an entry that changed is refused', refused({...pending, entries: [goCache, {...temporary, bytes: 1}]}), changed);
+check('an entry that is gone is refused', refused({...pending, entries: [goCache]}), changed);
+check('an entry of a plan with no ID is refused', refused({...pending, plan_id: undefined}), changed);
+check('an entry with no plan is refused', refused({...pending, plan_id: null, entries: []}), changed);
+
+const dryRun = {...base, mode: 'dry-run', pending_count: 2, recent: base.recent.map(e => ({...e, dry_run: true}))};
+check('Show all of a dry run shows its list', showAllPage(dryRun), 'dry-run');
+check('Show all with removals shows the history', showAllPage({...dryRun, recent: base.recent}), 'history');
+check('Show all with no list shows the history', showAllPage({...dryRun, pending_count: 0}), 'history');
+check('Show all in apply mode shows the history', showAllPage({...dryRun, mode: 'apply'}), 'history');
 
 check('the history has a header for each group', historyRows([
     entry(local(2026, 11, 26, 11), 100, true),

@@ -278,22 +278,51 @@ pub fn approve(ctx: &Context, args: &ApproveArgs, out: &mut dyn Write) -> anyhow
          Examine it with harava pending, then approve its ID",
         args.plan
     );
+    for id in &args.only {
+        ensure!(
+            plan.entries
+                .iter()
+                .any(|entry| entry.subject.id.as_str() == id),
+            "the pending plan {} has no entry {id}",
+            args.plan
+        );
+    }
+    let is_selected = |entry: &&PlanEntry| {
+        args.only.is_empty() || args.only.iter().any(|id| entry.subject.id.as_str() == id)
+    };
     let config = Config::load(&ctx.paths)?;
     let engine = Engine::new(ctx, &config, &lock)?;
-    let checked = plan
-        .entries
-        .iter()
-        .map(|planned| match engine.recheck_planned(planned) {
+    let checked = plan.entries.iter().filter(is_selected).map(|planned| {
+        match engine.recheck_planned(planned) {
             // A person approved the list.
             Ok(fresh) => Checked::Execute(PlanEntry {
                 trigger: Trigger::Manual,
                 ..fresh
             }),
             Err(why) => Checked::Skip(planned.clone(), why),
-        });
+        }
+    });
     let summary = engine.execute(checked, args.dry_run);
     if !args.dry_run {
-        state::clear_pending(&ctx.paths)?;
+        let removed: HashSet<&ItemId> = summary
+            .removed()
+            .map(|(entry, _)| &entry.subject.id)
+            .collect();
+        let rest = Plan {
+            created: plan.created,
+            entries: plan
+                .entries
+                .iter()
+                .filter(|entry| !removed.contains(&entry.subject.id))
+                .cloned()
+                .collect(),
+        };
+        // With `--only`, a person did not decide about the rest of the plan.
+        if args.only.is_empty() || rest.entries.is_empty() {
+            state::clear_pending(&ctx.paths)?;
+        } else {
+            state::save_pending(&ctx.paths, &rest)?;
+        }
         let removed_bytes = summary
             .removed()
             .map(|(entry, _)| entry.subject.bytes)

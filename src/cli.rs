@@ -100,6 +100,11 @@ pub struct ApproveArgs {
     /// saw is removed.
     #[arg(long, value_name = "PLAN_ID")]
     pub plan: String,
+    /// Remove only the entry with this ID from `harava pending --json`. The
+    /// other entries stay in the plan, which then has a new ID. Repeat the
+    /// option for more entries.
+    #[arg(long, value_name = "ID", conflicts_with = "apply")]
+    pub only: Vec<String>,
     /// Also change the mode to apply, which turns on the automatic removal.
     #[arg(long)]
     pub apply: bool,
@@ -296,6 +301,17 @@ mod tests {
         let error = parse("harava approve").unwrap_err().to_string();
         assert!(error.contains("--plan"), "{error}");
         assert!(parse("harava approve --apply").is_err());
+    }
+
+    #[test]
+    fn approve_only_takes_item_ids_and_does_not_go_with_apply() {
+        let Command::Approve(args) = parse("harava approve --plan 01 --only a1 --only b2").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(args.only, ["a1", "b2"]);
+        assert!(parse("harava approve --plan 01 --only a1 --apply").is_err());
+        assert!(parse("harava approve --plan 01 --only a1 --dry-run").is_ok());
     }
 
     #[test]

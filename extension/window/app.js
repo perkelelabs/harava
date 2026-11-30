@@ -8,11 +8,11 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk?version=4.0';
 
-import {classLabel, details, formatAgo, formatBytes, plural, tildePath} from '../format.js';
+import {details, formatAgo, formatBytes, plural, tildePath} from '../format.js';
 import {isCancelled, runHarava, runHaravaJson} from '../harava.js';
-import {approveDialogs, decide, historyRows, itemIds, itemNames} from './decide.js';
+import {approveDialogs, approveOne, decide, historyRows, itemIds, itemNames} from './decide.js';
 import {ask} from './dialogs.js';
-import {RowList, hbox, label, plainRow, suggestionRow, usageRow, vbox} from './rows.js';
+import {RowList, hbox, label, plainRow, planRow, suggestionRow, usageRow, vbox} from './rows.js';
 
 export const APP_ID = 'pet.repo.harava';
 const HISTORY_LIMIT = 2000;
@@ -89,6 +89,8 @@ export class HaravaWindow {
         this._waiting = 0;
         // The dry run list that the window shows: approveDialogs().
         this._plan = null;
+        // The messages that show or wait.
+        this._messages = [];
 
         this._stack = new Adw.ViewStack();
         this._pages = new Map([
@@ -196,14 +198,17 @@ export class HaravaWindow {
     }
 
     _dryRunPage() {
-        const view = new ListPage(plainRow);
+        const view = new ListPage(row => planRow(row, {
+            remove: item => this._approveOne(item),
+            open: item => this._showInFileManager(item.path, true),
+        }));
         const button = (text, scope, cssClasses) => {
             const widget = new Gtk.Button({label: text, css_classes: cssClasses});
             widget.connect('clicked', () => this._approve(scope));
             view.actions.append(widget);
         };
-        button('Remove these', 'approve', ['destructive-action']);
-        button('Remove and turn on automatic removal', 'apply', []);
+        button('Remove all', 'approve', ['destructive-action']);
+        button('Remove all and turn on automatic removal', 'apply', []);
         return {
             title: 'Dry run',
             icon: 'document-edit-symbolic',
@@ -219,11 +224,9 @@ export class HaravaWindow {
                 }
                 this._plan = approveDialogs(pending, new Date());
                 view.actions.visible = this._plan.canApprove;
-                view.showRows(this._plan.summary, this._plan.detail, pending.entries.map(entry => ({
-                    title: entry.path ? tildePath(entry.path, HOME) : entry.name,
-                    size: formatBytes(entry.bytes),
-                    detail: details(classLabel(entry.class), entry.reason_text),
-                })));
+                const {canApprove} = this._plan;
+                view.showRows(this._plan.summary, this._plan.detail,
+                    pending.entries.map(entry => ({entry, canApprove})));
             },
         };
     }
@@ -285,6 +288,17 @@ export class HaravaWindow {
             await this._run(...plan.command(scope));
     }
 
+    // Removes one entry of the dry run list. The message is the result that
+    // harava gives for it, because harava can skip it. The read has no
+    // cancellable: a click counts also when the window closes after it.
+    async _approveOne(entry) {
+        const {question, command} = approveOne(entry, HOME);
+        if (await ask(this.window, question) === null)
+            return;
+        await this._run(async () => command(await runHaravaJson(['pending', '--json'], null)),
+            output => output.split('\n')[0]);
+    }
+
     // harava refuses a path in the tool storage.
     async _addRoot(entry) {
         const path = tildePath(entry.path, HOME);
@@ -303,10 +317,15 @@ export class HaravaWindow {
     }
 
     // Runs a command that changes state, after the commands of the earlier
-    // clicks. Then it reads the list again. The application stays until the
+    // clicks. Then it reads the list again. `args` can be a function that
+    // gives the arguments at that time, and `done` a function that gives the
+    // message from the output. The application stays until the
     // command ends, also when the window closes: an exit in the middle would
     // close its pipes (harava.js).
     _run(args, done) {
+        // A person who starts a command saw the earlier messages.
+        this._messages.forEach(toast => toast.dismiss());
+        this._messages = [];
         this._app.hold();
         this._setWaiting(1);
         this._queue = this._queue.then(async () => {
@@ -322,8 +341,9 @@ export class HaravaWindow {
 
     async _runNow(args, done) {
         let failure = null;
+        let output = '';
         try {
-            await runHarava(args, null);
+            output = await runHarava(typeof args === 'function' ? await args() : args, null);
         } catch (error) {
             failure = error;
         }
@@ -331,7 +351,8 @@ export class HaravaWindow {
         // After the window closes, the end of a command touches no widget.
         if (this._cancellable.is_cancelled())
             return;
-        this._showToast(failure === null ? done : failure.reason ?? failure.message, failure !== null);
+        const message = typeof done === 'function' ? done(output) : done;
+        this._showToast(failure === null ? message : failure.reason ?? failure.message, failure !== null);
         await this.reload();
     }
 
@@ -340,14 +361,16 @@ export class HaravaWindow {
         this._spinner.spinning = this._waiting > 0;
     }
 
-    // An error stays until a person closes it.
+    // An error stays until a person closes it or starts a command.
     _showToast(text, isError) {
-        this._toasts.add_toast(new Adw.Toast({
+        const toast = new Adw.Toast({
             title: text,
             custom_title: label(text, [], {wrap: true, lines: 4}),
             timeout: isError ? 0 : 5,
             priority: isError ? Adw.ToastPriority.HIGH : Adw.ToastPriority.NORMAL,
-        }));
+        });
+        this._messages.push(toast);
+        this._toasts.add_toast(toast);
     }
 
     // An item shows in its folder, a directory opens.

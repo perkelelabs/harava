@@ -142,6 +142,22 @@ export function usageRow(entry, on) {
     ])]);
 }
 
+// An entry of the dry run list. `on` has: remove, open. A list with no plan
+// ID has no removal.
+export function planRow({entry, canApprove}, on) {
+    const texts = [
+        label(entry.path !== null ? tildePath(entry.path, HOME) : entry.name, ['heading'],
+            {ellipsize: Pango.EllipsizeMode.MIDDLE}),
+        label(details(classLabel(entry.class), entry.reason_text), ['caption', 'dim-label']),
+    ];
+    if (entry.evidence)
+        texts.push(label(entry.evidence, ['caption', 'dim-label'], {tooltip_text: entry.evidence}));
+    return listRow(texts, formatBytes(entry.bytes), [buttonColumns([
+        canApprove ? rowButton('Remove', () => on.remove(entry), ['error']) : null,
+        entry.path !== null ? rowButton('Open', () => on.open(entry)) : null,
+    ])]);
+}
+
 // {title, size, detail}, or {header, note} for the header of a group.
 export function plainRow(row) {
     if (row.header !== undefined) {

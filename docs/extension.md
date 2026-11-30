@@ -51,7 +51,7 @@ The extension reads `harava status` when the menu opens and every 10 minutes.
 | FREED TODAY, TOTAL FREED, RECLAIMABLE | Values from `harava status`. |
 | Suggested removals | The sum of the suggestions. It opens the window at the suggestions. |
 | Where is the rest? | The sum of the `usage` list. It opens the window at that list. |
-| RECENT ACTIVITY | The last 4 removals. The icon of a row tells its kind: a pencil for a dry run, a check mark for a removal. The header has one "dry run" tag when a row is a dry run, and also one "removed" tag when the rows are mixed. "Show all" opens the window at the history. |
+| RECENT ACTIVITY | The last 4 removals. The icon of a row tells its kind: a pencil for a dry run, a check mark for a removal. The header has one "dry run" tag when a row is a dry run, and also one "removed" tag when the rows are mixed. "Show all" opens the window at the history. When all these lines are a dry run and the dry run list has items, it opens the window at that list. |
 | "Scan now" | Only in `dry-run` mode, in place of "Clean now". Runs `harava clean --dry-run`, which makes the list for the dry run card and removes nothing. During a pause, the list does not change. The `--dry-run` keeps this true when the mode changed after the menu read the status. A spinner shows until the command stops. |
 | "Clean now" | Only in `apply` mode. Runs `harava clean`, which removes the items that a rule proves safe to remove. A spinner shows until the command stops. |
 | "Scan only" | Only in `apply` mode. Runs `harava scan`, which removes nothing. A spinner shows until the command stops. |
@@ -68,13 +68,13 @@ The menu starts the window with `gjs -m window/main.js PAGE`. `PAGE` is `suggest
 | Page | Content |
 |---|---|
 | Suggestions | `harava status`: one row for each suggestion or group, the largest first, with the size, the reason, the age and the class. A row shows the `hint` of the item, or of the first 3 members of a group, as a text that you can copy. An item with no `action` gets no removal choice, because harava does not remove it (for example a worktree with a detached HEAD). A group with such a member shows how many members harava cannot remove, and offers only "Keep 7d", "Keep all" and "Open". The buttons are in four columns: removal, "Keep 7d", keep and "Open". The column of a button that a row does not have stays empty, so a button has the same place in each row. |
-| Dry run | `harava pending --json`, the largest item first. "Remove these" runs `harava approve --plan <PLAN_ID>`. "Remove and turn on automatic removal" runs `harava approve --plan <PLAN_ID> --apply`. A question comes before the removal. When `plan_id` is `null`, there is no plan, and the page tells that the list is empty. When the output has no `plan_id` string (an old harava), the page shows the list with no approval and asks for an update of harava. |
+| Dry run | `harava pending --json`, the largest item first. Each row shows why a rule removes the item (`reason_text` and `evidence`), and has "Remove" and, for an item with a path, "Open". "Remove" runs `harava approve --plan <PLAN_ID> --only <ID>` and shows the result that harava gives for the item. The other items stay in the list. "Remove all" runs `harava approve --plan <PLAN_ID>`. "Remove all and turn on automatic removal" runs `harava approve --plan <PLAN_ID> --apply`. A question comes before the removal. When `plan_id` is `null`, there is no plan, and the page tells that the list is empty. When the output has no `plan_id` string (an old harava), the page shows the list with no approval and asks for an update of harava. |
 | Where is the rest? | The `usage` list of `harava status`. A directory row has "Open" and "Add as path". |
 | History | `harava history --json --limit 2000`, in the groups Today, Yesterday, This week (from Monday) and Older, the largest entry of each group first. |
 
 The window reads the list of a page when the page shows, when the window gets the focus and after each command. Only the rows that changed are new, so the list does not scroll to the top after a decision. The lists have no row limit, because the window makes widgets only for the rows on the screen. When a read fails, the page shows the error and "Try again".
 
-The commands run one after the other, in the order of the clicks. A spinner shows while a command runs or waits. A short message at the bottom tells the end of a command. The error text of harava stays until you close it. When you close the window, the commands that run or wait continue to their end, and then the process ends.
+The commands run one after the other, in the order of the clicks. A spinner shows while a command runs or waits. A short message at the bottom tells the end of a command. The error text of harava stays until you close it or start a command. When you close the window, the commands that run or wait continue to their end, and then the process ends.
 
 ### Decisions on suggestions
 
@@ -91,7 +91,7 @@ The commands are in [status.md](status.md), "Commands for decisions".
 | "Open" | Shows the item in the file manager, or opens the directory of a group. An object with no path (an image, a container, a volume) has no "Open". |
 | "Add as path" | A question comes first. Then `harava root add --policy suggest-only -- <PATH>`. harava refuses a path in the tool storage. |
 
-The plan ID of `approve` comes from the `pending --json` output that the page showed at the click. When a later dry run replaced the plan, harava refuses the approval and removes nothing.
+The plan ID of "Remove all" comes from the `pending --json` output that the page showed at the click. For "Remove" of one item, the window reads the plan again when the command runs, because the removal of an earlier item changes the plan ID. The item must be in that plan exactly as the window showed it. When a later dry run replaced the plan, harava refuses the approval and removes nothing.
 
 ## Messages
 

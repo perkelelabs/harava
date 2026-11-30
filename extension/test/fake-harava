@@ -87,11 +87,12 @@ case "${1:-} ${2:-}" in
     esac
     ;;
   "approve "*)
-    # approve --plan ID [--apply]
+    # approve --plan ID [--apply | --only ITEM_ID]
     if [[ ${2:-} != --plan || ${3:-} != "$(plan_id)" ]]; then
       echo "the pending plan is $(plan_id), not ${3:-}: examine the new list" >&2
       exit 1
     fi
+    [[ ${4:-} != --only ]] || printf 'Skipped %s: fake harava\nRemoved 0 items, 0B.\n' "$5"
     ;;
   "history --json")
     limit=1000000

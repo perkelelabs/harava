@@ -726,7 +726,13 @@ const TESTS = [
             [box => clickText(driver, box, 'Dry run: 2 items, 18 GB would be removed'), 'dry-run', 'pending --json'],
             [box => clickButton(driver, box, 'Open the window'), 'suggestions', 'status'],
             [box => clickText(driver, box, /^Where is the rest\?/), 'usage', 'status'],
-            [box => clickButton(driver, box, 'Show all'), 'history', 'history --json --limit 2000'],
+            [box => clickButton(driver, box, 'Show all'), 'dry-run', 'pending --json'],
+            [box => {
+                // With removals in the recent rows, as in apply mode.
+                setScenario('ok');
+                return ind().refresh().then(() => sleep(300))
+                    .then(() => clickButton(driver, box, 'Show all'));
+            }, 'history', 'history --json --limit 2000'],
             [box => clickText(driver, box, /^Suggested removals/), 'suggestions', 'status'],
         ]) {
             const box = await openMenu(driver);

@@ -108,6 +108,29 @@ export function approveDialogs(pending, now) {
     };
 }
 
+// The approval of one entry of the dry run list. `command` gets the pending
+// plan at the time of the command, because the approval of an earlier entry
+// changes the plan ID. The entry must be in it as the window showed it.
+export function approveOne(entry, home) {
+    const place = entry.path ? tildePath(entry.path, home) : entry.name;
+    return {
+        question: {
+            title: `Remove ${place}, ${formatBytes(entry.bytes)}?`,
+            body: 'The removal is final. harava examines the item again and skips it when it ' +
+                'changed. The other items of the list and the mode stay as they are.',
+            rows: [],
+            choices: [{label: 'Remove this item', value: 'remove', destructive: true}],
+        },
+        command: pending => {
+            const shown = JSON.stringify(entry);
+            if (typeof pending.plan_id !== 'string' ||
+                !pending.entries.some(other => JSON.stringify(other) === shown))
+                throw new Error('The item changed after the window showed it, thus harava did not remove it.');
+            return ['approve', '--plan', pending.plan_id, '--only', entry.id];
+        },
+    };
+}
+
 // One header for each group of the history, then its entries.
 export function historyRows(entries, now, home) {
     return groupHistory(entries, now).flatMap(group => [
