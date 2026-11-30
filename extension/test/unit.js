@@ -335,10 +335,12 @@ check('an entry of a plan with no ID is refused', refused({...pending, plan_id: 
 check('an entry with no plan is refused', refused({...pending, plan_id: null, entries: []}), changed);
 
 const dryRun = {...base, mode: 'dry-run', pending_count: 2, recent: base.recent.map(e => ({...e, dry_run: true}))};
-check('Show all of a dry run shows its list', showAllPage(dryRun), 'dry-run');
+check('Show all of a dry run shows its list', showAllPage(dryRun), 'list');
 check('Show all with removals shows the history', showAllPage({...dryRun, recent: base.recent}), 'history');
 check('Show all with no list shows the history', showAllPage({...dryRun, pending_count: 0}), 'history');
-check('Show all in apply mode shows the history', showAllPage({...dryRun, mode: 'apply'}), 'history');
+check('Show all of a dry run in apply mode shows its list', showAllPage({...dryRun, mode: 'apply'}), 'list');
+check('Show all with removals in apply mode shows the history',
+    showAllPage({...dryRun, mode: 'apply', recent: base.recent}), 'history');
 
 check('the history has a header for each group', historyRows([
     entry(local(2026, 11, 26, 11), 100, true),

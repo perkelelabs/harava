@@ -147,11 +147,10 @@ export function recentTags(entries) {
 }
 
 // The page of "Show all". When the recent rows are only a dry run, they are
-// the items of the dry run list, where a person can decide about them.
+// the items of the removal list, where a person can decide about them.
 export function showAllPage(status) {
-    const isList = status.mode === 'dry-run' && status.pending_count > 0 &&
-        status.recent.every(entry => entry.dry_run);
-    return isList ? 'dry-run' : 'history';
+    const isList = status.pending_count > 0 && status.recent.every(entry => entry.dry_run);
+    return isList ? 'list' : 'history';
 }
 
 // "Today", "Yesterday", "This week" (since Monday) and "Older", in local

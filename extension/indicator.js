@@ -51,9 +51,8 @@ class HaravaIndicator extends PanelMenu.Button {
         this._status = null;
         this._refreshing = null;
         this._refreshAgain = false;
-        this._cleaning = false;
-        // True until a status tells the mode, so that the default is safe.
-        this._dryRun = true;
+        this._scanning = false;
+        this._pendingCount = 0;
         // The messages of the menu, the newest first: {kind, text, time}.
         this._messages = [];
 
@@ -218,42 +217,39 @@ class HaravaIndicator extends PanelMenu.Button {
         this._cardIcon = new St.Icon({style_class: 'harava-card-icon'});
         this._cardTitle = wrap(label('', 'harava-card-title'));
         this._cardBody = wrap(label('', 'harava-card-body'));
-        this._cardCleanButton = button('', () => this._clean());
         this._cardItem = staticItem('harava-card');
         this._cardItem.add_child(hbox('harava-card-box', [
             this._cardIcon,
             vbox('harava-card-text', [this._cardTitle, this._cardBody]),
-            this._cardCleanButton,
         ]));
         section.addMenuItem(this._cardItem);
 
-        this._dryRunLabel = wrap(label('', 'harava-card-title'));
-        this._dryRunItem = new PopupMenu.PopupBaseMenuItem({style_class: 'harava-card harava-dry-run'});
-        this._dryRunItem.add_child(hbox('harava-card-box', [
+        this._listLabel = wrap(label('', 'harava-card-title'));
+        this._listItem = new PopupMenu.PopupBaseMenuItem({style_class: 'harava-card harava-list'});
+        this._listItem.add_child(hbox('harava-card-box', [
             new St.Icon({icon_name: 'document-edit-symbolic', style_class: 'harava-card-icon'}),
             vbox('harava-card-text', [
-                this._dryRunLabel,
-                label('Examine the list, then approve it.', 'harava-card-body'),
+                this._listLabel,
+                label('Nothing is removed yet. Examine the list.', 'harava-card-body'),
             ]),
         ]));
-        this._dryRunItem.connect('activate', () => this._openWindow('dry-run'));
-        section.addMenuItem(this._dryRunItem);
+        this._listItem.connect('activate', () => this._openWindow('list'));
+        section.addMenuItem(this._listItem);
     }
 
     _buildActions(section) {
         this._spinner = new Animation.Spinner(16, {hideOnStop: true});
-        this._cleanLabel = label('', 'harava-clean-label');
-        this._cleanButton = new St.Button({
-            style_class: 'button harava-button harava-clean-button',
+        this._mainLabel = label('', 'harava-main-label');
+        this._mainButton = new St.Button({
+            style_class: 'button harava-button harava-main-button',
             can_focus: true,
             x_expand: true,
-            child: hbox('harava-clean-box', [this._spinner, this._cleanLabel]),
+            child: hbox('harava-main-box', [this._spinner, this._mainLabel]),
         });
-        this._cleanButton.connect('clicked', () => this._clean());
+        this._mainButton.connect('clicked', () => this._mainAction());
 
-        // Only in apply mode: in dry run mode, "Scan now" removes nothing.
-        this._scanButton = button('Scan only', () =>
-            this._work(['scan'], 'Scanning', 'The scan is done. Nothing was removed.'));
+        // Only with a list: else the main button starts the scan.
+        this._scanAgainButton = button('Scan again', () => this._scan());
         this._pauseButton = button('Pause', () => {
             if (this._status?.state === 'paused')
                 this._run(['resume'], 'The automatic removal is on again.');
@@ -262,7 +258,7 @@ class HaravaIndicator extends PanelMenu.Button {
         });
         const actions = staticItem('harava-actions');
         actions.add_child(hbox('harava-actions-box',
-            [this._cleanButton, this._scanButton, this._pauseButton]));
+            [this._mainButton, this._scanAgainButton, this._pauseButton]));
         section.addMenuItem(actions);
 
         this._pauseChoices = staticItem('harava-choices');
@@ -391,10 +387,9 @@ class HaravaIndicator extends PanelMenu.Button {
         this._setLevel(this._panelLabel, level);
         this._errorItem.visible = false;
         this._statusSection.actor.visible = true;
-        this._dryRun = status.mode === 'dry-run';
-        this._modeTag.visible = this._dryRun;
-        this._scanButton.visible = !this._dryRun;
-        this._showCleanButtons();
+        this._modeTag.visible = status.mode === 'dry-run';
+        this._pendingCount = status.pending_count;
+        this._showScanButtons();
 
         this._freeLabel.text =
             `${formatBytes(status.free_bytes)} free of ${formatBytes(status.total_bytes)}`;
@@ -408,9 +403,9 @@ class HaravaIndicator extends PanelMenu.Button {
             widget.checked = choice === status.target_free_percent;
 
         this._showCard(status, now);
-        this._dryRunItem.visible = this._dryRun && status.pending_count > 0;
-        this._dryRunLabel.text = `Dry run: ${plural(status.pending_count, 'item', 'items')}, ` +
-            `${formatBytes(status.pending_bytes)} would be removed`;
+        this._listItem.visible = status.pending_count > 0;
+        this._listLabel.text = `Removal list: ${plural(status.pending_count, 'item', 'items')}, ` +
+            formatBytes(status.pending_bytes);
 
         this._freedToday.set(formatBytes(status.freed_today_bytes), '');
         this._freedTotal.set(formatBytes(status.freed_total_bytes),
@@ -433,10 +428,9 @@ class HaravaIndicator extends PanelMenu.Button {
             below_target_reclaimable: {
                 icon: 'dialog-warning-symbolic',
                 title: `Below target, ${formatBytes(status.reclaimable_bytes)} can be removed now`,
-                body: this._dryRun
-                    ? 'Dry run is on: Scan now lists the items and removes nothing.'
-                    : 'Clean now removes the items that are safe to remove.',
-                clean: true,
+                body: status.pending_count > 0
+                    ? 'Examine the removal list, then remove the listed items.'
+                    : 'Scan now makes the removal list. It removes nothing.',
             },
             below_target_nothing_safe: {
                 icon: 'dialog-warning-symbolic',
@@ -458,7 +452,6 @@ class HaravaIndicator extends PanelMenu.Button {
         this._cardIcon.icon_name = card.icon;
         this._cardTitle.text = card.title;
         this._cardBody.text = card.body;
-        this._cardCleanButton.visible = card.clean === true;
     }
 
     _showSuggestions(status) {
@@ -496,46 +489,51 @@ class HaravaIndicator extends PanelMenu.Button {
         }
     }
 
-    // In dry run mode the buttons are "Scan now". The command then has
-    // --dry-run, so that it removes nothing, also when the mode in the config
-    // changed after the menu read the status.
-    _clean() {
-        if (this._dryRun)
-            this._work(['clean', '--dry-run'], 'Scanning', 'The scan is done. Nothing was removed.');
+    // With a list, the window shows it and asks before the removal. The menu
+    // removes nothing.
+    _mainAction() {
+        if (this._scanning)
+            return;
+        if (this._pendingCount > 0)
+            this._openWindow('remove');
         else
-            this._work(['clean'], 'Cleaning', 'Clean is done.');
+            this._scan();
     }
 
-    // Runs a long command, one at a time, with the spinner.
-    async _work(args, running, done) {
-        if (this._cleaning)
+    // Makes a new list. The --dry-run is for the two modes: the scan removes
+    // nothing, also when the mode in the config changed after the menu read
+    // the status.
+    async _scan() {
+        if (this._scanning)
             return;
-        this._setCleaning(true);
-        this._cleanLabel.text = running;
-        await this._run(args, done);
+        this._setScanning(true);
+        await this._run(['clean', '--dry-run'], 'The scan is done. Nothing was removed.');
         if (!this._cancellable.is_cancelled())
-            this._setCleaning(false);
+            this._setScanning(false);
     }
 
-    _setCleaning(cleaning) {
-        this._cleaning = cleaning;
-        this._cleanButton.reactive = !cleaning;
-        this._cardCleanButton.reactive = !cleaning;
-        this._scanButton.reactive = !cleaning;
-        this._showCleanButtons();
-        if (cleaning)
+    _setScanning(scanning) {
+        this._scanning = scanning;
+        this._mainButton.reactive = !scanning;
+        this._scanAgainButton.reactive = !scanning;
+        if (scanning) {
+            this._mainLabel.text = 'Scanning';
             this._spinner.play();
-        else
+        } else {
+            this._showScanButtons();
             this._spinner.stop();
+        }
     }
 
-    // While the command runs, a new status does not change the texts.
-    _showCleanButtons() {
-        if (this._cleaning)
+    // While the scan runs, a new status does not change the buttons.
+    _showScanButtons() {
+        if (this._scanning)
             return;
-        const text = this._dryRun ? 'Scan now' : 'Clean now';
-        this._cleanLabel.text = text;
-        this._cardCleanButton.label = text;
+        const count = this._pendingCount;
+        this._mainLabel.text = count > 0
+            ? `Remove ${plural(count, 'listed item', 'listed items')}…`
+            : 'Scan now';
+        this._scanAgainButton.visible = count > 0;
     }
 
     _setTarget(percent) {

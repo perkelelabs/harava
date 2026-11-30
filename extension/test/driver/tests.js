@@ -230,6 +230,44 @@ function messages() {
         ]);
 }
 
+// The text actors. An St.Button with a label has no St.Label for it.
+function shownTexts(root) {
+    return [...descendants(root)].filter(actor => actor instanceof Clutter.Text && actor.is_mapped());
+}
+
+// The texts of the button row, from left to right.
+function actionButtons(box) {
+    const row = find(box, 'the button row', actor => actor.has_style_class_name?.('harava-actions'));
+    return shownTexts(row).map(actor => actor.text);
+}
+
+// The texts of the buttons that do not show in full: they are ellipsized,
+// narrower than their text, or not completely in their button or in the menu.
+function cutButtonTexts(box) {
+    const isInside = (inner, outer) => {
+        const a = inner.get_transformed_extents();
+        const b = outer.get_transformed_extents();
+        return a.get_x() > b.get_x() - 1 && a.get_x() + a.get_width() < b.get_x() + b.get_width() + 1;
+    };
+    return [...descendants(box)].filter(actor => actor instanceof St.Button && actor.is_mapped())
+        .flatMap(button => shownTexts(button)
+            .filter(text => text.get_layout().is_ellipsized() ||
+                text.width + 1 < text.get_preferred_width(-1)[1] ||
+                !isInside(text, button) || !isInside(button, box))
+            .map(text => text.text));
+}
+
+// Shows the last status with changes, for a status with no scenario.
+async function showStatus(changes) {
+    ind()._showStatus({...ind()._status, ...changes});
+    await sleep(300);
+}
+
+function modeTagShown(box) {
+    const header = find(box, 'the header', actor => actor.has_style_class_name?.('harava-header'));
+    return isShown(header, isLabel('dry run'));
+}
+
 // The row of a message, from its text.
 function messageRow(pattern) {
     return ancestor(findLabel(ind().menu.box, pattern), actor =>
@@ -346,6 +384,8 @@ async function setUp(driver) {
 
 // After each test, also after a failure.
 async function tearDown() {
+    expect('the calls that remove', calls().filter(line =>
+        /^(clean|approve|remove)\b/.test(line) && line !== 'clean --dry-run'), []);
     if (GLib.file_test(`${HARAVA}.off`, GLib.FileTest.EXISTS))
         GLib.rename(`${HARAVA}.off`, HARAVA);
     for (const window of [prefsWindow(), listWindow()].filter(open => open)) {
@@ -380,49 +420,122 @@ const TESTS = [
         expect('recent rows', [...descendants(box)].filter(actor =>
             actor.is_mapped() && actor.has_style_class_name?.('harava-recent')).length, 4);
         expect('no status card', isShown(box, isLabel(/^Below target|^Paused/)), false);
-        expect('no dry run card', isShown(box, isLabel(/^Dry run:/)), false);
+        expect('no list card', isShown(box, isLabel(/^Removal list:/)), false);
         await shot(driver, 'menu-ok', ind().menu.actor);
     }],
 
-    ['dry run mode: Scan now makes the list, removes nothing and shows the spinner', async driver => {
+    ...['dry-run', 'apply'].map(mode => [
+        `${mode} mode, no list: Scan now makes the list, removes nothing and shows the spinner`, async driver => {
+            setMode(mode);
+            const box = await openMenu(driver);
+            expect('buttons', actionButtons(box), ['Scan now', 'Pause']);
+            expect('no list card', isShown(box, isLabel(/^Removal list:/)), false);
+            expect('the tag of the mode', modeTagShown(box), mode === 'dry-run');
+            await shot(driver, `menu-no-list-${mode}`, ind().menu.actor);
+            await clickButton(driver, box, 'Scan now');
+            await waitFor('the call clean --dry-run', () => calls().includes('clean --dry-run'));
+            // A status read during the scan shows the list, but no new text
+            // and no new button.
+            setScenario('dry-run');
+            await ind().refresh();
+            findLabel(box, 'Removal list: 2 items, 18 GB');
+            expect('buttons during the scan', actionButtons(box), ['Scanning', 'Pause']);
+            expectTrue('the spinner shows', ind()._spinner.visible);
+            expect('the button is not reactive', findButton(box, 'Scanning').reactive, false);
+            await waitFor('the end of the scan', () => isShown(box, isButton('Scan again')), 6000);
+            await quiet();
+            expect('buttons', actionButtons(box), ['Remove 2 listed items…', 'Scan again', 'Pause']);
+            expect('the button is reactive', findButton(box, 'Remove 2 listed items…').reactive, true);
+            expect('the spinner is hidden', ind()._spinner.visible, false);
+            expect('actions', actions(), ['clean --dry-run']);
+            expect('messages', messages(), [['done', 'The scan is done. Nothing was removed.']]);
+            findLabel(box, 'The scan is done. Nothing was removed.');
+            expect('the menu is open: no dot on the icon', markerShown(), false);
+        }]),
+
+    ...['dry-run', 'apply'].map(mode => [
+        `${mode} mode, with a list: the card, the removal button and Scan again`, async driver => {
+            setScenario('dry-run');
+            setMode(mode);
+            const box = await openMenu(driver);
+            expect('buttons', actionButtons(box), ['Remove 2 listed items…', 'Scan again', 'Pause']);
+            const card = ancestor(findLabel(box, 'Removal list: 2 items, 18 GB'),
+                actor => actor.has_style_class_name?.('harava-card'));
+            findLabel(card, 'Nothing is removed yet. Examine the list.');
+            expect('the tag of the mode', modeTagShown(box), mode === 'dry-run');
+            await shot(driver, `menu-list-${mode}`, ind().menu.actor);
+
+            await clickButton(driver, box, 'Scan again');
+            await waitFor('the call clean --dry-run', () => calls().includes('clean --dry-run'));
+            // The list goes away during the scan.
+            setScenario('ok');
+            await ind().refresh();
+            expect('buttons during the scan', actionButtons(box), ['Scanning', 'Scan again', 'Pause']);
+            expectTrue('the spinner shows', ind()._spinner.visible);
+            for (const text of ['Scanning', 'Scan again'])
+                expect(`${text} is not reactive`, findButton(box, text).reactive, false);
+            await waitFor('the end of the scan', () => isShown(box, isLabel('Scan now')), 6000);
+            await quiet();
+            expect('buttons', actionButtons(box), ['Scan now', 'Pause']);
+            expect('the spinner is hidden', ind()._spinner.visible, false);
+            expect('actions', actions(), ['clean --dry-run']);
+            expect('messages', messages(), [['done', 'The scan is done. Nothing was removed.']]);
+        }]),
+
+    ['the mode changes after the menu read the status: Scan now still removes nothing', async driver => {
         const box = await openMenu(driver);
-        expect('no Clean now', isShown(box, isLabel('Clean now')), false);
-        // The mode changes after the menu read the status. The button still
-        // removes nothing.
         setMode('apply');
         await clickButton(driver, box, 'Scan now');
         await waitFor('the call clean --dry-run', () => calls().includes('clean --dry-run'));
-        findLabel(box, 'Scanning');
-        expectTrue('the spinner shows', ind()._spinner.visible);
-        expect('the button is not reactive', ind()._cleanButton.reactive, false);
-        // A status read during the scan shows the new mode, but not a new
-        // text on the running button.
-        await ind().refresh();
-        findLabel(box, 'Scanning');
-        await waitFor('the end of the scan', () => isShown(box, isLabel('Clean now')), 6000);
+        await waitFor('the end of the scan', () => isShown(box, isLabel('Scan now')), 6000);
         await quiet();
-        expect('the spinner is hidden', ind()._spinner.visible, false);
         expect('actions', actions(), ['clean --dry-run']);
-        expect('messages', messages(), [['done', 'The scan is done. Nothing was removed.']]);
-        findLabel(box, 'The scan is done. Nothing was removed.');
-        expect('the menu is open: no dot on the icon', markerShown(), false);
     }],
 
-    ['apply mode: Clean now runs clean and shows the spinner until it stops', async driver => {
-        setMode('apply');
+    ['a scan while harava is busy shows the refusal in the menu', async driver => {
+        for (const [scenario, text] of [['ok', 'Scan now'], ['dry-run', 'Scan again']]) {
+            setScenario(scenario);
+            writeFile(`${FAKE}/busy`, '');
+            const box = await openMenu(driver);
+            const buttons = actionButtons(box);
+            await clickButton(driver, box, text);
+            await waitForCall('clean --dry-run');
+            expect('messages', messages()[0], ['error', 'harava clean --dry-run: another harava run is active']);
+            expect('buttons', actionButtons(box), buttons);
+            expect(`${text} is reactive`, findButton(box, text).reactive, true);
+            expect('the spinner is hidden', ind()._spinner.visible, false);
+            writeFile(`${FAKE}/calls.log`, '');
+            closeMenu();
+        }
+    }],
+
+    ['the texts of the buttons show in full, and the menu stays narrow', async driver => {
         const box = await openMenu(driver);
-        expect('no Scan now', isShown(box, isLabel('Scan now')), false);
-        await shot(driver, 'menu-apply', ind().menu.actor);
-        await clickButton(driver, box, 'Clean now');
-        await waitFor('the call clean', () => calls().includes('clean'));
-        findLabel(box, 'Cleaning');
-        expectTrue('the spinner shows', ind()._spinner.visible);
-        expect('the button is not reactive', ind()._cleanButton.reactive, false);
-        await waitFor('the end of clean', () => isShown(box, isLabel('Clean now')), 6000);
-        await quiet();
-        expect('the spinner is hidden', ind()._spinner.visible, false);
-        expect('calls', calls(), ['status', 'clean', 'status']);
-        expect('messages', messages(), [['done', 'Clean is done.']]);
+        const list = {state: 'ok', pending_count: 950, pending_bytes: 108000000000};
+        const examine = async (name, buttons) => {
+            expect(`${name}: buttons`, actionButtons(box), buttons);
+            expect(`${name}: texts that do not show in full`, cutButtonTexts(box), []);
+            const row = find(box, 'the button row', actor => actor.has_style_class_name?.('harava-actions'));
+            const [, natural] = row.get_preferred_width(-1);
+            expectTrue(`${name}: the button row needs ${natural} px, the menu is ${box.width} px wide`,
+                natural <= box.width && box.width < 480);
+            await shot(driver, `menu-buttons-${name}`, ind().menu.actor);
+        };
+        await examine('no-list', ['Scan now', 'Pause']);
+        for (const [name, count, text] of [
+            ['1', 1, 'Remove 1 listed item…'],
+            ['950', 950, 'Remove 950 listed items…'],
+            ['99999', 99999, 'Remove 99999 listed items…'],
+        ]) {
+            await showStatus({...list, pending_count: count});
+            await examine(name, [text, 'Scan again', 'Pause']);
+        }
+        await showStatus({...list, state: 'paused'});
+        await examine('950-paused', ['Remove 950 listed items…', 'Scan again', 'Resume']);
+        await showStatus(list);
+        await clickButton(driver, box, 'Scan again');
+        await examine('950-scan', ['Scanning', 'Scan again', 'Pause']);
+        await waitFor('the end of the scan', () => isShown(box, isLabel('Scan now')), 6000);
     }],
 
     ['Change sets the free space target', async driver => {
@@ -515,31 +628,21 @@ const TESTS = [
         expect('the message stays, and the dot does not come back', [messages().length, markerShown()], [1, false]);
     }],
 
-    ['below the target in dry run mode: the status card offers Scan now', async driver => {
-        setScenario('below-target');
-        const box = await openMenu(driver);
-        const card = ancestor(findLabel(box, 'Below target, 18 GB can be removed now'),
-            actor => actor.has_style_class_name?.('harava-card'));
-        findLabel(card, 'Dry run is on: Scan now lists the items and removes nothing.');
-        expect('no Clean now', isShown(box, isLabel('Clean now')), false);
-        await shot(driver, 'menu-below-target', ind().menu.actor);
-        await clickButton(driver, card, 'Scan now');
-        await waitFor('the call clean --dry-run', () => calls().includes('clean --dry-run'));
-        await waitFor('the end of the scan', () => !ind()._cleaning, 6000);
-        expect('no removal', calls().includes('clean'), false);
-    }],
-
-    ['below the target in apply mode: the status card offers Clean now', async driver => {
-        setScenario('below-target');
-        setMode('apply');
-        const box = await openMenu(driver);
-        const card = ancestor(findLabel(box, 'Below target, 18 GB can be removed now'),
-            actor => actor.has_style_class_name?.('harava-card'));
-        findLabel(card, 'Clean now removes the items that are safe to remove.');
-        await clickButton(driver, card, 'Clean now');
-        await waitFor('the call clean', () => calls().includes('clean'));
-        await waitFor('the end of clean', () => !ind()._cleaning, 6000);
-    }],
+    ...['dry-run', 'apply'].map(mode => [
+        `below the target in ${mode} mode: the status card tells what to do and has no button`, async driver => {
+            setScenario('below-target');
+            setMode(mode);
+            const box = await openMenu(driver);
+            const card = ancestor(findLabel(box, 'Below target, 18 GB can be removed now'),
+                actor => actor.has_style_class_name?.('harava-card'));
+            findLabel(card, 'Scan now makes the removal list. It removes nothing.');
+            await shot(driver, `menu-below-target-${mode}`, ind().menu.actor);
+            await showStatus({pending_count: 2, pending_bytes: 18228445184});
+            findLabel(card, 'Examine the removal list, then remove the listed items.');
+            findLabel(box, 'Removal list: 2 items, 18 GB');
+            expect('no button', isShown(card, actor => actor instanceof St.Button), false);
+            await shot(driver, `menu-below-target-list-${mode}`, ind().menu.actor);
+        }]),
 
     ['each new crossing below the target gives one more scan', async () => {
         setScenario('below-target');
@@ -646,24 +749,6 @@ const TESTS = [
             .map(actor => actor.accessible_name), ['Open the window', 'Preferences']);
     }],
 
-    ['dry run mode: no Scan only', async driver => {
-        const box = await openMenu(driver);
-        expect('no Scan only', isShown(box, isButton('Scan only')), false);
-    }],
-
-    ['apply mode: Scan only runs a scan, removes nothing and shows the spinner', async driver => {
-        setMode('apply');
-        const box = await openMenu(driver);
-        await clickButton(driver, box, 'Scan only');
-        await waitForCall('scan');
-        expect('actions', actions(), ['scan']);
-        expect('the menu stays open', ind().menu.isOpen, true);
-        expect('messages', messages(), [['done', 'The scan is done. Nothing was removed.']]);
-        expect('the menu is open: no dot on the icon', markerShown(), false);
-        findButton(box, 'Clean now');
-        expect('the spinner is hidden', ind()._spinner.visible, false);
-    }],
-
     ['an error of harava shows in the menu, and the next good status hides it', async driver => {
         setScenario('error');
         await ind().refresh();
@@ -723,10 +808,10 @@ const TESTS = [
         setScenario('dry-run');
         let window = null;
         for (const [select, page, read] of [
-            [box => clickText(driver, box, 'Dry run: 2 items, 18 GB would be removed'), 'dry-run', 'pending --json'],
+            [box => clickText(driver, box, 'Removal list: 2 items, 18 GB'), 'list', 'pending --json'],
             [box => clickButton(driver, box, 'Open the window'), 'suggestions', 'status'],
             [box => clickText(driver, box, /^Where is the rest\?/), 'usage', 'status'],
-            [box => clickButton(driver, box, 'Show all'), 'dry-run', 'pending --json'],
+            [box => clickButton(driver, box, 'Show all'), 'list', 'pending --json'],
             [box => {
                 // With removals in the recent rows, as in apply mode.
                 setScenario('ok');
@@ -751,6 +836,31 @@ const TESTS = [
         expect('one window', listWindows().length, 1);
         expect('the application ID of the desktop entry', window.get_wm_class(), 'pet.repo.harava');
         expect('actions', actions().filter(line => !/^(pending|history) /.test(line)), []);
+    }],
+
+    ['the removal button opens the window with the question, and removes nothing', async driver => {
+        setScenario('dry-run');
+        let window = null;
+        for (const name of ['first', 'second']) {
+            const box = await openMenu(driver);
+            writeFile(`${FAKE}/calls.log`, '');
+            await clickButton(driver, box, 'Remove 2 listed items…');
+            expect(`${name}: the menu closes`, ind().menu.isOpen, false);
+            const open = await waitFor('the window', () => listWindow(), 20000, 200);
+            await waitFor(`${name}: the window has the focus`, () => global.display.focus_window === open);
+            window ??= open;
+            expectTrue(`${name}: the same window`, open === window);
+            // The second time, the window has the list already.
+            if (name === 'first')
+                await waitFor('the window reads the list', () => calls().includes('pending --json'));
+            await quiet();
+            expect(`${name}: actions`, actions().filter(line => line !== 'pending --json'), []);
+            await sleep(500);
+            await shot(driver, `window-remove-${name}`, open.get_compositor_private());
+        }
+        expect('one window', listWindows().length, 1);
+        expect('the argument of the window', readFile(`/proc/${window.get_pid()}/cmdline`)
+            .split('\0').filter(argument => argument).at(-1), 'remove');
     }],
 
     ['the window stays open when another window gets the focus, and after disable', async driver => {
@@ -788,18 +898,18 @@ const TESTS = [
         await waitFor('the status', () => panelLabel().text === '31%');
     }],
 
-    ['disable during clean lets clean run to its end, then stops cleanly', async driver => {
+    ['disable during a scan lets the scan run to its end, then stops cleanly', async driver => {
         const box = await openMenu(driver);
         await clickButton(driver, box, 'Scan now');
         await waitFor('the call clean --dry-run', () => calls().includes('clean --dry-run'));
         await setEnabled(false);
-        const output = await waitFor('the end of clean', () => readFile(`${FAKE}/output.log`), 6000);
-        expect('the pipes of clean stay open', output, 'clean: output written\n');
+        const output = await waitFor('the end of the scan', () => readFile(`${FAKE}/output.log`), 6000);
+        expect('the pipes of the scan stay open', output, 'clean: output written\n');
         await sleep(300);
         expect('no status read after disable', calls(), ['status', 'clean --dry-run']);
         await setEnabled(true);
         await waitFor('the status', () => ind() && panelLabel().text === '31%');
-        expect('not cleaning', ind()._cleaning, false);
+        expect('no scan runs', ind()._scanning, false);
     }],
 
     ['install-replace replaces the code and the style of the menu, two times', async driver => {

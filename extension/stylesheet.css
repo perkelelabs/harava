@@ -28,7 +28,7 @@
 .harava-row-buttons,
 .harava-actions-box,
 .harava-card-box,
-.harava-clean-box {
+.harava-main-box {
   spacing: 6px;
 }
 
@@ -98,7 +98,7 @@
   background-color: rgba(255, 255, 255, 0.08);
 }
 
-.harava-dry-run .harava-card-box {
+.harava-list .harava-card-box {
   border: 1px solid #ffa348;
 }
 
@@ -171,6 +171,6 @@
   color: #8ff0a4;
 }
 
-.harava-clean-button {
+.harava-main-button {
   font-weight: bold;
 }
