@@ -28,17 +28,18 @@ The extension reads `harava status` when the menu opens and every 10 minutes.
 | Control | What it does |
 |---|---|
 | Gear | Opens the preferences window. |
-| `...` | Shows "Scan now (no removal)" (`harava scan`), "Open history file" and "About". |
+| `...` | Shows "Scan now (no removal)" (`harava scan`), "Open history file" and "About". In `dry-run` mode, the scan is not in this list, because the menu has the "Scan now" button. |
 | Messages | Below the header. See "Messages". |
 | Bar | The used space. The marker shows the target. The striped part is the space that must stay free. |
 | "Change" | Sets the free space target to 5, 10, 15, 20 or 25 percent: `harava config set target_free_percent N`. |
-| Status card | Shows when `state` is not `ok`. Below the target with items to remove, it has a "Clean now" button. |
+| Status card | Shows when `state` is not `ok`. Below the target with items to remove, it has a "Scan now" button in `dry-run` mode and a "Clean now" button in `apply` mode. |
 | Dry run card | Shows in `dry-run` mode when the pending plan has items. It opens the list of `harava pending --json`. "Remove these" runs `harava approve --plan <PLAN_ID>`. "Remove and turn on automatic removal" runs `harava approve --plan <PLAN_ID> --apply`. A second dialog asks before the removal. When `plan_id` is `null`, there is no plan, and a message tells that the list is empty. When the output has no `plan_id` string (an old harava), the dialog shows the list with no approval and asks for an update of harava. |
 | FREED TODAY, TOTAL FREED, RECLAIMABLE | Values from `harava status`. |
 | Suggested removals | One row for each suggestion or group, with the size, the reason, the age and the class. A row shows the `hint` of the item, or of the first 3 members of a group. An item with no `action` gets no removal choice, because harava does not remove it (for example a worktree with a detached HEAD). A group with such a member shows how many members harava cannot remove, and offers only "Keep 7d", "Keep all N" and "Open". |
 | Where is the rest? | The `usage` list. A directory row has "Open" and "Add as cleaning path". |
 | RECENT ACTIVITY | The last 4 removals. "Show all" opens the history of `harava history --json --limit 500`, in the groups Today, Yesterday, This week (from Monday) and Older. |
-| "Clean now" | Runs `harava clean`. A spinner shows until the command stops. In `dry-run` mode, `clean` only makes the plan. |
+| "Scan now" | Only in `dry-run` mode, in place of "Clean now". Runs `harava clean --dry-run`, which makes the list for the dry run card and removes nothing. During a pause, the list does not change. The `--dry-run` keeps this true when the mode changed after the menu read the status. A spinner shows until the command stops. |
+| "Clean now" | Only in `apply` mode. Runs `harava clean`, which removes the items that a rule proves safe to remove. A spinner shows until the command stops. |
 | "Pause" | 1 hour, until tomorrow or until you resume: `harava pause 1h`, `until-tomorrow` or `forever`. When the automatic removal is paused, the button is "Resume" (`harava resume`). |
 
 The menu closes the choice rows of "Change", "Pause" and `...` when it closes.
