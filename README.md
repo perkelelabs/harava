@@ -24,7 +24,7 @@ The default mode is `dry-run`. In this mode, the daily run lists what it would r
 
 ## Installation
 
-1. Build and install the binary and the systemd user units:
+1. Install the binary and the systemd user units:
 
    ```sh
    git clone https://github.com/pre/harava.git
@@ -32,34 +32,50 @@ The default mode is `dry-run`. In this mode, the daily run lists what it would r
    just install
    ```
 
-   The binary goes to `~/.local/bin/harava`. Make sure that `~/.local/bin` is in your `PATH`. The timer stays off.
+   The binary goes to `~/.local/bin/harava`. Make sure that `~/.local/bin` is in your `PATH`.
 
-2. Optional: add a cleaning path. The directory must exist. This example adds a directory of git worktrees.
+2. Install the GNOME Shell extension for the top bar menu. Without GNOME Shell, skip this step and the steps after it.
+
+   ```sh
+   just ext-install
+   ```
+
+3. Log out and log in. GNOME Shell finds a new extension only at the start of a session.
+
+4. Enable the extension:
+
+   ```sh
+   gnome-extensions enable harava@repo.pet
+   ```
+
+## Usage
+
+1. Optional: add a cleaning path. The directory must exist. This example adds a directory of git worktrees.
 
    ```sh
    harava root add ~/src/worktrees --policy worktrees
    ```
 
-3. Make the list of what harava would remove, and read it. In `dry-run` mode, `clean` removes nothing.
+2. Make the list of what harava would remove, and read it. In `dry-run` mode, `clean` removes nothing.
 
    ```sh
    harava clean
    harava pending
    ```
 
-4. Optional: remove the items of the list. `harava pending` shows the plan ID.
+3. Optional: remove the items of the list. `harava pending` shows the plan ID.
 
    ```sh
    harava approve --plan <PLAN_ID>
    ```
 
-5. Start the timer that runs `harava clean` one time each day. In `dry-run` mode, the timer updates the list and removes nothing.
+4. Start the timer that runs `harava clean` one time each day. The installation does not start it. In `dry-run` mode, the timer updates the list and removes nothing.
 
    ```sh
    just enable-timer
    ```
 
-6. When the list has only items that you want to remove, turn on the automatic removal:
+5. When the list has only items that you want to remove, turn on the automatic removal:
 
    ```sh
    harava config set mode apply
@@ -67,22 +83,7 @@ The default mode is `dry-run`. In this mode, the daily run lists what it would r
 
    `harava config set mode dry-run` turns it off again.
 
-### GNOME top bar menu
-
-1. Install the extension:
-
-   ```sh
-   just ext-install
-   ```
-
-2. Log out and log in. GNOME Shell finds a new extension only at the start of a session.
-3. Enable the extension:
-
-   ```sh
-   gnome-extensions enable harava@repo.pet
-   ```
-
-### Uninstall
+## Uninstall
 
 ```sh
 gnome-extensions uninstall harava@repo.pet
