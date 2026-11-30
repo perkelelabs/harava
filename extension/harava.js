@@ -21,6 +21,8 @@ export class HaravaError extends Error {
     constructor(args, message) {
         super(`harava ${args.join(' ')}: ${message}`);
         this.name = 'HaravaError';
+        // The message with no arguments, which can be a long list of IDs.
+        this.reason = message;
     }
 }
 

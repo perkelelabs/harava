@@ -8,13 +8,9 @@ import St from 'gi://St';
 
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {
-    classLabel, formatAgeDays, formatAgo, formatBytes, formatClock, tildePath,
-} from './format.js';
+import {formatAgo, formatBytes, formatClock, tildePath} from './format.js';
 
 const HOME = GLib.get_home_dir();
-// The hints of the members that a group row shows, at most.
-const MEMBER_HINTS = 3;
 
 export function label(text, styleClass, params = {}) {
     const widget = new St.Label({
@@ -66,6 +62,15 @@ export function staticItem(styleClass) {
     });
 }
 
+// A menu item that opens the window. The text is in `label`.
+export function linkItem(onActivate) {
+    const item = new PopupMenu.PopupMenuItem('');
+    item.label.x_expand = true;
+    item.add_child(new St.Icon({icon_name: 'go-next-symbolic', style_class: 'popup-menu-arrow'}));
+    item.connect('activate', () => onActivate());
+    return item;
+}
+
 export function vbox(styleClass, children = []) {
     const box = new St.BoxLayout({vertical: true, x_expand: true, style_class: styleClass});
     children.forEach(child => box.add_child(child));
@@ -75,17 +80,6 @@ export function vbox(styleClass, children = []) {
 export function hbox(styleClass, children = []) {
     const box = new St.BoxLayout({x_expand: true, style_class: styleClass});
     children.forEach(child => box.add_child(child));
-    return box;
-}
-
-// A row of buttons in columns of the same width. A null gives an empty
-// column, so that a button has the same place in each row of a list.
-function buttonColumns(buttons) {
-    const columns = buttons.map(widget => widget ?? new St.Widget());
-    for (const column of columns)
-        column.x_expand = true;
-    const box = hbox('harava-row-buttons', columns);
-    box.layout_manager.homogeneous = true;
     return box;
 }
 
@@ -156,88 +150,6 @@ export class StatColumn {
         this.value.text = value;
         this.note.text = note;
     }
-}
-
-function details(...parts) {
-    return parts.filter(part => part).join(' · ');
-}
-
-// One row of "Suggested removals". `on` has: remove, keep, keepDays, open.
-// A group row offers the decision for all members. The row offers the
-// removal only when harava can remove each item: an item with no action
-// (for example a worktree with a detached HEAD) needs the person, and its
-// hint tells what to do.
-export function suggestionRow(suggestion, on) {
-    const isGroup = suggestion.kind === 'group';
-    const count = suggestion.members.length;
-    const manual = suggestion.members.filter(member => member.action === null).length;
-    const removable = isGroup ? manual === 0 : suggestion.action !== null;
-    const name = isGroup ? `${suggestion.name} (${count})` : suggestion.name;
-    const where = isGroup && suggestion.path ? `in ${tildePath(suggestion.path, HOME)}` : null;
-
-    const box = vbox('harava-suggestion', [
-        hbox('harava-row-line', [
-            label(name, 'harava-row-name', {x_expand: true}),
-            label(formatBytes(suggestion.bytes), 'harava-row-size'),
-        ]),
-        label(details(suggestion.reason_text, formatAgeDays(suggestion.age_days),
-            classLabel(suggestion.class), where), 'harava-row-detail'),
-    ]);
-    // The buttons come before the texts that only some rows have.
-    box.add_child(buttonColumns([
-        removable ? button(isGroup ? 'Remove all' : 'Remove',
-            () => on.remove(suggestion), 'harava-destructive') : null,
-        button('Keep 7d', () => on.keepDays(suggestion, 7)),
-        button(isGroup ? 'Keep all' : 'Keep', () => on.keep(suggestion)),
-        suggestion.path !== null ? button('Open', () => on.open(suggestion)) : null,
-    ]));
-    if (suggestion.hint)
-        box.add_child(wrap(label(suggestion.hint, 'harava-row-hint')));
-    if (manual > 0)
-        box.add_child(label(`harava cannot remove ${manual} of these ${count} items.`, 'harava-row-detail'));
-    const hinted = suggestion.members.filter(member => member.hint);
-    for (const member of hinted.slice(0, MEMBER_HINTS))
-        box.add_child(wrap(label(`${member.name}: ${member.hint}`, 'harava-row-hint')));
-    if (hinted.length > MEMBER_HINTS)
-        box.add_child(label(`and ${hinted.length - MEMBER_HINTS} more hints`, 'harava-row-hint'));
-
-    const item = staticItem('harava-row');
-    item.add_child(box);
-    return item;
-}
-
-// The last row of a submenu that shows only a part of its list.
-export function moreRow(count) {
-    const item = staticItem('harava-row');
-    item.add_child(label(`and ${count} more`, 'harava-row-detail'));
-    return item;
-}
-
-const USAGE_NAMES = {
-    podman_images: 'Podman images',
-    podman_volumes: 'Podman volumes',
-};
-
-// One row of "Where is the rest?". `on` has: open, addRoot.
-export function usageRow(entry, on) {
-    const name = entry.path !== null ? tildePath(entry.path, HOME) : USAGE_NAMES[entry.kind] ?? entry.kind;
-    const box = vbox('harava-usage', [
-        hbox('harava-row-line', [
-            label(name, 'harava-row-name', {x_expand: true}),
-            label(formatBytes(entry.bytes), 'harava-row-size'),
-        ]),
-    ]);
-    if (entry.kind === 'directory') {
-        box.add_child(hbox('harava-row-buttons', [
-            button('Open', () => on.open(entry)),
-            button('Add as cleaning path', () => on.addRoot(entry)),
-        ]));
-    } else {
-        box.add_child(label('Only podman removes these. See the suggestions.', 'harava-row-detail'));
-    }
-    const item = staticItem('harava-row');
-    item.add_child(box);
-    return item;
 }
 
 const MESSAGE_ICONS = {

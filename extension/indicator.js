@@ -11,16 +11,14 @@ import * as Animation from 'resource:///org/gnome/shell/ui/animation.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {openDialog} from './dialogs.js';
 import {
-    classLabel, crossedBelowTarget, formatAgeDays, formatAgo, formatBytes,
-    formatClock, formatDay, freePercent, groupHistory, recentTags, scanMessage,
-    spaceLevel, targetBytes, tildePath,
+    crossedBelowTarget, formatAgo, formatBytes, formatClock, formatDay,
+    freePercent, plural, recentTags, scanMessage, spaceLevel, targetBytes,
 } from './format.js';
 import {HaravaMissingError, isCancelled, runHarava, runHaravaJson} from './harava.js';
 import {
-    SpaceBar, StatColumn, button, hbox, iconButton, label, messageRow, moreRow,
-    recentRow, recentTag, spacer, staticItem, suggestionRow, usageRow, vbox, wrap,
+    SpaceBar, StatColumn, button, hbox, iconButton, label, linkItem, messageRow,
+    recentRow, recentTag, spacer, staticItem, vbox, wrap,
 } from './rows.js';
 
 const REFRESH_SECONDS = 10 * 60;
@@ -35,20 +33,12 @@ const PAUSE_CHOICES = [
 const RECENT_ROWS = 4;
 // The messages of the menu, at most. A new message removes the oldest.
 const MESSAGE_ROWS = 5;
-// The rows of a submenu, at most. The lists are the largest first.
-const MENU_ROWS = 20;
-// More than one long dry run, so that its largest items are in the list.
-const HISTORY_LIMIT = 2000;
 const LEVEL_CLASSES = {warning: 'harava-warning', critical: 'harava-critical'};
-const HOME = GLib.get_home_dir();
-
-function details(...parts) {
-    return parts.filter(part => part).join(' · ');
-}
-
-function plural(count, one, many) {
-    return `${count} ${count === 1 ? one : many}`;
-}
+// The window calls Refresh after each command that it runs.
+const DBUS_PATH = '/org/gnome/Shell/Extensions/Harava';
+const DBUS_IFACE = `<node><interface name="org.gnome.Shell.Extensions.Harava">
+<method name="Refresh"/>
+</interface></node>`;
 
 export const HaravaIndicator = GObject.registerClass(
 class HaravaIndicator extends PanelMenu.Button {
@@ -63,11 +53,8 @@ class HaravaIndicator extends PanelMenu.Button {
         this._cleaning = false;
         // True until a status tells the mode, so that the default is safe.
         this._dryRun = true;
-        this._dialog = null;
         // The messages of the menu, the newest first: {kind, text, time}.
         this._messages = [];
-        // For each submenu, the JSON of the list that its rows show.
-        this._submenuKeys = new Map();
 
         this._panelLabel = new St.Label({
             text: '',
@@ -117,6 +104,12 @@ class HaravaIndicator extends PanelMenu.Button {
                 this._pauseChoices.visible = false;
             }
         });
+        this._dbus = Gio.DBusExportedObject.wrapJSObject(DBUS_IFACE, {
+            Refresh: () => {
+                this.refresh();
+            },
+        });
+        this._dbus.export(Gio.DBus.session, DBUS_PATH);
         this._timeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, REFRESH_SECONDS, () => {
             this.refresh();
             return GLib.SOURCE_CONTINUE;
@@ -127,7 +120,7 @@ class HaravaIndicator extends PanelMenu.Button {
     _onDestroy() {
         this._cancellable.cancel();
         GLib.source_remove(this._timeoutId);
-        this._dialog?.close();
+        this._dbus.unexport();
         super._onDestroy();
     }
 
@@ -138,6 +131,7 @@ class HaravaIndicator extends PanelMenu.Button {
             label('harava', 'harava-title'),
             this._modeTag,
             spacer(),
+            iconButton('window-new-symbolic', 'Open the window', () => this._openWindow('suggestions')),
             iconButton('emblem-system-symbolic', 'Preferences', () => {
                 this.menu.close();
                 this._extension.openPreferences();
@@ -199,11 +193,9 @@ class HaravaIndicator extends PanelMenu.Button {
             [this._freedToday.actor, this._freedTotal.actor, this._reclaimable.actor]));
         section.addMenuItem(stats);
 
-        this._suggestionsItem = new PopupMenu.PopupSubMenuMenuItem('', false);
-        this._suggestionsItem.add_style_class_name('harava-submenu');
+        this._suggestionsItem = linkItem(() => this._openWindow('suggestions'));
         section.addMenuItem(this._suggestionsItem);
-        this._usageItem = new PopupMenu.PopupSubMenuMenuItem('', false);
-        this._usageItem.add_style_class_name('harava-submenu');
+        this._usageItem = linkItem(() => this._openWindow('usage'));
         section.addMenuItem(this._usageItem);
 
         const recentHeader = staticItem('harava-recent-header');
@@ -212,7 +204,7 @@ class HaravaIndicator extends PanelMenu.Button {
             this._recentDryRunTag = recentTag(true),
             this._recentRemovedTag = recentTag(false),
             spacer(),
-            button('Show all', () => this._showHistory(), 'flat'),
+            button('Show all', () => this._openWindow('history'), 'flat'),
         ]));
         section.addMenuItem(recentHeader);
         this._recentSection = new PopupMenu.PopupMenuSection();
@@ -243,7 +235,7 @@ class HaravaIndicator extends PanelMenu.Button {
                 label('Examine the list, then approve it.', 'harava-card-body'),
             ]),
         ]));
-        this._dryRunItem.connect('activate', () => this._showPending());
+        this._dryRunItem.connect('activate', () => this._openWindow('dry-run'));
         section.addMenuItem(this._dryRunItem);
     }
 
@@ -476,15 +468,6 @@ class HaravaIndicator extends PanelMenu.Button {
               `${plural(count, 'place', 'places')}`
             : 'No suggested removals';
         item.setSensitive(count > 0);
-        const handlers = {
-            remove: suggestion => this._decide(suggestion, 'remove'),
-            keep: suggestion => this._decide(suggestion, 'keep'),
-            keepDays: (suggestion, days) => this._run(['keep', '--days', String(days),
-                ...this._itemIds(suggestion)], `harava keeps ${this._itemNames(suggestion)} for ${days} days.`),
-            open: suggestion => this._showInFileManager(suggestion.path,
-                suggestion.kind === 'item'),
-        };
-        this._fillSubmenu(item, status.suggestions, suggestion => suggestionRow(suggestion, handlers));
     }
 
     _showUsage(status) {
@@ -495,27 +478,6 @@ class HaravaIndicator extends PanelMenu.Button {
             ? `Where is the rest? ${formatBytes(bytes)} in ${plural(count, 'place', 'places')}`
             : 'Where is the rest? Scan to find out';
         item.setSensitive(count > 0);
-        const handlers = {
-            open: entry => this._showInFileManager(entry.path, false),
-            addRoot: entry => this._addRoot(entry),
-        };
-        this._fillSubmenu(item, status.usage, entry => usageRow(entry, handlers));
-    }
-
-    // Builds the rows of a submenu again only when its list changed, not at
-    // each read of the status. The rows hold no text that depends on the
-    // time. A long list ends with "and N more".
-    _fillSubmenu(item, list, buildRow) {
-        const key = JSON.stringify(list);
-        if (this._submenuKeys.get(item) === key)
-            return;
-        this._submenuKeys.delete(item);
-        item.menu.removeAll();
-        for (const entry of list.slice(0, MENU_ROWS))
-            item.menu.addMenuItem(buildRow(entry));
-        if (list.length > MENU_ROWS)
-            item.menu.addMenuItem(moreRow(list.length - MENU_ROWS));
-        this._submenuKeys.set(item, key);
     }
 
     _showRecent(status, now) {
@@ -531,19 +493,6 @@ class HaravaIndicator extends PanelMenu.Button {
             empty.add_child(label('No removals yet', 'harava-row-detail'));
             this._recentSection.addMenuItem(empty);
         }
-    }
-
-    _itemIds(suggestion) {
-        return suggestion.kind === 'group'
-            ? suggestion.members.map(member => member.id)
-            : [suggestion.id];
-    }
-
-    // The name of an item, or "N items" for a group, for a message.
-    _itemNames(suggestion) {
-        return suggestion.kind === 'group'
-            ? plural(suggestion.members.length, 'item', 'items')
-            : suggestion.name;
     }
 
     // In dry run mode the buttons are "Scan now". The command then has
@@ -599,210 +548,18 @@ class HaravaIndicator extends PanelMenu.Button {
         this._run(['pause', duration], done);
     }
 
-    // Opens a dialog (dialogs.js) and gives the selected value, or null.
-    // After a disable, it opens nothing and gives null.
-    _ask(params) {
-        if (this._cancellable.is_cancelled())
-            return Promise.resolve(null);
+    // The lists are in a window of its own process (ADR 0006). When it is open
+    // already, it shows the page and comes to the front.
+    _openWindow(page) {
         this.menu.close();
-        this._dialog?.close();
-        const {dialog, answer} = openDialog(params);
-        this._dialog = dialog;
-        dialog?.connect('destroy', () => {
-            if (this._dialog === dialog)
-                this._dialog = null;
-        });
-        return answer;
-    }
-
-    // "Remove" or "Keep" for an item, or "Remove all N" or "Keep all N" for
-    // a group: one time for the items that the menu shows. With
-    // group_decision, "now and later" also makes a standing rule for similar
-    // items, with the ID of the group or of the item (docs/status.md). A
-    // removal always asks, a keep asks only for this scope.
-    async _decide(suggestion, decision) {
-        const ids = this._itemIds(suggestion);
-        const names = this._itemNames(suggestion);
-        const remove = decision === 'remove';
-        const scoped = suggestion.group_decision;
-        if (!remove && !scoped) {
-            await this._run(['keep', ...ids], `harava keeps ${names}.`);
-            return;
-        }
-        const verb = remove ? 'Remove' : 'Keep';
-        const isGroup = suggestion.kind === 'group';
-        const size = formatBytes(suggestion.bytes);
-        const where = suggestion.path ? tildePath(suggestion.path, HOME) : classLabel(suggestion.class);
-        const directory = isGroup ? suggestion.path : suggestion.path && GLib.path_get_dirname(suggestion.path);
-        const similar = directory ? `similar items in ${tildePath(directory, HOME)}` : 'similar items';
-        const text = [
-            isGroup ? `${plural(ids.length, 'item', 'items')} in ${where}.` : `${where}.`,
-            remove
-                ? 'The removal is final. harava examines each item again before it removes it.'
-                : `harava keeps ${isGroup ? 'these items' : 'this item'}.`,
-        ];
-        if (scoped) {
-            text.push(`"${verb} now and later" also makes a standing rule for ${similar}` +
-                (remove ? ': it removes them when they are older than the age limit of their class.' : '.') +
-                ' You can cancel the rule in the preferences.');
-        }
-        const choices = [{label: isGroup ? `${verb} these ${ids.length}` : `${verb} this item`, value: 'once'}];
-        if (scoped)
-            choices.push({label: `${verb} now and later`, value: 'standing'});
-        const scope = await this._ask({
-            title: isGroup
-                ? `${verb} ${ids.length} similar items, ${size}?`
-                : `${verb} ${suggestion.name}, ${size}?`,
-            description: text.join(' '),
-            lists: isGroup ? [{
-                rows: suggestion.members.map(member => ({
-                    title: member.name,
-                    size: formatBytes(member.bytes),
-                    detail: details(member.reason_text, formatAgeDays(member.age_days)),
-                })),
-            }] : [],
-            choices,
-        });
-        if (scope === null)
-            return;
-        const standing = scope === 'standing';
-        if (remove) {
-            await this._run(['remove', ...standing ? ['--standing', suggestion.id] : [], ...ids],
-                `The removal of ${names} is done.` +
-                (standing ? ` A standing rule removes ${similar} later.` : ''));
-        } else if (standing) {
-            await this._run(['keep', '--standing', suggestion.id],
-                `harava keeps ${names} and ${similar} now and later.`);
-        } else {
-            await this._run(['keep', ...ids], `harava keeps ${names}.`);
-        }
-    }
-
-    async _showPending() {
-        this.menu.close();
-        let pending;
+        const main = GLib.build_filenamev([this._extension.path, 'window', 'main.js']);
+        // A "%" is a field code in a command line.
+        const command = `gjs -m ${GLib.shell_quote(main)} ${page}`.replaceAll('%', '%%');
         try {
-            pending = await runHaravaJson(['pending', '--json'], this._cancellable);
+            Gio.AppInfo.create_from_commandline(command, 'harava', Gio.AppInfoCreateFlags.SUPPORTS_STARTUP_NOTIFICATION)
+                .launch([], global.create_app_launch_context(0, -1));
         } catch (error) {
-            if (!isCancelled(error))
-                this._addMessage('error', error.message);
-            return;
+            this._addMessage('error', `Cannot open the window. ${error.message}`);
         }
-        // plan_id is null when there is no plan.
-        if (pending.plan_id === null || pending.count === 0) {
-            this._addMessage('info', 'The dry run list is empty.');
-            this.refresh();
-            return;
-        }
-        // harava approves only the plan with this ID. With no ID, an approval
-        // can remove a plan of a later dry run that the person did not see.
-        const canApprove = typeof pending.plan_id === 'string';
-        const now = new Date();
-        const items = plural(pending.count, 'item', 'items');
-        const size = formatBytes(pending.bytes);
-        const choice = await this._ask({
-            title: `Dry run: ${items}, ${size} would be removed`,
-            description: `The dry run of ${formatClock(pending.created, now)} removed nothing.` +
-                (canApprove ? '' : ' The list has no plan ID, thus the menu cannot approve it. ' +
-                    'Update harava.'),
-            lists: [{
-                rows: pending.entries.map(entry => ({
-                    title: entry.path ? tildePath(entry.path, HOME) : entry.name,
-                    size: formatBytes(entry.bytes),
-                    detail: details(classLabel(entry.class), entry.reason_text),
-                })),
-            }],
-            choices: canApprove ? [
-                {label: 'Remove these', value: 'approve'},
-                {label: 'Remove and turn on automatic removal', value: 'apply'},
-            ] : [],
-            cancelLabel: 'Close',
-        });
-        if (choice === null)
-            return;
-        const apply = choice === 'apply';
-        const confirmed = await this._ask({
-            title: `Remove ${items}, ${size}?`,
-            description: 'The removal is final. harava examines each item again and ' +
-                'skips an item that changed. ' + (apply
-                ? 'Then the mode changes to apply: the automatic removal removes items with no question.'
-                : 'The mode stays dry run.'),
-            choices: [{label: `Remove ${size}`, value: true}],
-        });
-        // With the plan ID, harava refuses a plan that a later dry run made
-        // after this dialog showed the list.
-        if (confirmed) {
-            await this._run(['approve', '--plan', pending.plan_id, ...apply ? ['--apply'] : []],
-                'The removal of the dry run list is done.' +
-                (apply ? ' The mode is apply now: the automatic removal is on.' : ''));
-        }
-    }
-
-    async _showHistory() {
-        this.menu.close();
-        let history;
-        try {
-            history = await runHaravaJson(['history', '--json', '--limit', String(HISTORY_LIMIT)],
-                this._cancellable);
-        } catch (error) {
-            if (!isCancelled(error))
-                this._addMessage('error', error.message);
-            return;
-        }
-        const now = new Date();
-        const lists = groupHistory(history.entries, now).map(group => ({
-            title: group.title,
-            note: details(`${formatBytes(group.freedBytes)} freed`,
-                group.dryRunBytes > 0 ? `${formatBytes(group.dryRunBytes)} in dry run` : null),
-            rows: group.entries.map(entry => ({
-                title: entry.path ? tildePath(entry.path, HOME) : entry.name,
-                size: formatBytes(entry.bytes),
-                detail: details(formatClock(entry.time, now), classLabel(entry.class),
-                    entry.trigger === 'auto' ? 'automatic' : 'manual',
-                    entry.dry_run ? 'dry run, nothing removed' : null),
-            })),
-        }));
-        this._ask({
-            title: 'Removal history',
-            description: lists.length > 0
-                ? `The newest ${plural(history.entries.length, 'removal', 'removals')}.`
-                : 'harava has removed nothing yet.',
-            lists,
-            cancelLabel: 'Close',
-        });
-    }
-
-    // "Add as cleaning path" with the policy suggest-only. harava refuses a
-    // path in the tool storage.
-    async _addRoot(entry) {
-        const path = tildePath(entry.path, HOME);
-        const confirmed = await this._ask({
-            title: `Add ${path} as a cleaning path?`,
-            description: 'The policy is suggest-only: harava shows old items there as ' +
-                'suggestions and removes nothing automatically. You can change the policy ' +
-                'in the preferences.',
-            choices: [{label: 'Add', value: true}],
-        });
-        if (confirmed) {
-            await this._run(['root', 'add', '--policy', 'suggest-only', '--', entry.path],
-                `${path} is a cleaning path now, with the policy suggest-only.`);
-        }
-    }
-
-    // An item shows in its folder, a directory opens.
-    _showInFileManager(path, isItem) {
-        this.menu.close();
-        const uri = Gio.File.new_for_path(path).get_uri();
-        Gio.DBus.session.call('org.freedesktop.FileManager1', '/org/freedesktop/FileManager1',
-            'org.freedesktop.FileManager1', isItem ? 'ShowItems' : 'ShowFolders',
-            new GLib.Variant('(ass)', [[uri], '']), null, Gio.DBusCallFlags.NONE, -1,
-            this._cancellable, (connection, result) => {
-                try {
-                    connection.call_finish(result);
-                } catch (error) {
-                    if (!isCancelled(error))
-                        this._addMessage('error', `Cannot open the file manager. ${error.message}`);
-                }
-            });
     }
 });

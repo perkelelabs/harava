@@ -9,6 +9,7 @@ import {
     freePercent, groupHistory, isBelowTarget, recentTags, scanMessage, spaceLevel,
     suggestedItems, targetBytes, tildePath,
 } from '../format.js';
+import {approveDialogs, decide, historyRows, itemIds, mergeRows} from '../window/decide.js';
 
 let failures = 0;
 
@@ -120,6 +121,71 @@ check('no tag for no activity', tags(), {dryRun: false, removed: false});
 check('no tag when all rows are removals', tags(false, false), {dryRun: false, removed: false});
 check('one tag when all rows are dry run', tags(true, true), {dryRun: true, removed: false});
 check('two tags when the rows are mixed', tags(true, false), {dryRun: true, removed: true});
+
+// The decisions of the window: the question and the commands.
+const [volume, group, scratch] = base.suggestions;
+const MEMBERS = ['1a2b3c4d5e6f7081', '9e8d7c6b5a4f3021'];
+const labels = question => question.choices.map(choice => choice.label);
+check('the IDs of a group are its members', itemIds(group), MEMBERS);
+check('the ID of an item', itemIds(volume), [volume.id]);
+
+const removeGroup = decide(group, 'remove', '/home/user');
+check('remove a group: the question', [removeGroup.question.title, labels(removeGroup.question)],
+    ['Remove 2 similar items, 4.4 GB?', ['Remove these 2', 'Remove now and later']]);
+check('remove a group: the members show', removeGroup.question.rows.map(row => row.title),
+    ['myapp-data', 'myapp-logs']);
+check('remove a group one time', removeGroup.command('once'),
+    [['remove', ...MEMBERS], 'The removal of 2 items is done.']);
+check('remove a group now and later', removeGroup.command('standing'),
+    [['remove', '--standing', group.id, ...MEMBERS],
+        'The removal of 2 items is done. A standing rule removes similar items in ~/tmp later.']);
+
+const keepGroup = decide(group, 'keep', '/home/user');
+check('keep a group: the question', labels(keepGroup.question), ['Keep these 2', 'Keep now and later']);
+check('keep a group one time', keepGroup.command('once'), [['keep', ...MEMBERS], 'harava keeps 2 items.']);
+check('keep a group now and later', keepGroup.command('standing'),
+    [['keep', '--standing', group.id], 'harava keeps 2 items and similar items in ~/tmp now and later.']);
+
+const removeScratch = decide(scratch, 'remove', '/home/user');
+check('remove an item: the question', [removeScratch.question.title, labels(removeScratch.question)],
+    ['Remove build-scratch, 60 MB?', ['Remove this item', 'Remove now and later']]);
+check('remove an item now and later', removeScratch.command('standing')[0],
+    ['remove', '--standing', scratch.id, scratch.id]);
+check('keep an item: the question', labels(decide(scratch, 'keep', '/home/user').question),
+    ['Keep this item', 'Keep now and later']);
+
+const removeVolume = decide(volume, 'remove', '/home/user');
+check('a removal with no group decision asks one question', labels(removeVolume.question), ['Remove this item']);
+check('a removal with no group decision', removeVolume.command('once')[0], ['remove', volume.id]);
+const keepVolume = decide(volume, 'keep', '/home/user');
+check('a keep with no group decision asks nothing', keepVolume.question, null);
+check('a keep with no group decision', keepVolume.command('once'),
+    [['keep', volume.id], 'harava keeps myapp-cache.']);
+
+const pending = fixture('pending.json');
+const approve = approveDialogs(pending, now);
+check('the approval names the plan', approve.command('approve'),
+    [['approve', '--plan', pending.plan_id], 'The removal of the dry run list is done.']);
+check('the approval with the mode apply', approve.command('apply'),
+    [['approve', '--plan', pending.plan_id, '--apply'],
+        'The removal of the dry run list is done. The mode is apply now: the automatic removal is on.']);
+check('the approval asks with the size', [approve.question('approve').title, labels(approve.question('approve'))],
+    ['Remove 2 items, 18 GB?', ['Remove 18 GB']]);
+check('a plan with an ID has an approval', approve.canApprove, true);
+check('a plan with no ID has no approval', approveDialogs({...pending, plan_id: undefined}, now).canApprove, false);
+
+check('the history has a header for each group', historyRows([
+    entry(local(2026, 11, 26, 11), 100, true),
+    entry(local(2026, 11, 25, 18), 300),
+].map(e => ({...e, name: 'x', path: null, class: 'temporary', trigger: 'auto'})), now, '/home/user')
+    .map(row => row.header ?? row.title), ['Today', 'x', 'Yesterday', 'x']);
+
+// [position, the number of removed rows, the added rows] of one splice.
+check('no change of the rows', mergeRows(['a', 'b'], ['a', 'b']), null);
+check('a row in the middle goes away', mergeRows(['a', 'b', 'c'], ['a', 'c']), [1, 1, []]);
+check('a row changes', mergeRows(['a', 'b', 'c'], ['a', 'x', 'c']), [1, 1, ['x']]);
+check('the first rows', mergeRows([], ['a', 'b']), [0, 0, ['a', 'b']]);
+check('equal rows next to each other', mergeRows(['a', 'a'], ['a']), [1, 1, []]);
 
 const monday = new Date(2026, 10, 23, 12, 0);
 check('on a Monday, Sunday is yesterday and nothing is "This week"',

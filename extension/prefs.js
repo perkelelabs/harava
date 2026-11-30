@@ -9,7 +9,7 @@ import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-import {classLabel, formatDay, tildePath} from './format.js';
+import {classLabel, details, formatDay, tildePath} from './format.js';
 import {isCancelled, runHarava, runHaravaConfig, runHaravaJson} from './harava.js';
 
 const POLICIES = [
@@ -41,10 +41,6 @@ const VOLUME_CLASSES = [
     ['package_cache', 'Package caches'],
     ['empty_anonymous', 'Empty anonymous volumes'],
 ];
-
-function details(...parts) {
-    return parts.filter(part => part).join(' · ');
-}
 
 export default class HaravaPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {

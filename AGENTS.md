@@ -2,7 +2,7 @@
 
 - Disk cleaner for developer machines: removes build output, temporary directories, old model downloads, container images and merged git worktrees. A GNOME top bar menu shows free space, history and suggested removals
 - Detail lives in `docs/`: architecture, classification rules, config, building. Design decisions live in `docs/adr/` (see below)
-- Two parts: the `harava` Rust binary holds all logic; the GNOME Shell extension in `extension/` stays thin. It only shows `harava status` and calls `harava` commands. It never removes files itself
+- Two parts: the `harava` Rust binary holds all logic; the GNOME Shell extension in `extension/` stays thin. It only shows `harava status` and calls `harava` commands. It never removes files itself. The lists and the decisions are in a GTK window, `extension/window/`, which the menu starts as its own process (ADR 0006)
 - `harava status` JSON is the backend <-> extension contract; change it deliberately, update both sides
 - Several agents share one working tree: it must compile at every save. Land changes across modules in one compiling step (add new API first, switch callers, then remove old)
 - Never block the GNOME Shell main loop: call the backend with async `Gio.Subprocess`, never synchronous spawn or file reads of unknown size

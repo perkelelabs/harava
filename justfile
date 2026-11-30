@@ -44,13 +44,14 @@ install-replace: install ext-pack
 enable-timer:
     systemctl --user enable --now harava.timer
 
-# Stop the timer, and remove the units and the binary. The config and the state stay.
+# Stop the timer, and remove the units, the binary and the desktop entry. The config and the state stay.
 uninstall:
     -systemctl --user disable --now harava.timer
     rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/harava.service"
     rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/harava.timer"
     systemctl --user daemon-reload
     rm -f "$HOME/.local/bin/harava"
+    rm -f "{{data_directory()}}/applications/pet.repo.harava.desktop"
 
 # Run the unit tests of the extension helpers. Needs gjs, not GNOME Shell.
 ext-unit:

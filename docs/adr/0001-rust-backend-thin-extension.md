@@ -1,6 +1,6 @@
 # Rust binary holds all logic, the GNOME extension only shows it
 
-Status: accepted.
+Status: accepted. ADR 0006 adds a window for the lists.
 
 The cleaner must run from a systemd timer with no desktop session, and its removal rules need tests that build real directory trees. Thus all classification and removal is in one Rust binary, `harava`, written in the same language as the other tools of the maintainer. The GNOME Shell extension only shows the output of `harava status` and calls `harava` commands. It never removes a file itself.
 

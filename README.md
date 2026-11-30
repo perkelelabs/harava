@@ -9,7 +9,7 @@ harava is a disk cleaner for Linux developer machines. In the cleaning paths tha
 
 It also removes old Podman images that no container uses, and runs `go clean -cache` when the Go build cache is larger than 15 GiB.
 
-By default, harava removes an item automatically only when a rule proves that the item is temporary, that you can build or download it again, or that the pull request of the worktree is merged. harava lists other old items as suggestions, and you decide about them. A GNOME top bar menu shows the free space, the suggestions and the removal history.
+By default, harava removes an item automatically only when a rule proves that the item is temporary, that you can build or download it again, or that the pull request of the worktree is merged. harava lists other old items as suggestions, and you decide about them. A GNOME top bar menu shows the free space, and opens a window with the suggestions, the dry run list and the removal history.
 
 The default mode is `dry-run`. In this mode, the daily run lists what it would remove, and removes nothing.
 
@@ -90,7 +90,7 @@ git pull
 just install-replace
 ```
 
-This replaces the binary and the running top bar menu with no logout. When a new login is necessary, the command tells you. Without GNOME Shell, use `just install`.
+This replaces the binary and the running top bar menu with no logout. A window of harava that is open runs the old version until you close it. When a new login is necessary, the command tells you. Without GNOME Shell, use `just install`.
 
 ## Uninstall
 

@@ -82,7 +82,7 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT TERM
 
-mkdir -p "$sandbox"/{home,data,config/glib-2.0/settings,cache,state,run,bin,tmp,fake,fake-prefs}
+mkdir -p "$sandbox"/{home,data,config/glib-2.0/settings,cache,state,run,bin,tmp,fake,fake-prefs,fake-window}
 chmod 700 "$sandbox/run"
 ln -s "$here/fake-harava" "$sandbox/bin/harava"
 # The other programs of the sandbox: links to the programs of /usr/bin and
@@ -207,6 +207,12 @@ if [[ -z $only ]]; then
     timeout 120 /usr/bin/gjs -m "$here/prefs-launcher.js" --check "$extensions/$uuid" \
     > "$sandbox/prefs.log" 2>&1 || failed=1
   grep -E '^(ok|FAIL|     |prefs check)' "$sandbox/prefs.log" || true
+
+  echo "== window check"
+  env -i "${sandbox_env[@]}" DBUS_SESSION_BUS_ADDRESS="$bus" HARAVA_FAKE_STATE="$sandbox/fake-window" \
+    timeout 180 /usr/bin/gjs -m "$here/window-check.js" "$extensions/$uuid" \
+    > "$sandbox/window.log" 2>&1 || failed=1
+  grep -E '^(ok|FAIL|     |window check)' "$sandbox/window.log" || true
 fi
 
 echo "== log check"
@@ -235,9 +241,11 @@ error_blocks() {
     END { flush() }
   ' "$1"
 }
-for file in "$log" "$sandbox/prefs.log"; do
+for file in "$log" "$sandbox/prefs.log" "$sandbox/window.log"; do
   [[ -f $file ]] || continue
   errors=$(error_blocks "$file")
+  # Each error of the window process is an error of harava.
+  [[ $file == */window.log ]] && errors=${errors//OTHER: /HARAVA: }
   [[ -z $errors ]] && continue
   echo "$(basename "$file"):"
   echo "$errors"

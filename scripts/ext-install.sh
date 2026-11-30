@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Installs the extension package to DIR. It does not enable the extension.
+# Also installs the desktop entry of the window, so that GNOME Shell shows its
+# name and icon.
 #
 #   ext-install.sh ZIP DIR
 set -euo pipefail
@@ -27,3 +29,17 @@ for file in extension.js metadata.json; do
 done
 rm -rf "$installed"
 mv "$new" "$installed"
+
+# The file name is the application ID of window/app.js.
+applications=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+mkdir -p "$applications"
+/usr/bin/cat > "$applications/pet.repo.harava.desktop" << EOF
+[Desktop Entry]
+Type=Application
+Name=harava
+Comment=Disk cleaner for developer machines
+Exec=gjs -m "$installed/window/main.js"
+Icon=$installed/icons/harava.svg
+Categories=System;Utility;
+StartupNotify=true
+EOF

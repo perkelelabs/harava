@@ -6,6 +6,15 @@ const UNITS = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+// The parts that are not empty, as one line.
+export function details(...parts) {
+    return parts.filter(part => part).join(' · ');
+}
+
+export function plural(count, one, many) {
+    return `${count} ${count === 1 ? one : many}`;
+}
+
 // Decimal units, as the GNOME file manager shows them: "8.3 GB", "618 GB".
 export function formatBytes(bytes) {
     let value = bytes;

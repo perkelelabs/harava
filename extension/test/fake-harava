@@ -14,8 +14,9 @@
 #               when the timer runs a long clean.
 #   config.json the config; `config set` and `root add|remove` change it. A
 #               copy of fixtures/config.json at the first call.
-#   output.log  for `clean`: one line for each call, which tells if the
-#               output got to the extension or the write failed.
+#   slow        when it exists, `remove` takes 1 second.
+#   output.log  for `clean` and a slow `remove`: one line for each call, which
+#               tells if the output got to the extension or the write failed.
 set -euo pipefail
 
 fixtures="$(dirname "$(readlink -f "$0")")/fixtures"
@@ -53,6 +54,19 @@ plan_id() {
 edit_config() {
   jq "$@" "$config" > "$config.new"
   mv "$config.new" "$config"
+}
+
+# Output after some time, as harava gives it. When the extension stopped
+# reading (a cancel or an exit closes the pipes), the writes fail with EPIPE;
+# output.log records the result.
+slow_output() {
+  sleep "$2"
+  trap '' PIPE
+  if echo "fake $1: nothing removed" && echo "fake $1: done" >&2; then
+    echo "$1: output written" >> "$state/output.log"
+  else
+    echo "$1: output write failed" >> "$state/output.log"
+  fi
 }
 
 case "${1:-} ${2:-}" in
@@ -127,18 +141,13 @@ case "${1:-} ${2:-}" in
       '{version: 1, rules: .standing_rules, keeps: $keeps[0]}' "$config"
     ;;
   "clean "*)
-    # Long enough for the test to see the spinner. Then output, as harava
-    # gives it. When the extension stopped reading (a cancel closes the
-    # pipes), the writes fail with EPIPE; output.log records the result.
-    sleep 2
-    trap '' PIPE
-    if echo "fake clean: nothing removed" && echo "fake clean: done" >&2; then
-      echo "clean: output written" >> "$state/output.log"
-    else
-      echo "clean: output write failed" >> "$state/output.log"
-    fi
+    # Long enough for the test to see the spinner.
+    slow_output clean 2
     ;;
-  "scan "* | "remove "* | "keep "* | "unkeep "* | "rule cancel" | "pause "* | "resume "*)
+  "remove "*)
+    [[ ! -f $state/slow ]] || slow_output remove 1
+    ;;
+  "scan "* | "keep "* | "unkeep "* | "rule cancel" | "pause "* | "resume "*)
     ;;
   *)
     echo "fake harava: unknown command: $*" >&2
