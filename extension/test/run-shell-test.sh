@@ -98,6 +98,12 @@ done
 echo error > "$sandbox/fake-prefs/scenario"
 mkdir -p "$extensions/$uuid"
 unzip -q "$zip" -d "$extensions/$uuid"
+# Older than the shell, as after a login (scripts/ext-replace.sh).
+touch -d '1 hour ago' "$extensions/$uuid"/{extension.js,metadata.json}
+# For the tests of install-replace: the scripts, and a copy of the source.
+cp -r "$here/../../scripts" "$sandbox/scripts"
+cp -r "$here/.." "$sandbox/source"
+rm -rf "$sandbox/source/test"
 cp -r "$here/driver" "$extensions/$driver"
 
 # The driver comes first: a disable of harava then does not disable it too.

@@ -83,6 +83,15 @@ The default mode is `dry-run`. In this mode, the daily run lists what it would r
 
    `harava config set mode dry-run` turns it off again.
 
+## Update
+
+```sh
+git pull
+just install-replace
+```
+
+This replaces the binary and the running top bar menu with no logout. When a new login is necessary, the command tells you. Without GNOME Shell, use `just install`.
+
 ## Uninstall
 
 ```sh

@@ -36,6 +36,10 @@ install: build
     install -D -m 0644 systemd/harava.timer "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/harava.timer"
     systemctl --user daemon-reload
 
+# Install as `install` and `ext-install` do, and replace the running extension with no logout.
+install-replace: install ext-pack
+    scripts/ext-replace.sh target/harava@repo.pet.zip "{{data_directory()}}/gnome-shell/extensions"
+
 # Start the daily timer that runs harava clean.
 enable-timer:
     systemctl --user enable --now harava.timer
@@ -54,9 +58,7 @@ ext-unit:
 
 # Make the extension package target/harava@repo.pet.zip, with no test files.
 ext-pack:
-    mkdir -p target
-    rm -f target/harava@repo.pet.zip
-    cd extension && zip -q -r ../target/harava@repo.pet.zip . -x 'test/*'
+    scripts/ext-pack.sh extension target/harava@repo.pet.zip
 
 # Run the extension tests in an isolated headless GNOME Shell (docs/extension.md).
 ext-test only="": ext-unit ext-pack
@@ -64,7 +66,5 @@ ext-test only="": ext-unit ext-pack
 
 # Install the extension to DIR, by default $XDG_DATA_HOME/gnome-shell/extensions. It does not enable it.
 ext-install dir=(data_directory() / "gnome-shell/extensions"): ext-pack
-    rm -rf "{{dir}}/harava@repo.pet"
-    mkdir -p "{{dir}}/harava@repo.pet"
-    unzip -q target/harava@repo.pet.zip -d "{{dir}}/harava@repo.pet"
+    scripts/ext-install.sh target/harava@repo.pet.zip "{{dir}}"
     @echo "Log out and log in, then run: gnome-extensions enable harava@repo.pet"

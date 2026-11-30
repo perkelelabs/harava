@@ -20,6 +20,7 @@ Run `just` to list the recipes.
 | `just check` | Do the same checks as the CI: `fmt-check`, `lint` and `test`. |
 | `just run <args>` | Run harava, for example `just run config get mode`. |
 | `just install` | Build the release binary, copy it from the cargo target directory (`$CARGO_TARGET_DIR` or `target/`) to `~/.local/bin/harava`, copy the systemd user units of `systemd/` to `~/.config/systemd/user/`, and run `systemctl --user daemon-reload`. It does not enable the timer. |
+| `just install-replace` | Do `install` and `ext-install`, and replace the running GNOME Shell extension with no logout. See [extension.md](extension.md), "Update with no logout". |
 | `just enable-timer` | Enable and start the daily timer: `systemctl --user enable --now harava.timer`. |
 | `just uninstall` | Stop and disable the timer, and remove the units and the binary. The config and the state files stay. |
 | `just ext-unit` | Run the unit tests of the extension helpers. Needs `gjs`, not GNOME Shell. |

@@ -4,6 +4,7 @@
 // (../fake-harava), the widgets and the messages of the menu. Before each
 // click, a stage pick makes sure that the point is on the widget.
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 
@@ -17,6 +18,7 @@ const UUID = 'harava@repo.pet';
 const FAKE = GLib.getenv('HARAVA_FAKE_STATE');
 const TEST_DIR = GLib.getenv('HARAVA_TEST_DIR');
 const HARAVA = `${TEST_DIR}/bin/harava`;
+const EXTENSIONS_DIR = `${TEST_DIR}/data/gnome-shell/extensions`;
 
 // IDs in fixtures/status.json and fixtures/pending.json.
 const VOLUME = '6f1c2a9e0b7d4e35';
@@ -329,6 +331,36 @@ function expect(what, actual, expected) {
 
 function expectTrue(what, value) {
     expect(what, Boolean(value), true);
+}
+
+// Runs a script of scripts/ and gives its output. The scripts call GNOME
+// Shell on the bus, thus a synchronous spawn would stop the test.
+async function runScript(name, ...args) {
+    const process = Gio.Subprocess.new([`${TEST_DIR}/scripts/${name}`, ...args],
+        Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE);
+    const output = await new Promise((resolve, reject) =>
+        process.communicate_utf8_async(null, null, (_process, result) => {
+            try {
+                resolve(process.communicate_utf8_finish(result)[1]);
+            } catch (error) {
+                reject(error);
+            }
+        }));
+    if (!process.get_successful())
+        throw new Error(`${name}: ${output}`);
+    return output;
+}
+
+// Changes a file of the source copy, makes the package and replaces the
+// extension in this shell, as `just install-replace` does.
+async function replaceExtension(file, change) {
+    const path = `${TEST_DIR}/source/${file}`;
+    const text = readFile(path);
+    const changed = change(text);
+    expectTrue(`a change of ${file}`, changed !== text);
+    writeFile(path, changed);
+    await runScript('ext-pack.sh', `${TEST_DIR}/source`, `${TEST_DIR}/new.zip`);
+    return runScript('ext-replace.sh', `${TEST_DIR}/new.zip`, EXTENSIONS_DIR);
 }
 
 function extensionState() {
@@ -1064,6 +1096,52 @@ const TESTS = [
         await clickButton(driver, box, 'More');
         await clickText(driver, box, 'About');
         await choose(driver, await waitForDialog('about'), 'Close');
+    }],
+
+    ['install-replace replaces the code and the style of the menu, two times', async driver => {
+        for (const [title, width] of [['harava two', 222], ['harava three', 333]]) {
+            await replaceExtension('stylesheet.css', text => `${text}.harava-title { width: ${width}px; }\n`);
+            const output = await replaceExtension('indicator.js', text =>
+                text.replace(/label\('harava[^']*', 'harava-title'\)/, `label('${title}', 'harava-title')`));
+            expectTrue(`the output tells the replacement: ${output}`, /^The extension is replaced\./m.test(output));
+            expect('state', extensionState(), ExtensionState.ACTIVE);
+            const box = await openMenu(driver);
+            expect('the new style', findLabel(box, title).get_theme_node().get_width(), width);
+            closeMenu();
+        }
+        const code = readFile(`${EXTENSIONS_DIR}/${UUID}/code-dir`).trim();
+        expectTrue(`the code directory ${code}`, /^code-[0-9a-f]{16}$/.test(code));
+    }],
+
+    ['install-replace repairs a version with an error', async driver => {
+        const good = readFile(`${TEST_DIR}/source/indicator.js`);
+        await replaceExtension('indicator.js', text => `${text}\nthis is not JavaScript\n`);
+        expect('no indicator', ind(), null);
+        expect('state', extensionState(), ExtensionState.ACTIVE);
+        await replaceExtension('indicator.js', () => good);
+        await waitFor('the indicator', () => ind());
+        const box = await openMenu(driver);
+        findLabel(box, '620 GB free of 2.0 TB');
+    }],
+
+    ['install-replace of a disabled extension does not enable it', async () => {
+        await setEnabled(false);
+        const output = await replaceExtension('stylesheet.css', text => `${text}/* disabled */\n`);
+        expectTrue(`the output tells the state: ${output}`, /^The extension is not active/m.test(output));
+        expect('state', extensionState(), ExtensionState.INACTIVE);
+        expectTrue('the new file is installed',
+            readFile(`${EXTENSIONS_DIR}/${UUID}/stylesheet.css`).includes('/* disabled */'));
+    }],
+
+    // After this test, the installed loader is newer than the shell. Thus the
+    // test is the last of install-replace.
+    ['install-replace with a new loader asks for a login, and the extension continues', async driver => {
+        const indicator = ind();
+        const output = await replaceExtension('extension.js', text => `${text}// A new loader.\n`);
+        expectTrue(`the output asks for a login: ${output}`, /^Log out and log in/m.test(output));
+        expect('state', extensionState(), ExtensionState.ACTIVE);
+        expectTrue('the same indicator', ind() === indicator);
+        await openMenu(driver);
     }],
 
     ['disable closes an open dialog, and after enable the menu has no message', async driver => {
