@@ -6,7 +6,7 @@ import System from 'system';
 
 import {
     crossedBelowTarget, formatAgeDays, formatAgo, formatBytes, formatClock,
-    freePercent, groupHistory, isBelowTarget, scanMessage, spaceLevel,
+    freePercent, groupHistory, isBelowTarget, recentTags, scanMessage, spaceLevel,
     suggestedItems, targetBytes, tildePath,
 } from '../format.js';
 
@@ -109,6 +109,18 @@ check('history groups', groups.map(g => [g.title, g.entries.length, g.freedBytes
     ['This week', 1, 400, 0],
     ['Older', 1, 500, 0],
 ]);
+check('a history group shows the largest entry first', groupHistory([
+    entry(local(2026, 11, 26, 11), 100),
+    entry(local(2026, 11, 26, 10), 300, true),
+    entry(local(2026, 11, 26, 9), 200),
+], now)[0].entries.map(e => e.bytes), [300, 200, 100]);
+
+const tags = (...dryRuns) => recentTags(dryRuns.map(dryRun => entry(local(2026, 11, 26, 11), 1, dryRun)));
+check('no tag for no activity', tags(), {dryRun: false, removed: false});
+check('no tag when all rows are removals', tags(false, false), {dryRun: false, removed: false});
+check('one tag when all rows are dry run', tags(true, true), {dryRun: true, removed: false});
+check('two tags when the rows are mixed', tags(true, false), {dryRun: true, removed: true});
+
 const monday = new Date(2026, 10, 23, 12, 0);
 check('on a Monday, Sunday is yesterday and nothing is "This week"',
     groupHistory([entry(local(2026, 11, 22, 9), 1), entry(local(2026, 11, 20, 9), 2)], monday)

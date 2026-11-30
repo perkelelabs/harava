@@ -42,7 +42,7 @@ const dir = Gio.File.new_for_path(args[0]);
 const metadata = JSON.parse(new TextDecoder().decode(dir.get_child('metadata.json').load_contents(null)[1]));
 const extension = {uuid: metadata.uuid, dir, path: dir.get_path(), metadata};
 const FAKE = GLib.getenv('HARAVA_FAKE_STATE');
-const PAGES = ['paths', 'exceptions', 'limits', 'volumes', 'mode'];
+const PAGES = ['paths', 'exceptions', 'limits', 'volumes', 'mode', 'about'];
 
 let failures = 0;
 
@@ -93,6 +93,25 @@ function editConfig(edit) {
     const config = JSON.parse(readFile('config.json'));
     edit(config);
     GLib.file_set_contents(`${FAKE}/config.json`, JSON.stringify(config));
+}
+
+// Makes the history file, and an application for it that writes the path of
+// the file to the file "opened".
+function makeHistoryFile() {
+    const directory = `${GLib.get_user_state_dir()}/harava`;
+    const history = `${directory}/history.jsonl`;
+    GLib.mkdir_with_parents(directory, 0o755);
+    GLib.file_set_contents(history, '{"name":"example"}\n');
+    const opener = `${FAKE}/opener`;
+    GLib.file_set_contents(opener, `#!/bin/sh\nprintf %s "$1" > "${FAKE}/opened"\n`);
+    GLib.chmod(opener, 0o755);
+    const applications = `${GLib.get_user_data_dir()}/applications`;
+    GLib.mkdir_with_parents(applications, 0o755);
+    GLib.file_set_contents(`${applications}/harava-test.desktop`, '[Desktop Entry]\nType=Application\n' +
+        `Name=harava test\nExec=${opener} %f\nMimeType=text/plain;\n`);
+    GLib.file_set_contents(`${GLib.get_user_config_dir()}/mimeapps.list`,
+        '[Default Applications]\ntext/plain=harava-test.desktop\n');
+    return history;
 }
 
 function clearCalls() {
@@ -168,6 +187,8 @@ async function runChecks(window) {
         w instanceof Adw.PreferencesRow && w.title.endsWith(': cannot read the state files: ' +
             'permission denied (fake error)'));
     expect('the error page shows the message of harava', error.title.startsWith('harava '), true);
+    expect('no harava version while harava fails',
+        row(page(window, 'about'), 'harava version').subtitle, 'unknown');
 
     // A config that the pages cannot show gives the error page, not the
     // loading page.
@@ -176,12 +197,25 @@ async function runChecks(window) {
     tryAgain(error);
     const pageError = await waitFor('the error page for a config with no roots', () =>
         [...widgets(window)].find(w => w instanceof Adw.PreferencesRow && w.title === 'config.roots is undefined'));
-    expect('a config with no roots shows the error page', pageNames(window), ['error']);
+    expect('a config with no roots shows the error page', pageNames(window), ['error', 'about']);
 
     GLib.unlink(`${FAKE}/config.json`);
     tryAgain(pageError);
     await waitFor('the pages', () => PAGES.every(name => pageNames(window).includes(name)));
     expect('pages', pageNames(window), PAGES);
+
+    const about = page(window, 'about');
+    expect('the About page shows the version of the extension',
+        row(about, 'Extension version').subtitle, '0.1.0');
+    await waitFor('the version of harava', () => row(about, 'harava version').subtitle === '0.1.0');
+    clearCalls();
+    rowButton(about, 'History file', 'Show history file').emit('clicked');
+    await waitFor('a toast for the missing file', () => hasToast(window, /^There is no history file yet\./));
+    expect('the history file needs no call of harava', calls(), []);
+
+    const history = makeHistoryFile();
+    rowButton(about, 'History file', 'Show history file').emit('clicked');
+    await waitFor('the default application opens the history file', () => readFile('opened') === history);
 
     const limits = page(window, 'limits');
     expect('age limits show the config', [

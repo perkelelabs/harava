@@ -4,11 +4,12 @@
 // never writes config.json (ADR 0001). docs/config.md describes each key.
 import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-import {classLabel, formatDay} from './format.js';
+import {classLabel, formatDay, tildePath} from './format.js';
 import {isCancelled, runHarava, runHaravaConfig, runHaravaJson} from './harava.js';
 
 const POLICIES = [
@@ -47,12 +48,12 @@ function details(...parts) {
 
 export default class HaravaPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
-        new PreferencesController(window).load();
+        new PreferencesController(window, this.metadata).load();
     }
 }
 
 class PreferencesController {
-    constructor(window) {
+    constructor(window, metadata) {
         this._window = window;
         // Stops the reads of the config when the window closes.
         this._cancellable = new Gio.Cancellable();
@@ -70,11 +71,15 @@ class PreferencesController {
         loading.add(group);
         this._pages = [loading];
         window.add(loading);
+        // Also with the loading page and the error page.
+        this._about = this._aboutPage(metadata);
+        window.add(this._about);
     }
 
     // A config that the pages cannot show is an error, as a failed command
     // is.
     async load() {
+        this._readVersion();
         let pages;
         try {
             const [config, rules] = await Promise.all([
@@ -98,12 +103,12 @@ class PreferencesController {
 
     _showPages(pages) {
         const visible = this._window.get_visible_page_name();
-        for (const page of this._pages)
+        for (const page of [...this._pages, this._about])
             this._window.remove(page);
         this._pages = pages;
-        for (const page of pages)
+        for (const page of [...pages, this._about])
             this._window.add(page);
-        if (pages.some(page => page.name === visible))
+        if ([...pages, this._about].some(page => page.name === visible))
             this._window.set_visible_page_name(visible);
     }
 
@@ -122,17 +127,20 @@ class PreferencesController {
             if (this._cancellable.is_cancelled())
                 return;
             // The newest message shows at once, the older ones after it.
-            if (failure !== null) {
-                this._window.add_toast(new Adw.Toast({
-                    title: failure.message,
-                    use_markup: false,
-                    timeout: 0,
-                    priority: Adw.ToastPriority.HIGH,
-                }));
-            }
+            if (failure !== null)
+                this._showToast(failure.message);
             if (failure !== null || reload)
                 await this.load();
         });
+    }
+
+    _showToast(text) {
+        this._window.add_toast(new Adw.Toast({
+            title: text,
+            use_markup: false,
+            timeout: 0,
+            priority: Adw.ToastPriority.HIGH,
+        }));
     }
 
     _set(key, value) {
@@ -400,5 +408,62 @@ class PreferencesController {
         }
         page.add(group);
         return page;
+    }
+
+    _aboutPage(metadata) {
+        const page = new Adw.PreferencesPage({
+            name: 'about',
+            title: 'About',
+            icon_name: 'help-about-symbolic',
+        });
+        const versions = new Adw.PreferencesGroup({
+            title: 'harava',
+            description: 'Disk cleaner for developer machines.',
+        });
+        versions.add(new Adw.ActionRow({
+            title: 'Extension version',
+            subtitle: String(metadata['version-name'] ?? metadata.version ?? 'unknown'),
+        }));
+        this._version = new Adw.ActionRow({title: 'harava version', subtitle: 'unknown'});
+        versions.add(this._version);
+        page.add(versions);
+
+        const history = new Adw.PreferencesGroup({title: 'History'});
+        const path = GLib.build_filenamev([GLib.get_user_state_dir(), 'harava', 'history.jsonl']);
+        history.add(this._buttonRow('History file', tildePath(path, GLib.get_home_dir()),
+            'Show history file', () => this._showHistoryFile(path)));
+        page.add(history);
+        return page;
+    }
+
+    // The output is "harava 0.1.0". After a failed read, the next load()
+    // reads it again.
+    async _readVersion() {
+        if (this._version.subtitle !== 'unknown')
+            return;
+        try {
+            const version = await runHarava(['--version'], this._cancellable);
+            this._version.subtitle = version.trim().replace(/^harava /, '');
+        } catch {
+            // The error page tells why harava fails.
+        }
+    }
+
+    _showHistoryFile(path) {
+        const file = Gio.File.new_for_path(path);
+        if (!file.query_exists(null)) {
+            this._showToast('There is no history file yet. harava makes it at the first ' +
+                'removal or dry run.');
+            return;
+        }
+        const context = this._window.get_display().get_app_launch_context();
+        Gio.AppInfo.launch_default_for_uri_async(file.get_uri(), context, this._cancellable, (_source, result) => {
+            try {
+                Gio.AppInfo.launch_default_for_uri_finish(result);
+            } catch (error) {
+                if (!isCancelled(error))
+                    this._showToast(`Cannot open the history file. ${error.message}`);
+            }
+        });
     }
 }

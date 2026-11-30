@@ -484,7 +484,7 @@ const TESTS = [
     ['Remove all of a group asks, then removes the shown members one time', async driver => {
         const submenu = await openSubmenu(driver, /^Suggested removals/);
         await shot(driver, 'menu-suggestions', ind().menu.actor);
-        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Remove all 2');
+        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Remove all');
         const dialog = await waitForDialog('remove the group');
         await shot(driver, 'dialog-remove-group', dialog.dialogLayout);
         const content = dialogContent(dialog);
@@ -500,7 +500,7 @@ const TESTS = [
 
     ['Remove now and later of a group removes the shown members and makes a rule', async driver => {
         const submenu = await openSubmenu(driver, /^Suggested removals/);
-        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Remove all 2');
+        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Remove all');
         await choose(driver, await waitForDialog('remove the group'), 'Remove now and later');
         await waitForCall(`remove --standing ${GROUP} ${MEMBERS}`);
         expect('actions', actions(), [`remove --standing ${GROUP} ${MEMBERS}`]);
@@ -510,7 +510,7 @@ const TESTS = [
 
     ['Keep now and later of a group makes a standing keep rule', async driver => {
         const submenu = await openSubmenu(driver, /^Suggested removals/);
-        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Keep all 2');
+        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Keep all');
         const dialog = await waitForDialog('keep the group');
         expect('buttons', dialogContent(dialog).buttons, ['Cancel', 'Keep these 2', 'Keep now and later']);
         await choose(driver, dialog, 'Keep now and later');
@@ -588,7 +588,7 @@ const TESTS = [
         findLabel(group, 'feature-b: git -C /home/user/src/myapp worktree remove ' +
             '/home/user/src/worktrees/feature-b');
         findButton(group, 'Keep 7d');
-        await clickButton(driver, group, 'Keep all 2');
+        await clickButton(driver, group, 'Keep all');
         const dialog = await waitForDialog('keep the group');
         expect('buttons', dialogContent(dialog).buttons, ['Cancel', 'Keep these 2', 'Keep now and later']);
         await choose(driver, dialog, 'Keep these 2');
@@ -607,7 +607,7 @@ const TESTS = [
         await ind().refresh();
         expectTrue('the same list keeps its rows', suggestionRows()[0] === rows[0]);
 
-        await clickButton(driver, row(submenu, 'run-* (120)'), 'Remove all 120');
+        await clickButton(driver, row(submenu, 'run-* (120)'), 'Remove all');
         const dialog = await waitForDialog('remove the group');
         expect('title', dialogContent(dialog).title, 'Remove 120 similar items, 120 MB?');
         expect('rows in the dialog', [...descendants(dialog)]
@@ -631,7 +631,7 @@ const TESTS = [
 
     ['Cancel in the removal dialog runs nothing', async driver => {
         const submenu = await openSubmenu(driver, /^Suggested removals/);
-        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Remove all 2');
+        await clickButton(driver, row(submenu, 'myapp-* (2)'), 'Remove all');
         await choose(driver, await waitForDialog('remove the group'), 'Cancel');
         await sleep(300);
         expect('actions', actions(), []);
@@ -933,7 +933,7 @@ const TESTS = [
     ['Show all opens the history', async driver => {
         const box = await openMenu(driver);
         await clickButton(driver, box, 'Show all');
-        await waitForCall('history --json --limit 500');
+        await waitForCall('history --json --limit 2000');
         const dialog = await waitForDialog('the history');
         await shot(driver, 'dialog-history', dialog.dialogLayout);
         const content = dialogContent(dialog);
@@ -941,6 +941,63 @@ const TESTS = [
         expect('description', content.description, 'The newest 6 removals.');
         findLabel(dialog, '/home/user/tmp/myapp-target');
         await choose(driver, dialog, 'Close');
+    }],
+
+    ['a button has the same place in each suggestion row', async driver => {
+        // Each combination of buttons, also with and without a hint.
+        setScenario('layout');
+        const submenu = await openSubmenu(driver, /^Suggested removals/);
+        await shot(driver, 'menu-layout', ind().menu.actor);
+        const rows = [...descendants(submenu)].filter(actor =>
+            actor.has_style_class_name?.('harava-suggestion'));
+        // The left edge and the width of each button, and its distance from
+        // the top of the row.
+        const places = new Map();
+        for (const suggestion of rows) {
+            const [rowX, rowY] = suggestion.get_transformed_position();
+            for (const widget of [...descendants(suggestion)].filter(actor => actor instanceof St.Button)) {
+                const text = [...descendants(widget)].find(actor => actor instanceof Clutter.Text);
+                expect(`the text of ${widget.label} is complete`, text.get_layout().is_ellipsized(), false);
+                const [x, y] = widget.get_transformed_position();
+                const column = widget.label.replace(/ all$/, '');
+                const place = [x - rowX, y - rowY, widget.width].map(Math.round);
+                places.set(column, [...places.get(column) ?? [], place]);
+            }
+        }
+        expect('columns', [...places.keys()].sort(), ['Keep', 'Keep 7d', 'Open', 'Remove']);
+        for (const [column, all] of places)
+            expect(`one place of ${column}`, new Set(all.map(place => JSON.stringify(place))).size, 1);
+        expect('a row for each button', [...places].map(([column, all]) => [column, all.length]).sort(),
+            [['Keep 7d', 5], ['Keep', 5], ['Open', 2], ['Remove', 4]]);
+        const edges = ['Remove', 'Keep 7d', 'Keep', 'Open'].map(column => places.get(column)[0][0]);
+        expect('the order of the columns', [...edges].sort((a, b) => a - b), edges);
+    }],
+
+    ['Recent activity shows dry run one time, in its header', async driver => {
+        setScenario('dry-run');
+        const box = await openMenu(driver);
+        const header = find(box, 'the header of the recent rows', actor =>
+            actor.has_style_class_name?.('harava-recent-header'));
+        findLabel(header, 'dry run');
+        expect('no tag for removals', isShown(header, isLabel('removed')), false);
+        const rows = [...descendants(box)].filter(actor =>
+            actor.is_mapped() && actor.has_style_class_name?.('harava-recent'));
+        expect('no tag in the rows', rows.some(recent => isShown(recent, isLabel('dry run'))), false);
+        for (const column of ['harava-row-size', 'harava-recent-time']) {
+            const edges = rows.map(recent => {
+                const cell = find(recent, column, actor => actor.has_style_class_name?.(column));
+                return [cell.get_transformed_position()[0], cell.width].map(Math.round);
+            });
+            expect(`one place of ${column}`, new Set(edges.map(edge => JSON.stringify(edge))).size, 1);
+        }
+    }],
+
+    ['Recent activity with dry run lines and removals shows a tag for each kind', async driver => {
+        const box = await openMenu(driver);
+        const header = find(box, 'the header of the recent rows', actor =>
+            actor.has_style_class_name?.('harava-recent-header'));
+        findLabel(header, 'dry run');
+        findLabel(header, 'removed');
     }],
 
     ['Add as cleaning path adds a suggest-only root', async driver => {
@@ -957,36 +1014,29 @@ const TESTS = [
             '/home/user/.cache is a cleaning path now, with the policy suggest-only.']]);
     }],
 
-    ['dry run mode: More has no second Scan now', async driver => {
+    ['the header has only the gear', async driver => {
         const box = await openMenu(driver);
-        await clickButton(driver, box, 'More');
-        findLabel(box, 'About');
-        expect('no scan row', isShown(box, isLabel('Scan now (no removal)')), false);
+        const header = find(box, 'the header', actor => actor.has_style_class_name?.('harava-header'));
+        expect('buttons', [...descendants(header)].filter(actor => actor instanceof St.Button)
+            .map(actor => actor.accessible_name), ['Preferences']);
     }],
 
-    ['apply mode: More, Scan now runs a scan', async driver => {
+    ['dry run mode: no Scan only', async driver => {
+        const box = await openMenu(driver);
+        expect('no Scan only', isShown(box, isButton('Scan only')), false);
+    }],
+
+    ['apply mode: Scan only runs a scan, removes nothing and shows the spinner', async driver => {
         setMode('apply');
         const box = await openMenu(driver);
-        await clickButton(driver, box, 'More');
-        await clickText(driver, box, 'Scan now (no removal)');
+        await clickButton(driver, box, 'Scan only');
         await waitForCall('scan');
         expect('actions', actions(), ['scan']);
-        expect('the menu closes', ind().menu.isOpen, false);
+        expect('the menu stays open', ind().menu.isOpen, true);
         expect('messages', messages(), [['done', 'The scan is done. Nothing was removed.']]);
-        expectTrue('the menu is closed: a dot on the icon', markerShown());
-        await openMenu(driver);
-        expect('the More rows are closed again', isShown(box, isLabel('About')), false);
         expect('the menu is open: no dot on the icon', markerShown(), false);
-    }],
-
-    ['More, About shows the versions', async driver => {
-        const box = await openMenu(driver);
-        await clickButton(driver, box, 'More');
-        await clickText(driver, box, 'About');
-        const dialog = await waitForDialog('about');
-        expect('description', dialogContent(dialog).description,
-            'Disk cleaner for developer machines.\nExtension version 0.1.0\nharava version 0.1.0');
-        await choose(driver, dialog, 'Close');
+        findButton(box, 'Clean now');
+        expect('the spinner is hidden', ind()._spinner.visible, false);
     }],
 
     ['an error of harava shows in the menu, and the next good status hides it', async driver => {
@@ -1084,18 +1134,16 @@ const TESTS = [
         ModalDialog.ModalDialog.prototype.open = () => false;
         try {
             const box = await openMenu(driver);
-            await clickButton(driver, box, 'More');
-            await clickText(driver, box, 'About');
-            await sleep(300);
+            await clickButton(driver, box, 'Show all');
+            await waitForCall('history --json --limit 2000');
         } finally {
             ModalDialog.ModalDialog.prototype.open = open;
         }
         expect('no dialog', dialogs().length, 0);
         expect('no dialog is kept', ind()._dialog === null, true);
         const box = await openMenu(driver);
-        await clickButton(driver, box, 'More');
-        await clickText(driver, box, 'About');
-        await choose(driver, await waitForDialog('about'), 'Close');
+        await clickButton(driver, box, 'Show all');
+        await choose(driver, await waitForDialog('the history'), 'Close');
     }],
 
     ['install-replace replaces the code and the style of the menu, two times', async driver => {
@@ -1150,9 +1198,8 @@ const TESTS = [
         await waitForCall('scan');
         expect('messages', messages().length, 1);
         const box = await openMenu(driver);
-        await clickButton(driver, box, 'More');
-        await clickText(driver, box, 'About');
-        await waitForDialog('about');
+        await clickButton(driver, box, 'Show all');
+        await waitForDialog('the history');
         await setEnabled(false);
         await waitFor('no dialog', () => dialogs().length === 0, 3000);
         await setEnabled(true);

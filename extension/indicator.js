@@ -14,13 +14,13 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {openDialog} from './dialogs.js';
 import {
     classLabel, crossedBelowTarget, formatAgeDays, formatAgo, formatBytes,
-    formatClock, formatDay, freePercent, groupHistory, scanMessage,
+    formatClock, formatDay, freePercent, groupHistory, recentTags, scanMessage,
     spaceLevel, targetBytes, tildePath,
 } from './format.js';
 import {HaravaMissingError, isCancelled, runHarava, runHaravaJson} from './harava.js';
 import {
     SpaceBar, StatColumn, button, hbox, iconButton, label, messageRow, moreRow,
-    recentRow, spacer, staticItem, suggestionRow, usageRow, vbox, wrap,
+    recentRow, recentTag, spacer, staticItem, suggestionRow, usageRow, vbox, wrap,
 } from './rows.js';
 
 const REFRESH_SECONDS = 10 * 60;
@@ -37,7 +37,8 @@ const RECENT_ROWS = 4;
 const MESSAGE_ROWS = 5;
 // The rows of a submenu, at most. The lists are the largest first.
 const MENU_ROWS = 20;
-const HISTORY_LIMIT = 500;
+// More than one long dry run, so that its largest items are in the list.
+const HISTORY_LIMIT = 2000;
 const LEVEL_CLASSES = {warning: 'harava-warning', critical: 'harava-critical'};
 const HOME = GLib.get_home_dir();
 
@@ -112,7 +113,6 @@ class HaravaIndicator extends PanelMenu.Button {
                 this.refresh();
             } else {
                 // The menu opens again with no choice row open.
-                this._moreSection.actor.visible = false;
                 this._targetChoices.visible = false;
                 this._pauseChoices.visible = false;
             }
@@ -142,19 +142,8 @@ class HaravaIndicator extends PanelMenu.Button {
                 this.menu.close();
                 this._extension.openPreferences();
             }),
-            iconButton('view-more-symbolic', 'More', () => {
-                this._moreSection.actor.visible = !this._moreSection.actor.visible;
-            }),
         ]));
         this.menu.addMenuItem(header);
-
-        this._moreSection = new PopupMenu.PopupMenuSection();
-        this._scanItem = this._moreSection.addAction('Scan now (no removal)', () =>
-            this._run(['scan'], 'The scan is done. Nothing was removed.'));
-        this._moreSection.addAction('Open history file', () => this._openHistoryFile());
-        this._moreSection.addAction('About', () => this._showAbout());
-        this._moreSection.actor.visible = false;
-        this.menu.addMenuItem(this._moreSection);
 
         this._messageSection = new PopupMenu.PopupMenuSection();
         this._messageSection.actor.visible = false;
@@ -219,7 +208,10 @@ class HaravaIndicator extends PanelMenu.Button {
 
         const recentHeader = staticItem('harava-recent-header');
         recentHeader.add_child(hbox('harava-row-line', [
-            label('RECENT ACTIVITY', 'harava-stat-title', {x_expand: true}),
+            label('RECENT ACTIVITY', 'harava-stat-title'),
+            this._recentDryRunTag = recentTag(true),
+            this._recentRemovedTag = recentTag(false),
+            spacer(),
             button('Show all', () => this._showHistory(), 'flat'),
         ]));
         section.addMenuItem(recentHeader);
@@ -266,6 +258,9 @@ class HaravaIndicator extends PanelMenu.Button {
         });
         this._cleanButton.connect('clicked', () => this._clean());
 
+        // Only in apply mode: in dry run mode, "Scan now" removes nothing.
+        this._scanButton = button('Scan only', () =>
+            this._work(['scan'], 'Scanning', 'The scan is done. Nothing was removed.'));
         this._pauseButton = button('Pause', () => {
             if (this._status?.state === 'paused')
                 this._run(['resume'], 'The automatic removal is on again.');
@@ -273,7 +268,8 @@ class HaravaIndicator extends PanelMenu.Button {
                 this._pauseChoices.visible = !this._pauseChoices.visible;
         });
         const actions = staticItem('harava-actions');
-        actions.add_child(hbox('harava-actions-box', [this._cleanButton, this._pauseButton]));
+        actions.add_child(hbox('harava-actions-box',
+            [this._cleanButton, this._scanButton, this._pauseButton]));
         section.addMenuItem(actions);
 
         this._pauseChoices = staticItem('harava-choices');
@@ -380,7 +376,6 @@ class HaravaIndicator extends PanelMenu.Button {
         this._panelLabel.text = '!';
         this._setLevel(this._panelLabel, 'normal');
         this._modeTag.visible = false;
-        this._scanItem.visible = true;
         this._errorLabel.text = error instanceof HaravaMissingError
             ? error.message
             : `Cannot read the status. ${error.message}`;
@@ -405,7 +400,7 @@ class HaravaIndicator extends PanelMenu.Button {
         this._statusSection.actor.visible = true;
         this._dryRun = status.mode === 'dry-run';
         this._modeTag.visible = this._dryRun;
-        this._scanItem.visible = !this._dryRun;
+        this._scanButton.visible = !this._dryRun;
         this._showCleanButtons();
 
         this._freeLabel.text =
@@ -525,7 +520,11 @@ class HaravaIndicator extends PanelMenu.Button {
 
     _showRecent(status, now) {
         this._recentSection.removeAll();
-        for (const entry of status.recent.slice(0, RECENT_ROWS))
+        const recent = status.recent.slice(0, RECENT_ROWS);
+        const tags = recentTags(recent);
+        this._recentDryRunTag.visible = tags.dryRun;
+        this._recentRemovedTag.visible = tags.removed;
+        for (const entry of recent)
             this._recentSection.addMenuItem(recentRow(entry, now));
         if (status.recent.length === 0) {
             const empty = staticItem('harava-recent');
@@ -550,12 +549,17 @@ class HaravaIndicator extends PanelMenu.Button {
     // In dry run mode the buttons are "Scan now". The command then has
     // --dry-run, so that it removes nothing, also when the mode in the config
     // changed after the menu read the status.
-    async _clean() {
+    _clean() {
+        if (this._dryRun)
+            this._work(['clean', '--dry-run'], 'Scanning', 'The scan is done. Nothing was removed.');
+        else
+            this._work(['clean'], 'Cleaning', 'Clean is done.');
+    }
+
+    // Runs a long command, one at a time, with the spinner.
+    async _work(args, running, done) {
         if (this._cleaning)
             return;
-        const [args, running, done] = this._dryRun
-            ? [['clean', '--dry-run'], 'Scanning', 'The scan is done. Nothing was removed.']
-            : [['clean'], 'Cleaning', 'Clean is done.'];
         this._setCleaning(true);
         this._cleanLabel.text = running;
         await this._run(args, done);
@@ -567,6 +571,7 @@ class HaravaIndicator extends PanelMenu.Button {
         this._cleaning = cleaning;
         this._cleanButton.reactive = !cleaning;
         this._cardCleanButton.reactive = !cleaning;
+        this._scanButton.reactive = !cleaning;
         this._showCleanButtons();
         if (cleaning)
             this._spinner.play();
@@ -767,19 +772,6 @@ class HaravaIndicator extends PanelMenu.Button {
         });
     }
 
-    _showAbout() {
-        const metadata = this._extension.metadata;
-        this._ask({
-            title: 'harava',
-            description: [
-                'Disk cleaner for developer machines.',
-                `Extension version ${metadata['version-name'] ?? metadata.version ?? 'unknown'}`,
-                this._status ? `harava version ${this._status.harava_version}` : null,
-            ].filter(line => line).join('\n'),
-            cancelLabel: 'Close',
-        });
-    }
-
     // "Add as cleaning path" with the policy suggest-only. harava refuses a
     // path in the tool storage.
     async _addRoot(entry) {
@@ -795,20 +787,6 @@ class HaravaIndicator extends PanelMenu.Button {
             await this._run(['root', 'add', '--policy', 'suggest-only', '--', entry.path],
                 `${path} is a cleaning path now, with the policy suggest-only.`);
         }
-    }
-
-    _openHistoryFile() {
-        const path = GLib.build_filenamev([GLib.get_user_state_dir(), 'harava', 'history.jsonl']);
-        const uri = Gio.File.new_for_path(path).get_uri();
-        const context = global.create_app_launch_context(0, -1);
-        Gio.AppInfo.launch_default_for_uri_async(uri, context, this._cancellable, (_source, result) => {
-            try {
-                Gio.AppInfo.launch_default_for_uri_finish(result);
-            } catch (error) {
-                if (!isCancelled(error))
-                    this._addMessage('error', `Cannot open the history file. ${error.message}`);
-            }
-        });
     }
 
     // An item shows in its folder, a directory opens.

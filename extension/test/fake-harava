@@ -119,6 +119,9 @@ case "${1:-} ${2:-}" in
     fi
     edit_config --arg path "$3" '.roots |= map(select(.path != $path))'
     ;;
+  "--version "*)
+    echo "harava 0.1.0"
+    ;;
   "rule list")
     jq --slurpfile keeps "$fixtures/keeps.json" \
       '{version: 1, rules: .standing_rules, keeps: $keeps[0]}' "$config"

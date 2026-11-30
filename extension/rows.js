@@ -78,6 +78,17 @@ export function hbox(styleClass, children = []) {
     return box;
 }
 
+// A row of buttons in columns of the same width. A null gives an empty
+// column, so that a button has the same place in each row of a list.
+function buttonColumns(buttons) {
+    const columns = buttons.map(widget => widget ?? new St.Widget());
+    for (const column of columns)
+        column.x_expand = true;
+    const box = hbox('harava-row-buttons', columns);
+    box.layout_manager.homogeneous = true;
+    return box;
+}
+
 export function spacer() {
     return new St.Widget({x_expand: true});
 }
@@ -172,6 +183,14 @@ export function suggestionRow(suggestion, on) {
         label(details(suggestion.reason_text, formatAgeDays(suggestion.age_days),
             classLabel(suggestion.class), where), 'harava-row-detail'),
     ]);
+    // The buttons come before the texts that only some rows have.
+    box.add_child(buttonColumns([
+        removable ? button(isGroup ? 'Remove all' : 'Remove',
+            () => on.remove(suggestion), 'harava-destructive') : null,
+        button('Keep 7d', () => on.keepDays(suggestion, 7)),
+        button(isGroup ? 'Keep all' : 'Keep', () => on.keep(suggestion)),
+        suggestion.path !== null ? button('Open', () => on.open(suggestion)) : null,
+    ]));
     if (suggestion.hint)
         box.add_child(wrap(label(suggestion.hint, 'harava-row-hint')));
     if (manual > 0)
@@ -181,17 +200,6 @@ export function suggestionRow(suggestion, on) {
         box.add_child(wrap(label(`${member.name}: ${member.hint}`, 'harava-row-hint')));
     if (hinted.length > MEMBER_HINTS)
         box.add_child(label(`and ${hinted.length - MEMBER_HINTS} more hints`, 'harava-row-hint'));
-
-    const buttons = hbox('harava-row-buttons');
-    if (removable) {
-        buttons.add_child(button(isGroup ? `Remove all ${count}` : 'Remove',
-            () => on.remove(suggestion), 'harava-destructive'));
-    }
-    buttons.add_child(button('Keep 7d', () => on.keepDays(suggestion, 7)));
-    buttons.add_child(button(isGroup ? `Keep all ${count}` : 'Keep', () => on.keep(suggestion)));
-    if (suggestion.path !== null)
-        buttons.add_child(button('Open', () => on.open(suggestion)));
-    box.add_child(buttons);
 
     const item = staticItem('harava-row');
     item.add_child(box);
@@ -255,19 +263,33 @@ export function messageRow(message, now, onClose) {
     return item;
 }
 
+function recentIcon(dryRun, styleClass) {
+    return new St.Icon({
+        icon_name: dryRun ? 'document-edit-symbolic' : 'object-select-symbolic',
+        style_class: styleClass,
+    });
+}
+
+// A tag of the "RECENT ACTIVITY" header: the icon of the rows and its meaning.
+export function recentTag(dryRun) {
+    const tag = new St.BoxLayout({
+        style_class: `harava-tag ${dryRun ? '' : 'harava-tag-removed'}`,
+        y_align: Clutter.ActorAlign.CENTER,
+    });
+    tag.add_child(recentIcon(dryRun, 'harava-tag-icon'));
+    tag.add_child(label(dryRun ? 'dry run' : 'removed', 'harava-tag-text'));
+    return tag;
+}
+
 // One line of "Recent activity".
 export function recentRow(entry, now) {
     const name = entry.path !== null ? tildePath(entry.path, HOME) : entry.name;
-    const icon = new St.Icon({
-        icon_name: entry.dry_run ? 'document-edit-symbolic' : 'object-select-symbolic',
-        style_class: 'popup-menu-icon harava-recent-icon',
-    });
-    const children = [icon, label(name, 'harava-recent-name', {x_expand: true})];
-    if (entry.dry_run)
-        children.push(label('dry run', 'harava-tag'));
-    children.push(label(formatBytes(entry.bytes), 'harava-row-size'));
-    children.push(label(formatAgo(entry.time, now), 'harava-recent-time'));
     const item = staticItem('harava-recent');
-    item.add_child(hbox('harava-row-line', children));
+    item.add_child(hbox('harava-row-line', [
+        recentIcon(entry.dry_run, 'popup-menu-icon harava-recent-icon'),
+        label(name, 'harava-recent-name', {x_expand: true}),
+        label(formatBytes(entry.bytes), 'harava-row-size harava-recent-size'),
+        label(formatAgo(entry.time, now), 'harava-recent-time'),
+    ]));
     return item;
 }

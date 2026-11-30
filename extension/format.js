@@ -130,9 +130,16 @@ export function tildePath(path, home) {
     return path;
 }
 
+// The tags of the "RECENT ACTIVITY" header. They tell what the icons of the
+// rows mean. When all rows are removals, there is no tag.
+export function recentTags(entries) {
+    const dryRun = entries.some(entry => entry.dry_run);
+    return {dryRun, removed: dryRun && entries.some(entry => !entry.dry_run)};
+}
+
 // "Today", "Yesterday", "This week" (since Monday) and "Older", in local
-// time. Only groups with entries. The sums leave out dry run lines, as the
-// freed sums of `harava status` do.
+// time. Only groups with entries, the largest entry first. The sums leave out
+// dry run lines, as the freed sums of `harava status` do.
 export function groupHistory(entries, now) {
     const today = startOfDay(now);
     const yesterday = new Date(today);
@@ -154,5 +161,7 @@ export function groupHistory(entries, now) {
         else
             group.freedBytes += entry.bytes;
     }
+    for (const group of groups)
+        group.entries.sort((a, b) => b.bytes - a.bytes);
     return groups.filter(g => g.entries.length > 0);
 }

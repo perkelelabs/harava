@@ -45,6 +45,16 @@
   padding: 0 4px;
 }
 
+.harava-tag-icon {
+  icon-size: 10px;
+  padding-right: 3px;
+}
+
+.harava-tag-removed {
+  color: #c0bfbc;
+  border-color: #c0bfbc;
+}
+
 .harava-icon-button {
   padding: 4px;
   border-radius: 99px;
@@ -139,6 +149,13 @@
 
 .harava-stat-value {
   font-weight: bold;
+}
+
+/* The sizes and the times are columns, also when their texts differ in length. */
+.harava-recent-size,
+.harava-recent-time {
+  min-width: 5em;
+  text-align: right;
 }
 
 .harava-suggestion,

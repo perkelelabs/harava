@@ -1,6 +1,6 @@
 // A modal dialog with a title, a description, optional lists and buttons.
-// The indicator builds the confirmations, the dry run list, the history and
-// the about text with it.
+// The indicator builds the confirmations, the dry run list and the history
+// with it.
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
