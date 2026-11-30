@@ -1,13 +1,14 @@
 # JSON output: the contract with the extension
 
-The GNOME Shell extension reads four outputs of `harava`:
+The GNOME Shell extension reads these outputs of `harava`:
 
 - `harava status`: the state for the top bar and the menu.
 - `harava history --json [--limit N]`: the removal history.
 - `harava pending --json`: the plan of the last dry run.
 - `harava rule list --json`: the standing rules and the keep decisions, for the preferences.
+- `harava approve --json` and `harava remove --json`: the result of a removal.
 
-This file defines each field. The Rust types are in `src/report.rs` and `src/model.rs`. A test in `src/report.rs` reads the four examples in this file and makes sure that they agree with the types. Change this file, the types and the extension together.
+This file defines each field. The Rust types are in `src/report.rs` and `src/model.rs`. A test in `src/report.rs` reads the examples in this file and makes sure that they agree with the types. Change this file, the types and the extension together.
 
 ## General rules
 
@@ -384,22 +385,68 @@ The same object is in `standing_rules` in the config ([config.md](config.md)).
 }
 ```
 
+## `harava approve --json` and `harava remove --json`
+
+The result of the removal. The exit code is 0 also when harava skipped items or a removal failed. When harava refuses the command, for example because of the plan ID or the run lock, it prints no JSON. Then the exit code is 1, and the reason is on standard error.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | integer | The format version. |
+| `dry_run` | boolean | `true`: the command had `--dry-run`, and removed nothing. |
+| `removed_count` | integer | Number of items that were removed (in a dry run: would be removed). |
+| `removed_bytes` | integer | Sum of their sizes. |
+| `skipped` | list of item | The check right before the removal found a change. Nothing of the item was removed. |
+| `failed` | list of item | The removal failed. |
+| `notes` | list of string | More information in English, for example the new standing rule, the new mode, or a part of a removed item that stayed. A note about one item starts with its path or its name. |
+
+An item that harava removed only in part counts as removed, and a note tells what stayed.
+
+An item of `skipped` and `failed` has `id`, `name` and `path` as in a plan entry, and `why`, the reason in English.
+
+<!-- example: removal -->
+```json
+{
+  "version": 1,
+  "dry_run": false,
+  "removed_count": 60,
+  "removed_bytes": 101000000000,
+  "skipped": [
+    {
+      "id": "0d9c8b7a6f5e4d3c",
+      "name": "tmpk2j4h1x9",
+      "path": "/home/user/tmp/tmpk2j4h1x9",
+      "why": "it changed after the plan"
+    }
+  ],
+  "failed": [
+    {
+      "id": "1b2c3d4e5f607182",
+      "name": "localhost/example-image:latest",
+      "path": null,
+      "why": "podman: the image is in use"
+    }
+  ],
+  "notes": []
+}
+```
+
 ## Commands for decisions
 
 The extension does not change files. It calls these commands with an asynchronous `Gio.Subprocess`:
 
 | Menu choice | Command |
 |---|---|
-| Remove one item | `harava remove <ID>` |
-| Remove the shown members of a group, one time | `harava remove <MEMBER_ID>...` |
-| Remove the shown members, and similar items in the future | `harava remove --standing <GROUP_ID> <MEMBER_ID>...` |
+| Make the pending plan, and remove nothing | `harava clean --dry-run` |
+| Remove one item | `harava remove <ID> --json` |
+| Remove the shown members of a group, one time | `harava remove <MEMBER_ID>... --json` |
+| Remove the shown members, and similar items in the future | `harava remove --standing <GROUP_ID> <MEMBER_ID>... --json` |
 | Keep one item or the shown members | `harava keep <ID>... [--days N]` |
 | Keep similar items now and in the future | `harava keep --standing <GROUP_ID>` |
 | Cancel a keep decision | `harava unkeep <ID>` |
 | Show or cancel the standing rules | `harava rule list --json`, `harava rule cancel <RULE_ID>` |
-| Remove the items of the pending plan | `harava approve --plan <PLAN_ID>` |
-| Remove only some items of the pending plan | `harava approve --plan <PLAN_ID> --only <ID>...` (`--only` before each ID) |
-| Remove the items of the pending plan, and turn on the automatic removal | `harava approve --plan <PLAN_ID> --apply` |
+| Remove the items of the pending plan | `harava approve --plan <PLAN_ID> --json` |
+| Remove only some items of the pending plan | `harava approve --plan <PLAN_ID> --only <ID>... --json` (`--only` before each ID) |
+| Remove the items of the pending plan, and turn on the automatic removal | `harava approve --plan <PLAN_ID> --apply --json` |
 | Read or change a setting | `harava config get <KEY>`, `harava config set <KEY> <VALUE>` |
 | Add a cleaning path | `harava root add --policy suggest-only -- <PATH>` |
 | Remove a cleaning path | `harava root remove <PATH>`, with the path as `harava config get roots` shows it |

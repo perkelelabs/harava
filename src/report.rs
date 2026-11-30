@@ -1,18 +1,21 @@
 //! The JSON output of `harava status`, `harava history --json`,
-//! `harava pending --json` and `harava rule list --json`: the contract with
-//! the GNOME extension.
+//! `harava pending --json`, `harava rule list --json`, `harava approve --json`
+//! and `harava remove --json`: the contract with the GNOME extension.
 //!
 //! docs/status.md defines each field. A test checks that the examples in
 //! docs/status.md and these types agree. Change the two together, and
 //! increase [`FORMAT_VERSION`] when a field changes its meaning or goes away.
 
 use std::cmp::Reverse;
+use std::path::PathBuf;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::config::StandingRule;
-use crate::model::{DiskState, HistoryEntry, Mode, Plan, PlanEntry, Suggestion, UsageEntry};
+use crate::model::{
+    DiskState, HistoryEntry, ItemId, Mode, Plan, PlanEntry, Suggestion, UsageEntry,
+};
 use crate::state::KeepDecision;
 
 /// The version of the output format.
@@ -80,6 +83,30 @@ impl PendingReport {
             entries,
         }
     }
+}
+
+/// The output of `harava approve --json` and `harava remove --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovalReport {
+    pub version: u32,
+    pub dry_run: bool,
+    pub removed_count: usize,
+    pub removed_bytes: u64,
+    /// The check before the removal found a change. Nothing was removed.
+    pub skipped: Vec<NotRemoved>,
+    /// The remover failed.
+    pub failed: Vec<NotRemoved>,
+    /// The notes of the command, of the removed items and of the run.
+    pub notes: Vec<String>,
+}
+
+/// An entry that a removal command did not remove.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotRemoved {
+    pub id: ItemId,
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub why: String,
 }
 
 /// The output of `harava rule list --json`: the standing rules from the
@@ -170,6 +197,13 @@ mod tests {
         let sizes: Vec<u64> = report.entries.iter().map(|e| e.subject.bytes).collect();
         assert!(sizes.is_sorted_by(|a, b| a >= b), "{sizes:?}");
         assert_eq!(report.plan_id, Some(plan.id()));
+    }
+
+    #[test]
+    fn removal_example_matches_the_type() {
+        let removal: RemovalReport = round_trip("removal");
+        assert_eq!(removal.version, FORMAT_VERSION);
+        assert_eq!((removal.skipped.len(), removal.failed.len()), (1, 1));
     }
 
     #[test]

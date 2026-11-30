@@ -36,7 +36,9 @@ use crate::model::{
 };
 use crate::paths::Paths;
 use crate::podman;
-use crate::report::{FORMAT_VERSION, HistoryReport, PendingReport, RuleReport, Status};
+use crate::report::{
+    FORMAT_VERSION, HistoryReport, NotRemoved, PendingReport, RemovalReport, RuleReport, Status,
+};
 use crate::run::Runner;
 use crate::state::{self, KeepDecision, LastScan, Pause, RunLock};
 
@@ -341,12 +343,15 @@ pub fn approve(ctx: &Context, args: &ApproveArgs, out: &mut dyn Write) -> anyhow
             config.save(&ctx.paths)?;
         }
     }
+    let note = args.apply.then(|| {
+        "The mode is now apply: harava clean removes the proven items automatically.".to_owned()
+    });
+    if args.json {
+        return write_json(out, &removal_report(ctx, &summary, note));
+    }
     write_summary(ctx, out, &summary)?;
-    if args.apply {
-        writeln!(
-            out,
-            "The mode is now apply: harava clean removes the proven items automatically."
-        )?;
+    if let Some(note) = note {
+        writeln!(out, "{note}")?;
     }
     Ok(())
 }
@@ -389,22 +394,33 @@ pub fn remove(ctx: &Context, args: &RemoveArgs, out: &mut dyn Write) -> anyhow::
         .as_deref()
         .map(|id| scan.standing_rule(id, Decision::Remove, ctx.now))
         .transpose()?;
+    let mut note = None;
     if let Some(rule) = &rule {
         let place = ctx.paths.display(&rule.directory);
-        if args.dry_run {
-            writeln!(out, "Dry run: the standing rule for {place} is not saved.")?;
+        let text = if args.dry_run {
+            format!("Dry run: the standing rule for {place} is not saved.")
         } else {
             add_standing_rule(ctx, rule)?;
-            writeln!(
-                out,
+            format!(
                 "The next clean removes old similar items in {place} ({}, {}): standing rule {}.",
                 code(rule.class),
                 code(rule.reason),
                 rule.id
-            )?;
+            )
+        };
+        if !args.json {
+            writeln!(out, "{text}")?;
         }
+        note = Some(text);
     }
     if items.is_empty() {
+        if args.json {
+            let summary = Summary {
+                dry_run: args.dry_run,
+                ..Summary::default()
+            };
+            write_json(out, &removal_report(ctx, &summary, note))?;
+        }
         return Ok(());
     }
     let config = Config::load(&ctx.paths)?;
@@ -427,6 +443,9 @@ pub fn remove(ctx: &Context, args: &RemoveArgs, out: &mut dyn Write) -> anyhow::
             .map(|(entry, _)| entry.subject.id.clone())
             .collect();
         update_last_scan(ctx, &removed, summary.suggestions.clone(), 0)?;
+    }
+    if args.json {
+        return write_json(out, &removal_report(ctx, &summary, note));
     }
     write_summary(ctx, out, &summary)
 }
@@ -513,6 +532,41 @@ fn update_last_scan(
     scan.suggestions = engine::regroup(&scan.suggestions, removed, new_suggestions, ctx.now);
     scan.reclaimable_bytes = scan.reclaimable_bytes.saturating_sub(reclaimed_bytes);
     state::save_last_scan(&ctx.paths, &scan)
+}
+
+/// The JSON of `approve` and `remove`. `note` is the note of the command.
+fn removal_report(ctx: &Context, summary: &Summary, note: Option<String>) -> RemovalReport {
+    let mut notes = Vec::from_iter(note);
+    let mut skipped = Vec::new();
+    let mut failed = Vec::new();
+    for result in &summary.results {
+        let subject = &result.entry.subject;
+        let (list, why) = match &result.outcome {
+            Outcome::Removed { note, .. } => {
+                let place = place(&ctx.paths, subject.path.as_deref(), &subject.name);
+                notes.extend(note.iter().map(|note| format!("{place}: {note}")));
+                continue;
+            }
+            Outcome::Skipped(why) => (&mut skipped, why),
+            Outcome::Failed(why) => (&mut failed, why),
+        };
+        list.push(NotRemoved {
+            id: subject.id.clone(),
+            name: subject.name.clone(),
+            path: subject.path.clone(),
+            why: why.clone(),
+        });
+    }
+    notes.extend(summary.notes.iter().cloned());
+    RemovalReport {
+        version: FORMAT_VERSION,
+        dry_run: summary.dry_run,
+        removed_count: summary.removed().count(),
+        removed_bytes: summary.removed_bytes(),
+        skipped,
+        failed,
+        notes,
+    }
 }
 
 /// One line for each entry, then the sum.

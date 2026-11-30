@@ -5,7 +5,7 @@
 - `harava`, one Rust binary, has all the logic: it classifies, plans, removes and writes the state files. A systemd user timer runs `harava clean` one time each day.
 - The GNOME Shell extension in `extension/` only shows the output of `harava status` and calls `harava` commands (ADR 0001). It never removes a file, and it does not write `config.json`. Its menu opens a window with the lists, which runs in its own process and follows the same rules (ADR 0006).
 
-The JSON of `harava status`, `harava history --json` and `harava pending --json` is the contract between the two parts. [status.md](status.md) defines it.
+The JSON of `harava status`, `harava history --json`, `harava pending --json`, `harava rule list --json`, `harava approve --json` and `harava remove --json` is the contract between the two parts. [status.md](status.md) defines it.
 
 ## Module map
 
@@ -18,7 +18,7 @@ All modules are in one crate. `src/lib.rs` declares all of them, so that a new m
 | `config` | `src/config.rs` | `config.json`: schema, defaults, load, save, `get` and `set` by a dotted key. See [config.md](config.md). | foundation |
 | `paths` | `src/paths.rs` | Locations of the config file and the state files, from `HOME` and the XDG variables. | foundation |
 | `model` | `src/model.rs` | Shared types: `Class`, `Reason`, `Proof`, `Item`, `Subject`, `Suggestion`, `Action`, `PlanEntry`, `Plan`, `HistoryEntry`, `UsageEntry`. | foundation |
-| `report` | `src/report.rs` | The JSON output types `Status`, `HistoryReport`, `PendingReport`. | foundation |
+| `report` | `src/report.rs` | The JSON output types `Status`, `HistoryReport`, `PendingReport`, `RemovalReport`, `RuleReport`. | foundation |
 | `fsops` | `src/fsops.rs` | The safety core: the walk that measures an item, the remover, the mount table, atomic writes, free space. | foundation |
 | `run` | `src/run.rs` | Runs external commands (`gh`, `git`, `podman`, `go`) with captured output, environment overrides and a timeout. | foundation |
 | `classify` | `src/classify.rs` | The rules: keep rules, signatures, temporary names, suggestion conditions, process check. See [rules.md](rules.md). | classify |

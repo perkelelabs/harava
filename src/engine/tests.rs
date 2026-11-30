@@ -24,7 +24,7 @@ use crate::fsops::MountTable;
 use crate::model::{DiskState, Mode, Reason, Subject, Trigger, UsageKind};
 use crate::paths::Paths;
 use crate::podman::fake::{self, FakePodman};
-use crate::report::{PendingReport, Status};
+use crate::report::{NotRemoved, PendingReport, RemovalReport, Status};
 use crate::run::Runner;
 use crate::testutil::{exec_tempdir, git, which, write_script};
 
@@ -1042,6 +1042,203 @@ fn approve_only_keeps_an_entry_that_it_skips_and_a_dry_run_changes_nothing() {
     assert!(output.starts_with("Skipped ~/tmp/tmpaaaaaaaa"), "{output}");
     assert!(w.exists("tmp/tmpaaaaaaaa/x"));
     assert_eq!(w.pending().plan_id, Some(plan_id));
+}
+
+/// Runs `approve` or `remove` with `--json`.
+fn run_json(w: &World, line: &str) -> RemovalReport {
+    serde_json::from_str(&w.run(&format!("{line} --json")).unwrap()).unwrap()
+}
+
+fn ids(items: &[NotRemoved]) -> Vec<&str> {
+    items.iter().map(|item| item.id.as_str()).collect()
+}
+
+#[test]
+fn approve_json_tells_what_was_removed_and_what_stays_in_the_list() {
+    let w = World::new();
+    let id = plan_of_three(&w);
+    let plan_id = w.pending().plan_id.unwrap();
+    w.file("tmp/tmpaaaaaaaa/.keep", b"");
+    let approve = format!("harava approve --plan {plan_id}");
+
+    let report = run_json(&w, &format!("{approve} --dry-run"));
+    assert!(report.dry_run);
+    assert_eq!((report.removed_count, report.skipped.len()), (2, 1));
+    assert!(w.exists("tmp/tmpbbbbbbbb/x"));
+    assert_eq!(w.pending().plan_id, Some(plan_id.clone()));
+
+    let report = run_json(&w, &approve);
+    assert!(!report.dry_run);
+    assert_eq!(report.removed_count, 2);
+    let freed = w.status().freed_total_bytes;
+    assert_eq!(report.removed_bytes, freed);
+    assert!(freed >= 64 << 10, "{report:?}");
+    assert_eq!(report.failed, []);
+    assert_eq!(ids(&report.skipped), [id("tmpaaaaaaaa")]);
+    let skipped = &report.skipped[0];
+    assert_eq!(skipped.name, "tmpaaaaaaaa");
+    assert_eq!(skipped.path, Some(w.path("tmp/tmpaaaaaaaa")));
+    assert!(skipped.why.contains("it is kept"), "{report:?}");
+
+    // The list is different now: an error prints no JSON.
+    let mut out = Vec::new();
+    w.run_to(&format!("{approve} --json"), &mut out)
+        .unwrap_err();
+    assert!(out.is_empty());
+    assert_eq!(places(&w, &w.pending().entries), ["~/tmp/tmpaaaaaaaa"]);
+    assert!(w.exists("tmp/tmpaaaaaaaa/x"));
+}
+
+#[test]
+fn approve_json_lists_a_removal_that_failed_and_the_item_stays_in_the_list() {
+    let mut w = World::new();
+    fs::create_dir_all(w.base.join("storage/overlay-images").join(fake::id('d'))).unwrap();
+    let images = json!([fake::dangling_image(&fake::id('d'))]);
+    let podman = fake::podman(&w.base, images, json!([]), json!([])).fail(
+        "image rm -- *",
+        2,
+        "Error: the image is in use",
+    );
+    w.set_podman(podman);
+    w.file("tmp/tmpaaaaaaaa/x", b"x");
+    w.run("harava clean").unwrap();
+    let pending = w.pending();
+    assert_eq!(pending.entries.len(), 3, "{:#?}", pending.entries);
+
+    let plan_id = pending.plan_id.unwrap();
+    let report = run_json(&w, &format!("harava approve --plan {plan_id}"));
+    assert_eq!((report.removed_count, report.skipped.len()), (2, 0));
+    let rest = w.pending();
+    assert_eq!(rest.entries.len(), 1, "{:#?}", rest.entries);
+    let image = &rest.entries[0];
+    assert!(matches!(image.action, Action::PodmanImageRm { .. }));
+    assert_eq!(ids(&report.failed), [image.subject.id.as_str()]);
+    assert_eq!(report.failed[0].path, None);
+    assert!(
+        report.failed[0].why.contains("the image is in use"),
+        "{report:?}"
+    );
+    assert_eq!(w.status().reclaimable_bytes, rest.bytes);
+    assert_eq!(w.history().iter().filter(|line| !line.dry_run).count(), 2);
+}
+
+#[test]
+fn approve_only_json_keeps_the_skipped_and_the_unselected_entries() {
+    let w = World::new();
+    let id = plan_of_three(&w);
+    let plan_id = w.pending().plan_id.unwrap();
+    w.file("tmp/tmpaaaaaaaa/.keep", b"");
+    let report = run_json(
+        &w,
+        &format!(
+            "harava approve --plan {plan_id} --only {} --only {}",
+            id("tmpaaaaaaaa"),
+            id("tmpbbbbbbbb")
+        ),
+    );
+    assert_eq!(report.removed_count, 1);
+    assert_eq!(ids(&report.skipped), [id("tmpaaaaaaaa")]);
+    assert!(!w.exists("tmp/tmpbbbbbbbb"));
+    assert!(!w.log("go.log").contains("clean -cache"));
+    let rest = w.pending();
+    assert_eq!(
+        places(&w, &rest.entries),
+        ["~/.cache/go-build", "~/tmp/tmpaaaaaaaa"]
+    );
+    assert_ne!(rest.plan_id, Some(plan_id));
+}
+
+#[test]
+fn approve_removes_a_skipped_entry_later_and_the_empty_plan_goes_away() {
+    let w = World::new();
+    let id = plan_of_three(&w);
+    let plan_id = w.pending().plan_id.unwrap();
+    w.run(r#"harava config set exceptions ["~/tmp/tmpaaaaaaaa"]"#)
+        .unwrap();
+    let report = run_json(&w, &format!("harava approve --plan {plan_id}"));
+    assert_eq!(ids(&report.skipped), [id("tmpaaaaaaaa")]);
+    let rest = w.pending();
+    assert_eq!(places(&w, &rest.entries), ["~/tmp/tmpaaaaaaaa"]);
+
+    w.run("harava config set exceptions []").unwrap();
+    let approve = format!("harava approve --plan {}", rest.plan_id.unwrap());
+    let report = run_json(&w, &approve);
+    assert_eq!((report.removed_count, report.skipped.len()), (1, 0));
+    assert!(!w.exists("tmp/tmpaaaaaaaa"));
+    assert!(!w.ctx.paths.pending_file().exists());
+    let status = w.status();
+    assert_eq!((status.pending_count, status.pending_bytes), (0, 0));
+    let error = w.run(&approve).unwrap_err().to_string();
+    assert!(error.contains("no pending plan"), "{error}");
+}
+
+#[test]
+fn approve_apply_changes_the_mode_also_when_an_item_stays_in_the_list() {
+    let w = World::new();
+    let id = plan_of_three(&w);
+    let plan_id = w.pending().plan_id.unwrap();
+    w.file("tmp/tmpaaaaaaaa/.keep", b"");
+    let report = run_json(&w, &format!("harava approve --plan {plan_id} --apply"));
+    assert_eq!(report.removed_count, 2);
+    assert_eq!(ids(&report.skipped), [id("tmpaaaaaaaa")]);
+    assert_eq!(report.notes.len(), 1, "{report:?}");
+    assert!(report.notes[0].contains("The mode is now apply"));
+    let status = w.status();
+    assert_eq!((status.mode, status.pending_count), (Mode::Apply, 1));
+
+    // The automatic removal of apply mode makes the list old.
+    w.run("harava clean").unwrap();
+    assert!(w.exists("tmp/tmpaaaaaaaa/x"));
+    assert_eq!(w.status().pending_count, 0);
+}
+
+#[test]
+fn remove_json_gives_the_rule_as_a_note() {
+    let w = World::new();
+    w.file("tmp/scratch-a/x", b"x")
+        .file("tmp/scratch-b/x", b"x");
+    w.run("harava scan").unwrap();
+    let group = w.status().suggestions.remove(0);
+    let standing = format!("harava remove --standing {}", group.subject.id);
+
+    // With no ID, the command only saves the rule.
+    let report = run_json(&w, &format!("{standing} --dry-run"));
+    assert!(report.dry_run);
+    assert!(report.notes[0].contains("is not saved"), "{report:?}");
+    let report = run_json(&w, &standing);
+    assert_eq!((report.removed_count, report.removed_bytes), (0, 0));
+    assert_eq!((report.skipped, report.failed), (vec![], vec![]));
+    assert!(report.notes[0].contains("standing rule"));
+    let rules = Config::load(&w.ctx.paths).unwrap().standing_rules;
+    assert_eq!(rules.len(), 1);
+    assert!(w.exists("tmp/scratch-a/x"));
+
+    // In the text, the rule is the only line.
+    let output = w.run(&standing).unwrap();
+    assert_eq!(output.lines().count(), 1, "{output}");
+
+    let members: Vec<&str> = group.member_ids().into_iter().map(ItemId::as_str).collect();
+    let report = run_json(&w, &format!("{standing} {}", members.join(" ")));
+    assert_eq!((report.removed_count, report.skipped.len()), (2, 0));
+    assert!(report.notes[0].contains("standing rule"), "{report:?}");
+    assert!(!w.exists("tmp/scratch-a"));
+}
+
+#[test]
+fn remove_json_tells_what_stays_of_a_removed_item() {
+    let w = World::new();
+    let main = w.repository();
+    let closed = w.worktree(&main, "feature-closed");
+    w.gh_prs(&[("feature-closed", "CLOSED", &closed)]);
+    w.run("harava scan").unwrap();
+    let id = suggestion_id(&w, "feature-closed");
+    let report = run_json(&w, &format!("harava remove {id}"));
+    assert_eq!(report.removed_count, 1);
+    assert_eq!(report.notes.len(), 1, "{report:?}");
+    assert!(
+        report.notes[0].starts_with("~/tmp/feature-closed: the branch feature-closed stays"),
+        "{report:?}"
+    );
 }
 
 #[test]

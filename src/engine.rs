@@ -53,7 +53,7 @@ pub struct Scan {
 }
 
 /// The result of [`Engine::execute`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Summary {
     pub dry_run: bool,
     pub results: Vec<Executed>,

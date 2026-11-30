@@ -112,6 +112,9 @@ pub struct ApproveArgs {
     /// Do all checks, but remove nothing.
     #[arg(long, conflicts_with = "apply")]
     pub dry_run: bool,
+    /// Print the result as JSON (docs/status.md).
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -129,6 +132,9 @@ pub struct RemoveArgs {
     /// Do all checks, but remove nothing.
     #[arg(long)]
     pub dry_run: bool,
+    /// Print the result as JSON (docs/status.md).
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -313,6 +319,25 @@ mod tests {
         assert_eq!(args.only, ["a1", "b2"]);
         assert!(parse("harava approve --plan 01 --only a1 --apply").is_err());
         assert!(parse("harava approve --plan 01 --only a1 --dry-run").is_ok());
+    }
+
+    #[test]
+    fn approve_and_remove_give_json_in_the_forms_that_the_extension_uses() {
+        for line in [
+            "harava approve --plan 01 --json",
+            "harava approve --plan 01 --only a1 --only b2 --json",
+            "harava approve --plan 01 --apply --json",
+            "harava remove a1 b2 --json",
+            "harava remove --standing g1 a1 --json",
+            "harava remove --standing g1 --json",
+        ] {
+            match parse(line).unwrap() {
+                Command::Approve(args) => assert!(args.json, "{line}"),
+                Command::Remove(args) => assert!(args.json, "{line}"),
+                other => panic!("{line}: {other:?}"),
+            }
+        }
+        assert!(parse("harava remove --json").is_err());
     }
 
     #[test]
