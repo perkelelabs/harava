@@ -389,8 +389,13 @@ async function tearDown() {
     if (GLib.file_test(`${HARAVA}.off`, GLib.FileTest.EXISTS))
         GLib.rename(`${HARAVA}.off`, HARAVA);
     for (const window of [prefsWindow(), listWindow()].filter(open => open)) {
-        window.delete(global.get_current_time());
-        await waitFor('the window closes', () => ![prefsWindow(), listWindow()].includes(window));
+        // With an open question, the first close only cancels the question.
+        await waitFor('the window closes', () => {
+            const open = [prefsWindow(), listWindow()].includes(window);
+            if (open)
+                window.delete(global.get_current_time());
+            return !open;
+        }, 10000, 500);
     }
     expect('the notification sources of harava',
         haravaNotificationSources().map(source => source.title), []);
@@ -840,27 +845,42 @@ const TESTS = [
 
     ['the removal button opens the window with the question, and removes nothing', async driver => {
         setScenario('dry-run');
-        let window = null;
-        for (const name of ['first', 'second']) {
+        const remove = async name => {
             const box = await openMenu(driver);
             writeFile(`${FAKE}/calls.log`, '');
             await clickButton(driver, box, 'Remove 2 listed items…');
             expect(`${name}: the menu closes`, ind().menu.isOpen, false);
-            const open = await waitFor('the window', () => listWindow(), 20000, 200);
-            await waitFor(`${name}: the window has the focus`, () => global.display.focus_window === open);
-            window ??= open;
-            expectTrue(`${name}: the same window`, open === window);
-            // The second time, the window has the list already.
-            if (name === 'first')
-                await waitFor('the window reads the list', () => calls().includes('pending --json'));
+            const window = await waitFor('the window', () => listWindow(), 20000, 200);
+            await waitFor(`${name}: the window has the focus`, () => global.display.focus_window === window);
+            await sleep(1000);
             await quiet();
+            expect(`${name}: one window`, listWindows().length, 1);
             expect(`${name}: actions`, actions().filter(line => line !== 'pending --json'), []);
-            await sleep(500);
-            await shot(driver, `window-remove-${name}`, open.get_compositor_private());
-        }
-        expect('one window', listWindows().length, 1);
+            return window;
+        };
+        // A close cancels the open question, and the window stays. With no
+        // question, a close closes the window.
+        const close = async window => {
+            window.delete(global.get_current_time());
+            await sleep(1000);
+            return listWindow() === window;
+        };
+
+        const window = await remove('first');
         expect('the argument of the window', readFile(`/proc/${window.get_pid()}/cmdline`)
             .split('\0').filter(argument => argument).at(-1), 'remove');
+        expectTrue('first: the window reads the list', calls().includes('pending --json'));
+        await shot(driver, 'window-remove', window.get_compositor_private());
+
+        expectTrue('second: the same window', await remove('second') === window);
+        expectTrue('a question was open', await close(window));
+
+        // The start reaches the open window: the question opens again. A
+        // second open question would prevent it.
+        expectTrue('third: the same window', await remove('third') === window);
+        expectTrue('third: the window reads the list', calls().includes('pending --json'));
+        expectTrue('the question was open again', await close(window));
+        expect('no question was open', await close(window), false);
     }],
 
     ['the window stays open when another window gets the focus, and after disable', async driver => {
