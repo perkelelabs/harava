@@ -1,0 +1,105 @@
+# harava
+
+harava is a disk cleaner for Linux developer machines. In the cleaning paths that you configure, by default only `~/tmp`, it removes:
+
+- old build output such as Cargo `target/`, `node_modules` and Python virtual environments
+- old temporary directories of Python `tempfile`, pytest, Podman and Buildah
+- old Hugging Face caches and hauler stores
+- git worktrees that have a merged pull request and no uncommitted or unpushed work, together with the local branch
+
+It also removes old Podman images that no container uses, and runs `go clean -cache` when the Go build cache is larger than 15 GiB.
+
+By default, harava removes an item automatically only when a rule proves that the item is temporary, that you can build or download it again, or that the pull request of the worktree is merged. harava lists other old items as suggestions, and you decide about them. A GNOME top bar menu shows the free space, the suggestions and the removal history.
+
+The default mode is `dry-run`. In this mode, the daily run lists what it would remove, and removes nothing.
+
+## Requirements
+
+- Linux with systemd
+- Rust 1.89 or later, and [just](https://github.com/casey/just)
+- Optional: GNOME Shell 46, `zip` and `unzip` for the top bar menu
+- Optional: `git` and `gh` for the worktrees. Log in with `gh auth login`. Without `gh`, harava removes no worktree automatically.
+- Optional: `podman`. Without it, harava examines no images, containers or volumes.
+- Optional: `go`. Without it, harava does not clean the Go build cache.
+
+## Installation
+
+1. Build and install the binary and the systemd user units:
+
+   ```sh
+   git clone https://github.com/pre/harava.git
+   cd harava
+   just install
+   ```
+
+   The binary goes to `~/.local/bin/harava`. Make sure that `~/.local/bin` is in your `PATH`. The timer stays off.
+
+2. Optional: add a cleaning path. The directory must exist. This example adds a directory of git worktrees.
+
+   ```sh
+   harava root add ~/src/worktrees --policy worktrees
+   ```
+
+3. Make the list of what harava would remove, and read it. In `dry-run` mode, `clean` removes nothing.
+
+   ```sh
+   harava clean
+   harava pending
+   ```
+
+4. Optional: remove the items of the list. `harava pending` shows the plan ID.
+
+   ```sh
+   harava approve --plan <PLAN_ID>
+   ```
+
+5. Start the timer that runs `harava clean` one time each day. In `dry-run` mode, the timer updates the list and removes nothing.
+
+   ```sh
+   just enable-timer
+   ```
+
+6. When the list has only items that you want to remove, turn on the automatic removal:
+
+   ```sh
+   harava config set mode apply
+   ```
+
+   `harava config set mode dry-run` turns it off again.
+
+### GNOME top bar menu
+
+1. Install the extension:
+
+   ```sh
+   just ext-install
+   ```
+
+2. Log out and log in. GNOME Shell finds a new extension only at the start of a session.
+3. Enable the extension:
+
+   ```sh
+   gnome-extensions enable harava@repo.pet
+   ```
+
+### Uninstall
+
+```sh
+gnome-extensions uninstall harava@repo.pet
+just uninstall
+```
+
+The config in `~/.config/harava/` and the state files in `~/.local/state/harava/` stay.
+
+## Documentation
+
+- [Classification rules](docs/rules.md)
+- [Config](docs/config.md)
+- [Worktrees](docs/worktrees.md) and [containers](docs/containers.md)
+- [GNOME extension](docs/extension.md)
+- [Building and tests](docs/building.md)
+- [Architecture](docs/architecture.md) and [decision records](docs/adr/)
+
+## License
+
+[MIT](LICENSE)
