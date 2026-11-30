@@ -264,9 +264,10 @@ pub fn clean(ctx: &Context, args: &CleanArgs, out: &mut dyn Write) -> anyhow::Re
     write_notes(out, &notes)
 }
 
-/// `approve --plan <PLAN_ID> [--apply] [--dry-run]`: removes the entries of
-/// the pending plan, in all modes. It refuses a plan with another ID, and
-/// skips each entry that changed after the plan.
+/// `approve --plan <PLAN_ID> [--only <ID>]... [--apply] [--dry-run]`: removes
+/// the entries of the pending plan, in all modes. It refuses a plan with
+/// another ID, and skips each entry that changed after the plan. The entries
+/// that it did not remove stay in the plan.
 pub fn approve(ctx: &Context, args: &ApproveArgs, out: &mut dyn Write) -> anyhow::Result<()> {
     let lock = RunLock::acquire(&ctx.paths)?;
     let plan = state::load_pending(&ctx.paths)?
@@ -274,7 +275,7 @@ pub fn approve(ctx: &Context, args: &ApproveArgs, out: &mut dyn Write) -> anyhow
     let id = plan.id();
     ensure!(
         args.plan == id,
-        "the pending plan is {id}, not {}: a later dry run replaced the list. \
+        "the pending plan is {id}, not {}: the list changed. \
          Examine it with harava pending, then approve its ID",
         args.plan
     );
@@ -317,8 +318,7 @@ pub fn approve(ctx: &Context, args: &ApproveArgs, out: &mut dyn Write) -> anyhow
                 .cloned()
                 .collect(),
         };
-        // With `--only`, a person did not decide about the rest of the plan.
-        if args.only.is_empty() || rest.entries.is_empty() {
+        if rest.entries.is_empty() {
             state::clear_pending(&ctx.paths)?;
         } else {
             state::save_pending(&ctx.paths, &rest)?;

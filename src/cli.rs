@@ -96,8 +96,8 @@ pub struct JsonArgs {
 #[derive(Debug, Args)]
 pub struct ApproveArgs {
     /// The plan ID from `harava pending`. harava refuses the approval when
-    /// a later dry run replaced the plan, so that only a list that a person
-    /// saw is removed.
+    /// the plan changed after that, so that only a list that a person saw is
+    /// removed.
     #[arg(long, value_name = "PLAN_ID")]
     pub plan: String,
     /// Remove only the entry with this ID from `harava pending --json`. The

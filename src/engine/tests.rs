@@ -546,21 +546,28 @@ fn dry_run_clean_lists_the_plan_and_approve_removes_exactly_the_planned_items() 
     let removals: Vec<&HistoryEntry> = history.iter().filter(|line| !line.dry_run).collect();
     assert_eq!(removals.len(), 7);
     assert!(removals.iter().all(|line| line.trigger == Trigger::Manual));
+    // The skipped item stays in the list.
+    let rest = w.pending();
+    assert_eq!(places(&w, &rest.entries), ["~/tmp/webapp/node_modules"]);
     let status = w.status();
-    assert_eq!(status.pending_count, 0);
+    assert_eq!(status.pending_count, 1);
     assert_eq!(status.mode, Mode::DryRun);
     let freed: u64 = removals.iter().map(|line| line.bytes).sum();
     assert_eq!(status.freed_total_bytes, freed);
-    let node_modules = pending
-        .entries
-        .iter()
-        .find(|entry| entry.subject.name == "node_modules")
-        .unwrap();
-    assert_eq!(status.reclaimable_bytes, node_modules.subject.bytes);
+    assert_eq!(status.reclaimable_bytes, rest.bytes);
+
+    // The old plan ID is refused, because the list is different now.
     let error = w
         .run(&format!("harava approve --plan {plan_id}"))
-        .unwrap_err();
-    assert!(error.to_string().contains("no pending plan"), "{error}");
+        .unwrap_err()
+        .to_string();
+    let rest_id = rest.plan_id.unwrap();
+    assert_ne!(rest_id, plan_id);
+    assert!(
+        error.contains(&format!("the pending plan is {rest_id}, not {plan_id}")),
+        "{error}"
+    );
+    assert!(w.exists("tmp/webapp/node_modules/pkg/index.js"));
 }
 
 #[test]
@@ -983,10 +990,7 @@ fn approve_only_removes_the_selected_entry_and_keeps_the_rest_of_the_plan() {
     let newest = &w.history()[0];
     assert_eq!((newest.dry_run, newest.trigger), (false, Trigger::Manual));
     let error = w.run(&only).unwrap_err().to_string();
-    assert!(
-        error.contains("a later dry run replaced the list"),
-        "{error}"
-    );
+    assert!(error.contains("the list changed"), "{error}");
 
     let plan_id = rest.plan_id.unwrap();
     w.run(&format!(

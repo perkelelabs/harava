@@ -37,7 +37,7 @@ The CI workflow `.github/workflows/ci.yml` runs `just fmt-check`, `just lint` an
 3. `just enable-timer`. The timer runs `harava clean` one time each day. When the computer was off at that time, the timer runs it at the next start (`Persistent=true`).
 4. The default mode is `dry-run`. Thus the first `clean` removes nothing: it writes the list of what it would remove to the pending plan. Run `harava clean` to make the list at once.
 5. `harava pending` shows the list, with the class and the reason of each item, and the plan ID.
-6. `harava approve --plan <PLAN_ID>` removes the items of the list. harava examines each item again before the removal, and skips an item that changed. When a later dry run replaced the list, harava refuses the approval: run `harava pending` again.
+6. `harava approve --plan <PLAN_ID>` removes the items of the list. harava examines each item again before the removal, and skips an item that changed. The items that harava skipped or could not remove stay in the list. When the list changed after you read it, because of a later dry run or an earlier approval, harava refuses the approval: run `harava pending` again. The plan ID is different then.
 7. `harava approve --plan <PLAN_ID> --apply` also changes the mode to `apply`. Then the timer removes the proven items with no question. `harava config set mode dry-run` turns the automatic removal off again.
 8. Install the GNOME Shell extension for the top bar menu: see [extension.md](extension.md).
 
