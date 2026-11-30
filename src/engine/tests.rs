@@ -1193,6 +1193,23 @@ fn approve_apply_changes_the_mode_also_when_an_item_stays_in_the_list() {
 }
 
 #[test]
+fn approve_skips_a_go_build_cache_that_is_not_the_one_in_the_list() {
+    let w = World::new();
+    let id = plan_of_three(&w);
+    let plan_id = w.pending().plan_id.unwrap();
+    // For example a GOCACHE that only one of the two sessions has.
+    w.set_gocache("other/go-build");
+    let report = run_json(
+        &w,
+        &format!("harava approve --plan {plan_id} --only {}", id("go-build")),
+    );
+    assert_eq!(report.removed_count, 0);
+    assert_eq!(ids(&report.skipped), [id("go-build")]);
+    assert!(!w.log("go.log").contains("clean -cache"));
+    assert_eq!(w.pending().plan_id, Some(plan_id));
+}
+
+#[test]
 fn remove_json_gives_the_rule_as_a_note() {
     let w = World::new();
     w.file("tmp/scratch-a/x", b"x")

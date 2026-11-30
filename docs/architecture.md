@@ -78,7 +78,7 @@ The check before a removal (`Engine::recheck_planned` for `clean` in mode `apply
 | A tree or a `podman unshare` tree | Its root must be a configured root now. `classify::classify_path` with the current config, keep rules, processes and container mounts must give the same ID, the same removal and (for `approve`) the same rule. The item must not be newer than shown. |
 | A worktree | The same, then a new assessment with `git` and `gh`. The head commit must be the same. |
 | A podman object | A new inventory: the object must have the same ID (for a volume: the same name and creation time) and the same rule. |
-| The Go build cache | It must be still larger than its limit. The cache changes at each build, thus its age is not compared. |
+| The Go build cache | `go env GOCACHE` must give the same directory, and it must still be larger than its limit. The cache changes at each build, thus its age is not compared. |
 
 Each `Action` has one remover:
 

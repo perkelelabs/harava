@@ -568,13 +568,15 @@ impl<'a> Engine<'a> {
     /// Examines an entry of the pending plan again, for `approve`. It gives
     /// the current entry when the same rule still removes the same item,
     /// and the item is not newer than in the plan. The Go build cache must
-    /// only be still larger than its limit: it changes at each build.
+    /// only be the same directory and still be larger than its limit: it
+    /// changes at each build.
     /// The error text tells why the entry is skipped.
     pub fn recheck_planned(&self, planned: &PlanEntry) -> Result<PlanEntry, String> {
         let fresh = match &planned.action {
             Action::GoCleanCache => {
                 return match gocache::plan(&self.ctx.runner, self.config, &self.ctx.mounts) {
-                    Ok(Some(fresh)) => Ok(fresh),
+                    Ok(Some(fresh)) if fresh.subject.id == planned.subject.id => Ok(fresh),
+                    Ok(Some(_)) => Err("the Go build cache is a different directory now".into()),
                     Ok(None) => Err("the Go build cache is no longer larger than its limit".into()),
                     Err(error) => Err(error.to_string()),
                 };
