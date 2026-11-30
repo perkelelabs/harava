@@ -11,6 +11,7 @@ import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/ex
 
 import {classLabel, details, formatDay, tildePath} from './format.js';
 import {isCancelled, runHarava, runHaravaConfig, runHaravaJson} from './harava.js';
+import {timerState} from './timer.js';
 
 const POLICIES = [
     ['all', 'All rules'],
@@ -41,6 +42,14 @@ const VOLUME_CLASSES = [
     ['package_cache', 'Package caches'],
     ['empty_anonymous', 'Empty anonymous volumes'],
 ];
+
+// The results of timerState().
+const TIMER_TEXTS = {
+    on: 'On: it runs harava one time each day.',
+    off: 'Off: harava makes no list and removes nothing automatically. ' +
+        'To start it: systemctl --user enable --now harava.timer',
+    unknown: 'Unknown: systemd does not answer.',
+};
 
 export default class HaravaPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
@@ -78,16 +87,17 @@ class PreferencesController {
         this._readVersion();
         let pages;
         try {
-            const [config, rules] = await Promise.all([
+            const [config, rules, timer] = await Promise.all([
                 runHaravaConfig(['config', 'get'], this._cancellable),
                 runHaravaJson(['rule', 'list', '--json'], this._cancellable),
+                timerState(this._cancellable),
             ]);
             pages = [
                 this._pathsPage(config),
                 this._exceptionsPage(config, rules),
                 this._limitsPage(config),
                 this._volumesPage(config),
-                this._modePage(config),
+                this._modePage(config, timer),
             ];
         } catch (error) {
             if (isCancelled(error))
@@ -376,7 +386,7 @@ class PreferencesController {
         return page;
     }
 
-    _modePage(config) {
+    _modePage(config, timer) {
         const page = new Adw.PreferencesPage({
             name: 'mode',
             title: 'Mode',
@@ -384,15 +394,17 @@ class PreferencesController {
         });
         const group = new Adw.PreferencesGroup({
             title: 'Automatic removal',
-            description: 'In all modes, the items that you select and approve in the menu are removed.',
+            description: 'The buttons of the menu and the window work in the same way in the two modes: ' +
+                'they remove only what you select and confirm in a question.',
         });
         const dryRun = new Gtk.CheckButton({active: config.mode === 'dry-run'});
         const apply = new Gtk.CheckButton({group: dryRun, active: config.mode === 'apply'});
         for (const [check, mode, title, subtitle] of [
-            [dryRun, 'dry-run', 'Dry run',
-                'The daily run lists what it would remove, and removes nothing. ' +
-                'The menu shows the list for approval.'],
-            [apply, 'apply', 'Apply', 'The daily run removes the items that a rule proves safe to remove.'],
+            [dryRun, 'dry-run', 'Off (dry run)',
+                'The timer makes the removal list, and removes nothing. You examine the list in the window.'],
+            [apply, 'apply', 'On (apply)',
+                'The timer makes its own list, and removes the items that a rule proves safe to remove, ' +
+                'with no question.'],
         ]) {
             const row = new Adw.ActionRow({title, subtitle, activatable_widget: check});
             row.add_prefix(check);
@@ -402,6 +414,7 @@ class PreferencesController {
             });
             group.add(row);
         }
+        group.add(new Adw.ActionRow({title: 'Timer', subtitle: TIMER_TEXTS[timer], subtitle_selectable: true}));
         page.add(group);
         return page;
     }

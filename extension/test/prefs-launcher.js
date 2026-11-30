@@ -278,9 +278,17 @@ async function runChecks(window) {
     expect('the removed path is gone', hasRow(page(window, 'paths'), '~/src/worktrees'), false);
 
     clearCalls();
-    const apply = find(row(page(window, 'mode'), 'Apply'), 'the Apply check button',
-        w => w instanceof Gtk.CheckButton);
-    apply.active = true;
+    const mode = page(window, 'mode');
+    const modeCheck = title => find(row(mode, title), `the check button ${title}`, w => w instanceof Gtk.CheckButton);
+    expect('the mode shows the config', [modeCheck('Off (dry run)').active, modeCheck('On (apply)').active],
+        [true, false]);
+    expect('the page tells that the buttons work in the same way', find(mode, 'the group Automatic removal',
+        w => w instanceof Adw.PreferencesGroup && w.title === 'Automatic removal').description,
+    'The buttons of the menu and the window work in the same way in the two modes: ' +
+        'they remove only what you select and confirm in a question.');
+    expect('the page tells the state of the timer', row(mode, 'Timer').subtitle,
+        'Unknown: systemd does not answer.');
+    modeCheck('On (apply)').active = true;
     await waitForCall('config set mode "apply"', false);
     expect('only one mode change', calls(), ['config set mode "apply"']);
 
