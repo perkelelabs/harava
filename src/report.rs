@@ -6,6 +6,8 @@
 //! docs/status.md and these types agree. Change the two together, and
 //! increase [`FORMAT_VERSION`] when a field changes its meaning or goes away.
 
+use std::cmp::Reverse;
+
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -60,18 +62,22 @@ pub struct PendingReport {
     pub created: Option<Timestamp>,
     pub count: usize,
     pub bytes: u64,
+    /// The largest first. The plan keeps its own order, because `approve`
+    /// removes in that order and the ID is a hash of it.
     pub entries: Vec<PlanEntry>,
 }
 
 impl PendingReport {
     pub fn new(plan: Option<&Plan>) -> Self {
+        let mut entries = plan.map(|plan| plan.entries.clone()).unwrap_or_default();
+        entries.sort_by_key(|entry| Reverse(entry.subject.bytes));
         Self {
             version: FORMAT_VERSION,
             plan_id: plan.map(Plan::id),
             created: plan.map(|plan| plan.created),
             count: plan.map_or(0, |plan| plan.entries.len()),
             bytes: plan.map_or(0, Plan::bytes),
-            entries: plan.map(|plan| plan.entries.clone()).unwrap_or_default(),
+            entries,
         }
     }
 }
@@ -151,6 +157,19 @@ mod tests {
         };
         assert_eq!(PendingReport::new(Some(&plan)), pending);
         assert_eq!(PendingReport::new(None).count, 0);
+    }
+
+    #[test]
+    fn pending_shows_the_largest_entry_first_and_keeps_the_plan_id() {
+        let pending: PendingReport = round_trip("pending");
+        let plan = Plan {
+            created: pending.created.unwrap(),
+            entries: pending.entries.iter().rev().cloned().collect(),
+        };
+        let report = PendingReport::new(Some(&plan));
+        let sizes: Vec<u64> = report.entries.iter().map(|e| e.subject.bytes).collect();
+        assert!(sizes.is_sorted_by(|a, b| a >= b), "{sizes:?}");
+        assert_eq!(report.plan_id, Some(plan.id()));
     }
 
     #[test]

@@ -267,7 +267,7 @@ The plan of the last dry run of `harava clean`. When a pending plan exists, `pla
 | `created` | time or null | The time of the dry run that made the plan. `null` when there is no pending plan. |
 | `count` | integer | Number of entries. |
 | `bytes` | integer | Sum of `bytes` of the entries. |
-| `entries` | list of plan entry | The entries. |
+| `entries` | list of plan entry | The entries, the largest first. |
 
 ### Plan entry
 
@@ -285,24 +285,11 @@ The plan of the last dry run of `harava clean`. When a pending plan exists, `pla
 ```json
 {
   "version": 1,
-  "plan_id": "72927672ff034c7b",
+  "plan_id": "8fd055ce95870d21",
   "created": "2026-11-26T11:42:00Z",
   "count": 2,
   "bytes": 18228445184,
   "entries": [
-    {
-      "id": "0d9c8b7a6f5e4d3c",
-      "name": "tmpk2j4h1x9",
-      "path": "/home/user/tmp/tmpk2j4h1x9",
-      "bytes": 1048576000,
-      "newest_change": "2026-11-24T08:00:00Z",
-      "action": {"type": "remove_tree", "path": "/home/user/tmp/tmpk2j4h1x9", "root": "/home/user/tmp"},
-      "class": "temporary",
-      "reason": "temp_name",
-      "reason_text": "name of a temporary-file program",
-      "trigger": "auto",
-      "evidence": "the name matches tmp followed by 8 characters"
-    },
     {
       "id": "5b4a39281706f5e4",
       "name": "Go build cache",
@@ -315,6 +302,19 @@ The plan of the last dry run of `harava clean`. When a pending plan exists, `pla
       "reason_text": "Go build cache is larger than its limit",
       "trigger": "auto",
       "evidence": "16G is more than the limit 15G"
+    },
+    {
+      "id": "0d9c8b7a6f5e4d3c",
+      "name": "tmpk2j4h1x9",
+      "path": "/home/user/tmp/tmpk2j4h1x9",
+      "bytes": 1048576000,
+      "newest_change": "2026-11-24T08:00:00Z",
+      "action": {"type": "remove_tree", "path": "/home/user/tmp/tmpk2j4h1x9", "root": "/home/user/tmp"},
+      "class": "temporary",
+      "reason": "temp_name",
+      "reason_text": "name of a temporary-file program",
+      "trigger": "auto",
+      "evidence": "the name matches tmp followed by 8 characters"
     }
   ]
 }

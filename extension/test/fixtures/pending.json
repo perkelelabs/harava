@@ -6,6 +6,21 @@
   "bytes": 18228445184,
   "entries": [
     {
+      "id": "5b4a39281706f5e4",
+      "name": "Go build cache",
+      "path": "/home/user/.cache/go-build",
+      "bytes": 17179869184,
+      "newest_change": "2026-11-26T09:00:00Z",
+      "action": {
+        "type": "go_clean_cache"
+      },
+      "class": "go_cache",
+      "reason": "go_cache_over_limit",
+      "reason_text": "Go build cache is larger than its limit",
+      "trigger": "auto",
+      "evidence": "16G is more than the limit 15G"
+    },
+    {
       "id": "0d9c8b7a6f5e4d3c",
       "name": "tmpk2j4h1x9",
       "path": "/home/user/tmp/tmpk2j4h1x9",
@@ -21,21 +36,6 @@
       "reason_text": "name of a temporary-file program",
       "trigger": "auto",
       "evidence": "the name matches tmp followed by 8 characters"
-    },
-    {
-      "id": "5b4a39281706f5e4",
-      "name": "Go build cache",
-      "path": "/home/user/.cache/go-build",
-      "bytes": 17179869184,
-      "newest_change": "2026-11-26T09:00:00Z",
-      "action": {
-        "type": "go_clean_cache"
-      },
-      "class": "go_cache",
-      "reason": "go_cache_over_limit",
-      "reason_text": "Go build cache is larger than its limit",
-      "trigger": "auto",
-      "evidence": "16G is more than the limit 15G"
     }
   ]
 }

@@ -641,8 +641,9 @@ fn root_path(paths: &Paths, text: &str) -> anyhow::Result<PathBuf> {
 /// `pending [--json]`: the plan of the last dry run.
 pub fn pending(ctx: &Context, args: &JsonArgs, out: &mut dyn Write) -> anyhow::Result<()> {
     let plan = state::load_pending(&ctx.paths)?;
+    let report = PendingReport::new(plan.as_ref());
     if args.json {
-        return write_json(out, &PendingReport::new(plan.as_ref()));
+        return write_json(out, &report);
     }
     let Some(plan) = plan else {
         writeln!(
@@ -657,7 +658,7 @@ pub fn pending(ctx: &Context, args: &JsonArgs, out: &mut dyn Write) -> anyhow::R
         ctx.local(plan.created),
         count_and_size(plan.entries.len(), plan.bytes())
     )?;
-    for entry in &plan.entries {
+    for entry in &report.entries {
         writeln!(
             out,
             "{:>8}  {}  {}: {}",
@@ -1394,7 +1395,7 @@ mod tests {
             "Dry run of 2026-11-26 11:42: 2 items, 17.0G would be removed."
         );
         assert_eq!(
-            lines[2],
+            lines[1],
             "   16.0G  /home/user/.cache/go-build  go_cache: Go build cache is larger than its limit"
         );
         assert_eq!(lines.len(), 4);
@@ -1521,7 +1522,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("the pending plan is 72927672ff034c7b, not 0123456789abcdef"),
+                .contains("the pending plan is 8fd055ce95870d21, not 0123456789abcdef"),
             "{error}"
         );
         assert!(ctx.paths.pending_file().exists());
