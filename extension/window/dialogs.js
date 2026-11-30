@@ -1,7 +1,18 @@
 // Questions of the window.
 import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
+import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
+import Pango from 'gi://Pango';
 
-import {RowList, plainRow} from './rows.js';
+import {formatBytes, plural} from '../format.js';
+import {RowList, hbox, label, plainPlanRow, plainRow, vbox} from './rows.js';
+
+const ENTER_KEYS = [Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_ISO_Enter];
+const WRAPPED = {ellipsize: Pango.EllipsizeMode.NONE, wrap: true};
+// The height of one item with its proof, and of a list of items at most.
+const ITEM_HEIGHT = 76;
+const ITEMS_HEIGHT = 240;
 
 // question: {title, body, rows: [{title, size, detail}], choices: [{label,
 // value, destructive}]}. Gives the value of the selected choice, or null for
@@ -25,5 +36,138 @@ export function ask(parent, {title, body, rows, choices}) {
             const value = dialog.choose_finish(result);
             resolve(value === 'cancel' ? null : value);
         });
+    });
+}
+
+// Shows the widget in the viewport, when the layout has its new place.
+function scrollTo(viewport, widget) {
+    let frames = 0;
+    viewport.add_tick_callback(() => {
+        frames++;
+        if (frames === 1)
+            return GLib.SOURCE_CONTINUE;
+        if (widget.get_mapped())
+            viewport.scroll_to(widget, null);
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
+// The row of a group: a check box or a title, the count, the size, and an
+// arrow that opens the list of the items. `onToggle` is null for a row with
+// no check box.
+function groupRow(group, columns, onToggle) {
+    const title = label(group.title, [], {hexpand: true});
+    const check = onToggle === null ? title : new Gtk.CheckButton({active: true, child: title, hexpand: true});
+    if (onToggle !== null)
+        check.connect('toggled', () => onToggle(check.active));
+    const count = label(plural(group.count, 'item', 'items'), ['numeric', 'dim-label'], {xalign: 1});
+    const size = label(formatBytes(group.bytes), ['numeric'], {xalign: 1});
+    columns.count.add_widget(count);
+    columns.size.add_widget(size);
+    const arrow = new Gtk.ToggleButton({
+        icon_name: 'pan-end-symbolic',
+        css_classes: ['flat'],
+        tooltip_text: 'Show the items',
+    });
+    const row = vbox(0, [hbox(12, [check, count, size, arrow], {margin_start: 12, margin_end: 6})]);
+
+    let items = null;
+    arrow.connect('toggled', () => {
+        if (items === null) {
+            items = new RowList(plainPlanRow);
+            items.widget.set({
+                vexpand: false,
+                propagate_natural_height: true,
+                min_content_height: Math.min(group.count * ITEM_HEIGHT, ITEMS_HEIGHT),
+                max_content_height: ITEMS_HEIGHT,
+            });
+            items.update(group.entries);
+            row.append(items.widget);
+        }
+        items.widget.visible = arrow.active;
+        arrow.icon_name = arrow.active ? 'pan-down-symbolic' : 'pan-end-symbolic';
+        if (arrow.active)
+            scrollTo(row.get_ancestor(Gtk.Viewport), row);
+    });
+    return row;
+}
+
+// The question of removalQuestion(). Gives the selected groups, or null for
+// "Cancel" and Escape. "Cancel" is the default and has the focus.
+export function askRemoval(parent, question) {
+    const selected = new Set(question.groups);
+    const inOrder = () => question.groups.filter(group => selected.has(group));
+    const cancel = new Gtk.Button({label: 'Cancel'});
+    const remove = new Gtk.Button({css_classes: ['destructive-action']});
+    const update = () => {
+        remove.label = question.button(inOrder());
+        remove.sensitive = selected.size > 0;
+    };
+    update();
+    // Enter never removes, also when the button has the focus.
+    const keys = new Gtk.EventControllerKey({propagation_phase: Gtk.PropagationPhase.CAPTURE});
+    keys.connect('key-pressed', (_keys, keyval) => ENTER_KEYS.includes(keyval));
+    remove.add_controller(keys);
+
+    const columns = {
+        count: new Gtk.SizeGroup({mode: Gtk.SizeGroupMode.HORIZONTAL}),
+        size: new Gtk.SizeGroup({mode: Gtk.SizeGroupMode.HORIZONTAL}),
+    };
+    const groups = new Gtk.ListBox({
+        selection_mode: Gtk.SelectionMode.NONE,
+        css_classes: ['boxed-list'],
+        margin_top: 2,
+        margin_bottom: 2,
+        margin_start: 2,
+        margin_end: 2,
+    });
+    for (const group of question.groups) {
+        const onToggle = active => {
+            if (active)
+                selected.add(group);
+            else
+                selected.delete(group);
+            update();
+        };
+        groups.append(new Gtk.ListBoxRow({
+            child: groupRow(group, columns, question.canSelect ? onToggle : null),
+            activatable: false,
+            focusable: false,
+        }));
+    }
+
+    const dialog = new Adw.Dialog({
+        title: question.title,
+        follows_content_size: true,
+        default_widget: cancel,
+        focus_widget: cancel,
+        child: vbox(12, [
+            vbox(4, [
+                label(question.title, ['title-2'], {xalign: 0.5, ...WRAPPED}),
+                label(question.detail, ['dim-label'], {xalign: 0.5}),
+            ]),
+            new Gtk.ScrolledWindow({
+                child: groups,
+                hscrollbar_policy: Gtk.PolicyType.NEVER,
+                propagate_natural_height: true,
+                min_content_height: 80,
+                vexpand: true,
+            }),
+            vbox(4, [
+                label('What happens next:', ['heading']),
+                ...question.next.map(line => label(`• ${line}`, [], WRAPPED)),
+            ]),
+            hbox(12, [cancel, remove], {homogeneous: true}),
+        ], {width_request: 660, margin_top: 24, margin_bottom: 24, margin_start: 24, margin_end: 24}),
+    });
+    return new Promise(resolve => {
+        let answer = null;
+        cancel.connect('clicked', () => dialog.close());
+        remove.connect('clicked', () => {
+            answer = inOrder();
+            dialog.close();
+        });
+        dialog.connect('closed', () => resolve(answer));
+        dialog.present(parent);
     });
 }

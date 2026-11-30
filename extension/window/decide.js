@@ -24,7 +24,8 @@ export function itemNames(suggestion) {
 // the items that the window shows, or, with group_decision, also as a
 // standing rule for similar items. A removal always asks, a keep asks only
 // for this scope. `question` is null when nothing is asked. `command` gives
-// the arguments of harava and the text for the end of the command.
+// the arguments of harava and, for a keep, the text for the end of the
+// command. A removal tells its own result: removalResult().
 export function decide(suggestion, decision, home) {
     const ids = itemIds(suggestion);
     const names = itemNames(suggestion);
@@ -35,10 +36,8 @@ export function decide(suggestion, decision, home) {
 
     const command = scope => {
         const standing = scope === 'standing';
-        if (remove) {
-            return [['remove', ...standing ? ['--standing', suggestion.id] : [], ...ids],
-                `The removal of ${names} is done.${standing ? ` A standing rule removes ${similar} later.` : ''}`];
-        }
+        if (remove)
+            return [['remove', ...standing ? ['--standing', suggestion.id] : [], ...ids, '--json']];
         return standing
             ? [['keep', '--standing', suggestion.id], `harava keeps ${names} and ${similar} now and later.`]
             : [['keep', ...ids], `harava keeps ${names}.`];
@@ -79,36 +78,126 @@ export function decide(suggestion, decision, home) {
     };
 }
 
-// The approval of the dry run list that the window shows. harava approves
-// only the plan with this ID. With no ID, an approval can remove a plan of a
-// later dry run that the person did not see. `scope` is 'approve' or 'apply'.
-export function approveDialogs(pending, now) {
-    const items = plural(pending.count, 'item', 'items');
-    const size = formatBytes(pending.bytes);
+function itemsText(count, bytes) {
+    return `${plural(count, 'item', 'items')}, ${formatBytes(bytes)}`;
+}
+
+function scanText(pending, now) {
+    return `The list is from the scan at ${formatClock(pending.created, now)}.`;
+}
+
+// The texts of the page with the removal list. harava approves only the plan
+// with this ID. With no ID, an approval can remove a plan of a later scan
+// that the person did not see.
+export function removalList(pending, now) {
     const canApprove = typeof pending.plan_id === 'string';
     return {
         canApprove,
-        summary: `Dry run: ${items}, ${size} would be removed`,
-        detail: `The dry run of ${formatClock(pending.created, now)} removed nothing.` +
+        summary: itemsText(pending.count, pending.bytes),
+        detail: `${scanText(pending, now)} These items are not removed yet.` +
             (canApprove ? '' : ' The list has no plan ID, thus the window cannot approve it. Update harava.'),
-        question: scope => ({
-            title: `Remove ${items}, ${size}?`,
-            body: 'The removal is final. harava examines each item again and ' +
-                'skips an item that changed. ' + (scope === 'apply'
-                ? 'Then the mode changes to apply: the automatic removal removes items with no question.'
-                : 'The mode stays dry run.'),
-            rows: [],
-            choices: [{label: `Remove ${size}`, value: 'remove', destructive: true}],
-        }),
-        command: scope => [
-            ['approve', '--plan', pending.plan_id, ...scope === 'apply' ? ['--apply'] : []],
-            'The removal of the dry run list is done.' +
-                (scope === 'apply' ? ' The mode is apply now: the automatic removal is on.' : ''),
-        ],
     };
 }
 
-// The approval of one entry of the dry run list. `command` gets the pending
+function groupTitle(entry) {
+    const reason = entry.reason_text;
+    const itemClass = classLabel(entry.class);
+    return details(reason.charAt(0).toUpperCase() + reason.slice(1),
+        reason.toLowerCase().includes(itemClass) ? null : itemClass);
+}
+
+// The entries of the list by class and reason, the largest group first.
+export function removalGroups(entries) {
+    const groups = new Map();
+    for (const entry of entries) {
+        const key = JSON.stringify([entry.class, entry.reason]);
+        if (!groups.has(key))
+            groups.set(key, {title: groupTitle(entry), entries: [], count: 0, bytes: 0});
+        const group = groups.get(key);
+        group.entries.push(entry);
+        group.count++;
+        group.bytes += entry.bytes;
+    }
+    return [...groups.values()].sort((a, b) => b.bytes - a.bytes);
+}
+
+// What the question tells about the automatic removal. `status` is the output
+// of harava status, `timer` the result of timerState().
+export function automaticText(status, timer, turnOn, now) {
+    if (status.mode === 'dry-run' && !turnOn)
+        return 'Automatic removal stays off.';
+    if (timer === 'off' || timer === 'unknown' && turnOn) {
+        return turnOn
+            ? 'The mode changes to apply. harava removes nothing automatically until the timer runs.'
+            : 'Automatic removal is off: the timer does not run.';
+    }
+    if (status.state === 'paused') {
+        const until = status.paused_until === null ? '' : ` until ${formatClock(status.paused_until, now)}`;
+        return `Automatic removal is paused${until}.`;
+    }
+    if (timer === 'unknown')
+        return 'The mode is apply: when the timer runs, harava removes its own list with no question.';
+    return `Automatic removal ${turnOn ? 'turns' : 'is'} on: ` +
+        'the timer makes its own list and removes it with no question.';
+}
+
+// The question before the removal of the list, or null when the list is
+// empty or has no plan ID. `button` gives the text of the button that
+// removes the selected groups, `command` the arguments of harava. With
+// turnOn, the mode changes to apply, and the person cannot select groups,
+// because harava does this only for the full plan.
+export function removalQuestion(pending, {status, timer, turnOn, now}) {
+    if (typeof pending.plan_id !== 'string' || pending.entries.length === 0)
+        return null;
+    const apply = turnOn && status.mode !== 'apply';
+    const groups = removalGroups(pending.entries);
+    const button = selected => `Remove ${itemsText(
+        selected.reduce((sum, group) => sum + group.count, 0),
+        selected.reduce((sum, group) => sum + group.bytes, 0))}`;
+    return {
+        title: `${button(groups)}${apply ? ', and turn on automatic removal' : ''}?`,
+        detail: scanText(pending, now),
+        groups,
+        canSelect: !apply,
+        next: [
+            'harava examines each item again and skips an item that changed.',
+            'The removal is final. There is no trash.',
+            apply ? 'Suggestions stay.' : 'Suggestions and unselected items stay.',
+            automaticText(status, timer, apply, now),
+        ],
+        button,
+        command: selected => {
+            // A command with no --only removes all.
+            if (selected.length === 0)
+                throw new Error('No group is selected.');
+            const only = selected.length === groups.length ? [] : selected.flatMap(group => group.entries);
+            return ['approve', '--plan', pending.plan_id, ...apply ? ['--apply'] : [],
+                ...only.flatMap(entry => ['--only', entry.id]), '--json'];
+        },
+    };
+}
+
+// The message for the output of `harava approve --json` (`isList`) and
+// `harava remove --json`. It stays when there is more to read than the sum.
+export function removalResult(report, isList = false) {
+    const {removed_count: count, removed_bytes: bytes, skipped, failed, notes} = report;
+    const notRemoved = [...skipped, ...failed];
+    const result = [
+        count === 0 ? 'Removed 0 items.' : `Removed ${itemsText(count, bytes)}.`,
+        ...skipped.length > 0 ? [`Skipped ${skipped.length}.`] : [],
+        ...failed.length > 0 ? [`Failed ${failed.length}.`] : [],
+        ...notRemoved.length === 1 ? [`${notRemoved[0].name}: ${notRemoved[0].why}`] : [],
+    ].join(' ');
+    const stay = isList && notRemoved.length > 0
+        ? ['An item that was not removed stays in the list until the next scan.']
+        : [];
+    return {
+        text: [result, ...stay, ...notes].join('\n'),
+        stays: notRemoved.length > 0 || notes.length > 0,
+    };
+}
+
+// The approval of one entry of the removal list. `command` gets the pending
 // plan at the time of the command, because the approval of an earlier entry
 // changes the plan ID. The entry must be in it as the window showed it.
 export function approveOne(entry, home) {
@@ -126,7 +215,7 @@ export function approveOne(entry, home) {
             if (typeof pending.plan_id !== 'string' ||
                 !pending.entries.some(other => JSON.stringify(other) === shown))
                 throw new Error('The item changed after the window showed it, thus harava did not remove it.');
-            return ['approve', '--plan', pending.plan_id, '--only', entry.id];
+            return ['approve', '--plan', pending.plan_id, '--only', entry.id, '--json'];
         },
     };
 }

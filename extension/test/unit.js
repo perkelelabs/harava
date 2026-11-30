@@ -9,7 +9,10 @@ import {
     freePercent, groupHistory, isBelowTarget, recentTags, scanMessage, showAllPage, spaceLevel,
     suggestedItems, targetBytes, tildePath,
 } from '../format.js';
-import {approveDialogs, approveOne, decide, historyRows, itemIds, mergeRows} from '../window/decide.js';
+import {
+    approveOne, automaticText, decide, historyRows, itemIds, mergeRows, removalGroups, removalList, removalQuestion,
+    removalResult,
+} from '../window/decide.js';
 
 let failures = 0;
 
@@ -134,11 +137,9 @@ check('remove a group: the question', [removeGroup.question.title, labels(remove
     ['Remove 2 similar items, 4.4 GB?', ['Remove these 2', 'Remove now and later']]);
 check('remove a group: the members show', removeGroup.question.rows.map(row => row.title),
     ['myapp-data', 'myapp-logs']);
-check('remove a group one time', removeGroup.command('once'),
-    [['remove', ...MEMBERS], 'The removal of 2 items is done.']);
+check('remove a group one time', removeGroup.command('once'), [['remove', ...MEMBERS, '--json']]);
 check('remove a group now and later', removeGroup.command('standing'),
-    [['remove', '--standing', group.id, ...MEMBERS],
-        'The removal of 2 items is done. A standing rule removes similar items in ~/tmp later.']);
+    [['remove', '--standing', group.id, ...MEMBERS, '--json']]);
 
 const keepGroup = decide(group, 'keep', '/home/user');
 check('keep a group: the question', labels(keepGroup.question), ['Keep these 2', 'Keep now and later']);
@@ -149,39 +150,177 @@ check('keep a group now and later', keepGroup.command('standing'),
 const removeScratch = decide(scratch, 'remove', '/home/user');
 check('remove an item: the question', [removeScratch.question.title, labels(removeScratch.question)],
     ['Remove build-scratch, 60 MB?', ['Remove this item', 'Remove now and later']]);
-check('remove an item now and later', removeScratch.command('standing')[0],
-    ['remove', '--standing', scratch.id, scratch.id]);
+check('remove an item now and later', removeScratch.command('standing'),
+    [['remove', '--standing', scratch.id, scratch.id, '--json']]);
 check('keep an item: the question', labels(decide(scratch, 'keep', '/home/user').question),
     ['Keep this item', 'Keep now and later']);
 
 const removeVolume = decide(volume, 'remove', '/home/user');
 check('a removal with no group decision asks one question', labels(removeVolume.question), ['Remove this item']);
-check('a removal with no group decision', removeVolume.command('once')[0], ['remove', volume.id]);
+check('a removal with no group decision', removeVolume.command('once'), [['remove', volume.id, '--json']]);
 const keepVolume = decide(volume, 'keep', '/home/user');
 check('a keep with no group decision asks nothing', keepVolume.question, null);
 check('a keep with no group decision', keepVolume.command('once'),
     [['keep', volume.id], 'harava keeps myapp-cache.']);
 
 const pending = fixture('pending.json');
-const approve = approveDialogs(pending, now);
-check('the approval names the plan', approve.command('approve'),
-    [['approve', '--plan', pending.plan_id], 'The removal of the dry run list is done.']);
-check('the approval with the mode apply', approve.command('apply'),
-    [['approve', '--plan', pending.plan_id, '--apply'],
-        'The removal of the dry run list is done. The mode is apply now: the automatic removal is on.']);
-check('the approval asks with the size', [approve.question('approve').title, labels(approve.question('approve'))],
-    ['Remove 2 items, 18 GB?', ['Remove 18 GB']]);
-check('a plan with an ID has an approval', approve.canApprove, true);
-check('a plan with no ID has no approval', approveDialogs({...pending, plan_id: undefined}, now).canApprove, false);
+const list = removalList({...pending, created: local(2026, 11, 26, 11, 42)}, now);
+check('the removal list has its sum and its scan', [list.summary, list.detail],
+    ['2 items, 18 GB', 'The list is from the scan at 11:42. These items are not removed yet.']);
+check('a list with an ID has an approval', list.canApprove, true);
+check('a list with no ID has no approval', removalList({...pending, plan_id: undefined}, now).canApprove, false);
+
+// The question before the removal of the list.
+const listed = (id, bytes, itemClass, reason, reasonText) =>
+    ({id, name: `name-${id}`, path: null, bytes, class: itemClass, reason, reason_text: reasonText, evidence: null});
+const four = {
+    version: 1,
+    plan_id: 'abcdef0123456789',
+    created: local(2026, 11, 26, 11, 42),
+    count: 5,
+    bytes: 15000000000,
+    entries: [
+        listed('a', 5000000000, 'temporary', 'temp_name', 'name of a temporary-file program'),
+        listed('b', 4000000000, 'container_image', 'dangling_image', 'dangling image'),
+        listed('c', 3000000000, 'container_image', 'dangling_image', 'dangling image'),
+        listed('d', 2000000000, 'container_image', 'pullable_image', 'unused image that can be pulled again'),
+        listed('e', 1000000000, 'build_output', 'cargo_target', 'Cargo build output'),
+    ],
+};
+const listGroups = removalGroups(four.entries);
+check('one group for each class and reason, the largest first',
+    listGroups.map(g => [g.title, g.count, g.bytes, g.entries.map(e => e.id).join('')]), [
+        ['Dangling image · container image', 2, 7000000000, 'bc'],
+        ['Name of a temporary-file program', 1, 5000000000, 'a'],
+        ['Unused image that can be pulled again · container image', 1, 2000000000, 'd'],
+        ['Cargo build output', 1, 1000000000, 'e'],
+    ]);
+check('one reason in two classes gives two groups', removalGroups([
+    listed('a', 2, 'build_output', 'package_cache', 'package download cache'),
+    listed('b', 1, 'package_cache', 'package_cache', 'package download cache'),
+]).map(g => g.title), ['Package download cache · build output', 'Package download cache · package cache']);
+
+const statusOf = mode => ({...base, mode});
+const ask = (mode, timer, turnOn = false) => removalQuestion(four, {status: statusOf(mode), timer, turnOn, now});
+const removeList = ask('dry-run', 'off');
+check('the question of the list', [removeList.title, removeList.detail, removeList.canSelect],
+    ['Remove 5 items, 15 GB?', 'The list is from the scan at 11:42.', true]);
+check('the question tells what happens next', removeList.next, [
+    'harava examines each item again and skips an item that changed.',
+    'The removal is final. There is no trash.',
+    'Suggestions and unselected items stay.',
+    'Automatic removal stays off.',
+]);
+check('the button for all groups', removeList.button(removeList.groups), 'Remove 5 items, 15 GB');
+check('all groups: the plan with no --only', removeList.command(removeList.groups),
+    ['approve', '--plan', four.plan_id, '--json']);
+const [dangling, temporaryNames] = removeList.groups;
+check('the button for two groups', removeList.button([dangling, temporaryNames]), 'Remove 3 items, 12 GB');
+check('some groups: --only for each item', removeList.command([dangling, temporaryNames]),
+    ['approve', '--plan', four.plan_id, '--only', 'b', '--only', 'c', '--only', 'a', '--json']);
+check('the button for one item', removeList.button([temporaryNames]), 'Remove 1 item, 5.0 GB');
+check('the button for no group', removeList.button([]), 'Remove 0 items, 0 B');
+let noGroup = null;
+try {
+    noGroup = removeList.command([]);
+} catch (error) {
+    noGroup = error.message;
+}
+check('no group has no command, because a command with no --only removes all', noGroup, 'No group is selected.');
+
+const turnOn = ask('dry-run', 'on', true);
+check('the question that turns on automatic removal', [turnOn.title, turnOn.canSelect, turnOn.next.slice(2)], [
+    'Remove 5 items, 15 GB, and turn on automatic removal?', false, [
+        'Suggestions stay.',
+        'Automatic removal turns on: the timer makes its own list and removes it with no question.',
+    ],
+]);
+check('the command that turns on automatic removal', turnOn.command(turnOn.groups),
+    ['approve', '--plan', four.plan_id, '--apply', '--json']);
+const alreadyOn = ask('apply', 'on', true);
+check('in mode apply, there is nothing to turn on',
+    [alreadyOn.title, alreadyOn.canSelect, alreadyOn.command(alreadyOn.groups)],
+    ['Remove 5 items, 15 GB?', true, ['approve', '--plan', four.plan_id, '--json']]);
+
+check('a list with no ID has no question',
+    removalQuestion({...four, plan_id: undefined}, {status: base, timer: 'off', turnOn: false, now}), null);
+check('an empty list has no question', removalQuestion({...four, plan_id: null, count: 0, entries: []},
+    {status: base, timer: 'off', turnOn: false, now}), null);
+
+const automatic = (mode, timer, pause = {}) => automaticText({...statusOf(mode), ...pause}, timer, false, now);
+const pauseUntil = {state: 'paused', paused_until: local(2026, 11, 26, 14, 5)};
+const pauseForever = {state: 'paused', paused_until: null};
+for (const timer of ['on', 'off', 'unknown']) {
+    for (const pause of [{}, pauseUntil, pauseForever]) {
+        check(`automatic removal in mode dry-run, timer ${timer}, ${JSON.stringify(pause)}`,
+            automatic('dry-run', timer, pause), 'Automatic removal stays off.');
+    }
+}
+check('automatic removal in mode apply, timer on', automatic('apply', 'on'),
+    'Automatic removal is on: the timer makes its own list and removes it with no question.');
+check('automatic removal in mode apply, timer off', automatic('apply', 'off'),
+    'Automatic removal is off: the timer does not run.');
+check('automatic removal in mode apply, timer unknown', automatic('apply', 'unknown'),
+    'The mode is apply: when the timer runs, harava removes its own list with no question.');
+for (const timer of ['on', 'unknown']) {
+    check(`automatic removal in mode apply, timer ${timer}, a pause with an end`,
+        automatic('apply', timer, pauseUntil), 'Automatic removal is paused until 14:05.');
+    check(`automatic removal in mode apply, timer ${timer}, a pause with no end`,
+        automatic('apply', timer, pauseForever), 'Automatic removal is paused.');
+}
+check('automatic removal in mode apply, timer off, a pause', automatic('apply', 'off', pauseUntil),
+    'Automatic removal is off: the timer does not run.');
+const turnsOn = (timer, pause = {}) => automaticText({...statusOf('dry-run'), ...pause}, timer, true, now);
+check('turn on automatic removal, timer on', turnsOn('on'),
+    'Automatic removal turns on: the timer makes its own list and removes it with no question.');
+check('turn on automatic removal, timer on, a pause with an end', turnsOn('on', pauseUntil),
+    'Automatic removal is paused until 14:05.');
+check('turn on automatic removal, timer on, a pause with no end', turnsOn('on', pauseForever),
+    'Automatic removal is paused.');
+for (const timer of ['off', 'unknown']) {
+    for (const pause of [{}, pauseUntil]) {
+        check(`turn on automatic removal, timer ${timer}, ${JSON.stringify(pause)}`, turnsOn(timer, pause),
+            'The mode changes to apply. harava removes nothing automatically until the timer runs.');
+    }
+}
+
+// The result of a removal.
+const report = {
+    version: 1, dry_run: false, removed_count: 60, removed_bytes: 101000000000, skipped: [], failed: [], notes: [],
+};
+const skip = name => ({id: name, name, path: null, why: 'it changed after the plan'});
+const fail = name => ({id: name, name, path: null, why: 'podman: the image is in use'});
+check('the result of a full removal', removalResult(report), {text: 'Removed 60 items, 101 GB.', stays: false});
+check('the result of one item', removalResult({...report, removed_count: 1}).text, 'Removed 1 item, 101 GB.');
+check('a result with skipped and failed items stays',
+    removalResult({...report, skipped: [skip('a'), skip('b')], failed: [fail('c')]}),
+    {text: 'Removed 60 items, 101 GB. Skipped 2. Failed 1.', stays: true});
+check('the result tells why one item was skipped', removalResult({...report, skipped: [skip('tmpk2j4h1x9')]}),
+    {text: 'Removed 60 items, 101 GB. Skipped 1. tmpk2j4h1x9: it changed after the plan', stays: true});
+check('the result tells why one item failed',
+    removalResult({...report, removed_count: 0, removed_bytes: 0, failed: [fail('example')]}),
+    {text: 'Removed 0 items. Failed 1. example: podman: the image is in use', stays: true});
+check('the result shows the notes of harava',
+    removalResult({...report, notes: ['The mode is now apply.', '/home/user/src/a: the branch a stays']}),
+    {text: 'Removed 60 items, 101 GB.\nThe mode is now apply.\n/home/user/src/a: the branch a stays', stays: true});
+const STAYS = 'An item that was not removed stays in the list until the next scan.';
+check('the result of the list tells that a skipped item stays',
+    removalResult({...report, skipped: [skip('a'), skip('b')], notes: ['A note.']}, true).text,
+    `Removed 60 items, 101 GB. Skipped 2.\n${STAYS}\nA note.`);
+check('the result of the list tells why one item stays',
+    removalResult({...report, failed: [fail('a')]}, true).text,
+    `Removed 60 items, 101 GB. Failed 1. a: podman: the image is in use\n${STAYS}`);
+check('the result of the list with no skipped item', removalResult(report, true),
+    {text: 'Removed 60 items, 101 GB.', stays: false});
 
 const [goCache, temporary] = pending.entries;
 const one = approveOne(temporary, '/home/user');
 check('the approval of one entry asks', [one.question.title, labels(one.question)],
     ['Remove ~/tmp/tmpk2j4h1x9, 1.0 GB?', ['Remove this item']]);
 check('the approval of one entry', one.command(pending),
-    ['approve', '--plan', pending.plan_id, '--only', temporary.id]);
+    ['approve', '--plan', pending.plan_id, '--only', temporary.id, '--json']);
 check('the approval of one entry in a newer plan', one.command({...pending, plan_id: 'new', entries: [temporary]}),
-    ['approve', '--plan', 'new', '--only', temporary.id]);
+    ['approve', '--plan', 'new', '--only', temporary.id, '--json']);
 const refused = plan => {
     try {
         return one.command(plan);

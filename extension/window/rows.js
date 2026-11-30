@@ -142,9 +142,7 @@ export function usageRow(entry, on) {
     ])]);
 }
 
-// An entry of the dry run list. `on` has: remove, open. A list with no plan
-// ID has no removal.
-export function planRow({entry, canApprove}, on) {
+function planTexts(entry) {
     const texts = [
         label(entry.path !== null ? tildePath(entry.path, HOME) : entry.name, ['heading'],
             {ellipsize: Pango.EllipsizeMode.MIDDLE}),
@@ -152,7 +150,18 @@ export function planRow({entry, canApprove}, on) {
     ];
     if (entry.evidence)
         texts.push(label(entry.evidence, ['caption', 'dim-label'], {tooltip_text: entry.evidence}));
-    return listRow(texts, formatBytes(entry.bytes), [buttonColumns([
+    return texts;
+}
+
+// An entry of the removal list, with no buttons.
+export function plainPlanRow(entry) {
+    return listRow(planTexts(entry), formatBytes(entry.bytes));
+}
+
+// An entry of the removal list. `on` has: remove, open. A list with no plan
+// ID has no removal.
+export function planRow({entry, canApprove}, on) {
+    return listRow(planTexts(entry), formatBytes(entry.bytes), [buttonColumns([
         canApprove ? rowButton('Remove', () => on.remove(entry), ['error']) : null,
         entry.path !== null ? rowButton('Open', () => on.open(entry)) : null,
     ])]);

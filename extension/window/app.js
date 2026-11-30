@@ -1,17 +1,22 @@
-// The window with the lists of harava: suggestions, dry run, usage and
+// The window with the lists of harava: suggestions, removal list, usage and
 // history (ADR 0006). It runs in its own process. It reads the lists with
 // harava commands and calls harava commands for the decisions
 // (docs/status.md). It never removes a file itself (ADR 0001).
 import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk?version=4.0';
+import Pango from 'gi://Pango';
 
 import {details, formatAgo, formatBytes, plural, tildePath} from '../format.js';
 import {isCancelled, runHarava, runHaravaJson} from '../harava.js';
-import {approveDialogs, approveOne, decide, historyRows, itemIds, itemNames} from './decide.js';
-import {ask} from './dialogs.js';
+import {timerState} from '../timer.js';
+import {
+    approveOne, decide, historyRows, itemIds, itemNames, removalList, removalQuestion, removalResult,
+} from './decide.js';
+import {ask, askRemoval} from './dialogs.js';
 import {RowList, hbox, label, plainRow, planRow, suggestionRow, usageRow, vbox} from './rows.js';
 
 export const APP_ID = 'pet.repo.harava';
@@ -87,15 +92,15 @@ export class HaravaWindow {
         // The commands run one after the other, in the order of the clicks.
         this._queue = Promise.resolve();
         this._waiting = 0;
-        // The dry run list that the window shows: approveDialogs().
-        this._plan = null;
+        // The question of the removal list opens or is open.
+        this._asking = false;
         // The messages that show or wait.
         this._messages = [];
 
         this._stack = new Adw.ViewStack();
         this._pages = new Map([
             ['suggestions', this._suggestionsPage()],
-            ['dry-run', this._dryRunPage()],
+            ['list', this._listPage()],
             ['usage', this._usagePage()],
             ['history', this._historyPage()],
         ]);
@@ -119,8 +124,8 @@ export class HaravaWindow {
             content,
             default_width: 900,
             default_height: 720,
-            width_request: 760,
-            height_request: 360,
+            width_request: 840,
+            height_request: 480,
         });
 
         this._stack.connect('notify::visible-child-name', () => this.reload());
@@ -137,10 +142,14 @@ export class HaravaWindow {
         this.reload();
     }
 
-    // A name that the window does not know shows the first page.
+    // A page, or 'remove' for the removal list and its question. A name that
+    // the window does not know shows the first page.
     showPage(name) {
-        this._stack.visible_child_name = this._pages.has(name) ? name : 'suggestions';
+        const page = name === 'remove' || name === 'dry-run' ? 'list' : name;
+        this._stack.visible_child_name = this._pages.has(page) ? page : 'suggestions';
         this.window.present();
+        if (name === 'remove')
+            this._removeList(false);
     }
 
     // Reads the list of the page that shows. A list that the page cannot show
@@ -174,7 +183,7 @@ export class HaravaWindow {
         const view = new ListPage(suggestion => suggestionRow(suggestion, {
             remove: item => this._decide(item, 'remove'),
             keep: item => this._decide(item, 'keep'),
-            keepDays: (item, days) => this._run(['keep', '--days', String(days), ...itemIds(item)],
+            keepDays: (item, days) => this._command(['keep', '--days', String(days), ...itemIds(item)],
                 `harava keeps ${itemNames(item)} for ${days} days.`),
             open: item => this._showInFileManager(item.path, item.kind === 'item'),
         }));
@@ -197,36 +206,41 @@ export class HaravaWindow {
         };
     }
 
-    _dryRunPage() {
+    _listPage() {
         const view = new ListPage(row => planRow(row, {
-            remove: item => this._approveOne(item),
+            remove: item => this._removeListed(item),
             open: item => this._showInFileManager(item.path, true),
         }));
-        const button = (text, scope, cssClasses) => {
+        const button = (text, turnOn, cssClasses) => {
             const widget = new Gtk.Button({label: text, css_classes: cssClasses});
-            widget.connect('clicked', () => this._approve(scope));
+            widget.connect('clicked', () => this._removeList(turnOn));
             view.actions.append(widget);
+            return widget;
         };
-        button('Remove all', 'approve', ['destructive-action']);
-        button('Remove all and turn on automatic removal', 'apply', []);
+        button('Remove all', false, ['destructive-action']);
+        const turnOn = button('Remove all and turn on automatic removal', true, []);
         return {
-            title: 'Dry run',
+            title: 'Removal list',
             icon: 'document-edit-symbolic',
             view,
-            read: () => runHaravaJson(['pending', '--json'], this._cancellable),
-            show: pending => {
+            read: async () => {
+                const [pending, status] = await Promise.all([
+                    runHaravaJson(['pending', '--json'], this._cancellable),
+                    this._readStatus(),
+                ]);
+                return {pending, status};
+            },
+            show: ({pending, status}) => {
                 // plan_id is null when there is no plan.
                 if (pending.plan_id === null || pending.count === 0) {
-                    this._plan = null;
-                    view.showText('object-select-symbolic', 'The dry run list is empty',
-                        'In dry run mode, "Scan now" in the menu makes the list.');
+                    view.showText('object-select-symbolic', 'The removal list is empty',
+                        '"Scan now" in the menu makes the list. The scan removes nothing.');
                     return;
                 }
-                this._plan = approveDialogs(pending, new Date());
-                view.actions.visible = this._plan.canApprove;
-                const {canApprove} = this._plan;
-                view.showRows(this._plan.summary, this._plan.detail,
-                    pending.entries.map(entry => ({entry, canApprove})));
+                const {summary, detail, canApprove} = removalList(pending, new Date());
+                view.actions.visible = canApprove;
+                turnOn.visible = status.mode === 'dry-run';
+                view.showRows(summary, detail, pending.entries.map(entry => ({entry, canApprove})));
             },
         };
     }
@@ -276,27 +290,45 @@ export class HaravaWindow {
     async _decide(suggestion, decision) {
         const {question, command} = decide(suggestion, decision, HOME);
         const scope = question === null ? 'once' : await ask(this.window, question);
-        if (scope !== null)
-            await this._run(...command(scope));
-    }
-
-    // The plan of the click, also when the window reads a new list while the
-    // question is open. harava then refuses the old plan.
-    async _approve(scope) {
-        const plan = this._plan;
-        if (plan !== null && await ask(this.window, plan.question(scope)) !== null)
-            await this._run(...plan.command(scope));
-    }
-
-    // Removes one entry of the dry run list. The message is the result that
-    // harava gives for it, because harava can skip it. The read has no
-    // cancellable: a click counts also when the window closes after it.
-    async _approveOne(entry) {
-        const {question, command} = approveOne(entry, HOME);
-        if (await ask(this.window, question) === null)
+        if (scope === null)
             return;
-        await this._run(async () => command(await runHaravaJson(['pending', '--json'], null)),
-            output => output.split('\n')[0]);
+        const [args, done] = command(scope);
+        await (decision === 'remove' ? this._remove(args) : this._command(args, done));
+    }
+
+    // Asks about the newest list, and removes only that list: harava refuses
+    // the plan ID of the question when the list changed meanwhile.
+    async _removeList(turnOn) {
+        if (this._asking || this.window.visible_dialog !== null)
+            return;
+        this._asking = true;
+        try {
+            const page = this._pages.get('list');
+            const [list, timer] = await Promise.all([page.read(), timerState(this._cancellable)]);
+            // The page shows the same list as the question.
+            page.load++;
+            page.show(list);
+            const question = removalQuestion(list.pending,
+                {status: list.status, timer, turnOn, now: new Date()});
+            if (question === null || this.window.visible_dialog !== null)
+                return;
+            const groups = await askRemoval(this.window, question);
+            if (groups !== null)
+                this._remove(question.command(groups), true);
+        } catch (error) {
+            if (!isCancelled(error))
+                this._showToast({text: `Cannot read the list. ${error.reason ?? error.message}`, stays: true});
+        } finally {
+            this._asking = false;
+        }
+    }
+
+    // Removes one entry of the removal list. The read has no cancellable: a
+    // click counts also when the window closes after it.
+    async _removeListed(entry) {
+        const {question, command} = approveOne(entry, HOME);
+        if (await ask(this.window, question) !== null)
+            await this._remove(async () => command(await runHaravaJson(['pending', '--json'], null)), true);
     }
 
     // harava refuses a path in the tool storage.
@@ -311,18 +343,34 @@ export class HaravaWindow {
             choices: [{label: 'Add', value: 'add', destructive: false}],
         });
         if (answer !== null) {
-            await this._run(['root', 'add', '--policy', 'suggest-only', '--', entry.path],
+            await this._command(['root', 'add', '--policy', 'suggest-only', '--', entry.path],
                 `${path} is a cleaning path now, with the policy suggest-only.`);
         }
     }
 
-    // Runs a command that changes state, after the commands of the earlier
-    // clicks. Then it reads the list again. `args` can be a function that
-    // gives the arguments at that time, and `done` a function that gives the
-    // message from the output. The application stays until the
-    // command ends, also when the window closes: an exit in the middle would
-    // close its pipes (harava.js).
-    _run(args, done) {
+    // A command that changes state, and the message for its end.
+    _command(args, done) {
+        return this._run(async () => {
+            await runHarava(args, null);
+            return {text: done, stays: false};
+        });
+    }
+
+    // A removal of suggestions, or of the removal list with `isList`. Its
+    // message is the result that harava gives. `args` can be a function that
+    // gives the arguments at the time of the command.
+    _remove(args, isList = false) {
+        return this._run(async () => {
+            const report = await runHaravaJson(typeof args === 'function' ? await args() : args, null);
+            return {...removalResult(report, isList), history: true};
+        });
+    }
+
+    // Runs a task after the tasks of the earlier clicks, shows the message
+    // that it gives, and reads the list again. The application stays until
+    // the task ends, also when the window closes: an exit in the middle would
+    // close the pipes of its command (harava.js).
+    _run(task) {
         // A person who starts a command saw the earlier messages.
         this._messages.forEach(toast => toast.dismiss());
         this._messages = [];
@@ -330,7 +378,7 @@ export class HaravaWindow {
         this._setWaiting(1);
         this._queue = this._queue.then(async () => {
             try {
-                await this._runNow(args, done);
+                await this._runNow(task);
             } finally {
                 this._setWaiting(-1);
                 this._app.release();
@@ -339,20 +387,18 @@ export class HaravaWindow {
         return this._queue;
     }
 
-    async _runNow(args, done) {
-        let failure = null;
-        let output = '';
+    async _runNow(task) {
+        let message;
         try {
-            output = await runHarava(typeof args === 'function' ? await args() : args, null);
+            message = await task();
         } catch (error) {
-            failure = error;
+            message = {text: error.reason ?? error.message, stays: true};
         }
         await refreshMenu();
         // After the window closes, the end of a command touches no widget.
         if (this._cancellable.is_cancelled())
             return;
-        const message = typeof done === 'function' ? done(output) : done;
-        this._showToast(failure === null ? message : failure.reason ?? failure.message, failure !== null);
+        this._showToast(message);
         await this.reload();
     }
 
@@ -361,14 +407,30 @@ export class HaravaWindow {
         this._spinner.spinning = this._waiting > 0;
     }
 
-    // An error stays until a person closes it or starts a command.
-    _showToast(text, isError) {
+    // A message with `stays`, for example an error, stays until a person
+    // closes it or starts a command. `history` gives it a button that shows
+    // the history. A long text scrolls.
+    _showToast({text, stays, history = false}) {
         const toast = new Adw.Toast({
             title: text,
-            custom_title: label(text, [], {wrap: true, lines: 4}),
-            timeout: isError ? 0 : 5,
-            priority: isError ? Adw.ToastPriority.HIGH : Adw.ToastPriority.NORMAL,
+            custom_title: new Gtk.ScrolledWindow({
+                child: label(text, [], {
+                    ellipsize: Pango.EllipsizeMode.NONE,
+                    wrap: true,
+                    wrap_mode: Pango.WrapMode.WORD_CHAR,
+                }),
+                hscrollbar_policy: Gtk.PolicyType.NEVER,
+                propagate_natural_height: true,
+                propagate_natural_width: true,
+                max_content_height: 120,
+            }),
+            timeout: stays ? 0 : 5,
+            priority: stays ? Adw.ToastPriority.HIGH : Adw.ToastPriority.NORMAL,
         });
+        if (history) {
+            toast.button_label = 'History';
+            toast.connect('button-clicked', () => this.showPage('history'));
+        }
         this._messages.push(toast);
         this._toasts.add_toast(toast);
     }
@@ -384,7 +446,7 @@ export class HaravaWindow {
                     connection.call_finish(result);
                 } catch (error) {
                     if (!isCancelled(error))
-                        this._showToast(`Cannot open the file manager. ${error.message}`, true);
+                        this._showToast({text: `Cannot open the file manager. ${error.message}`, stays: true});
                 }
             });
     }
@@ -395,6 +457,15 @@ class HaravaApplication extends Adw.Application {
     constructor() {
         super({application_id: APP_ID, flags: Gio.ApplicationFlags.HANDLES_COMMAND_LINE});
         this._current = null;
+    }
+
+    // The round ends of a toast cut a text that has many lines.
+    vfunc_startup() {
+        super.vfunc_startup();
+        const style = new Gtk.CssProvider();
+        style.load_from_string('toast { border-radius: 24px; }');
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), style,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
 
     // A second start gives its page to the window that is open.
