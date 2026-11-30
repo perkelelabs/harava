@@ -10,6 +10,12 @@
 #               ID of fixtures/pending.json, as a new dry run does. "null":
 #               there is no plan. "missing": the output has no plan_id, as
 #               the output of an old harava.
+#   pending.json  when it exists, the removal list. It replaces
+#               fixtures/pending.json.
+#   skipped, failed  when they exist, the IDs of the items that a removal
+#               with --json does not remove, one on each line.
+#   notes       when it exists, notes of a removal with --json, one on each
+#               line.
 #   busy        when it exists, the commands that take the run lock fail, as
 #               when the timer runs a long clean.
 #   config.json the config; `config set` and `root add|remove` change it. A
@@ -47,8 +53,40 @@ fi
 # A dotted config key, for example roots.0.policy, as a jq path.
 jq_path='$key | split(".") | map(tonumber? // .)'
 
+# The target and the mode come from the config, but not into a scenario that
+# has no valid status.
+status() {
+  jq -f "$fixtures/scenarios/$scenario.jq" "$fixtures/status.json" |
+    jq --slurpfile config "$config" 'if type == "object" and has("free_bytes") then
+      .target_free_percent = $config[0].target_free_percent | .mode = $config[0].mode
+      else . end'
+}
+
+pending() {
+  /usr/bin/cat "$state/pending.json" 2>/dev/null || /usr/bin/cat "$fixtures/pending.json"
+}
+
 plan_id() {
-  /usr/bin/cat "$state/plan_id" 2>/dev/null || jq -r .plan_id "$fixtures/pending.json"
+  /usr/bin/cat "$state/plan_id" 2>/dev/null || pending | jq -r .plan_id
+}
+
+# The output of a removal with --json, for the items in standard input.
+removal_report() {
+  jq --arg skipped "$(/usr/bin/cat "$state/skipped" 2>/dev/null)" \
+    --arg failed "$(/usr/bin/cat "$state/failed" 2>/dev/null)" \
+    --arg notes "$1"$'\n'"$(/usr/bin/cat "$state/notes" 2>/dev/null)" '
+    def listed($ids): .id as $id | $ids | split("\n") | index($id) != null;
+    def not_removed($ids; $why): map(select(listed($ids)) | {id, name, path, why: $why});
+    map(select(listed($skipped) or listed($failed) | not)) as $removed
+    | {
+        version: 1,
+        dry_run: false,
+        removed_count: ($removed | length),
+        removed_bytes: ($removed | map(.bytes) | add // 0),
+        skipped: not_removed($skipped; "it changed after the plan"),
+        failed: not_removed($failed; "fake failure"),
+        notes: ($notes | split("\n") | map(select(. != "")))
+      }'
 }
 
 edit_config() {
@@ -56,13 +94,13 @@ edit_config() {
   mv "$config.new" "$config"
 }
 
-# Output after some time, as harava gives it. When the extension stopped
-# reading (a cancel or an exit closes the pipes), the writes fail with EPIPE;
-# output.log records the result.
+# slow_output COMMAND SECONDS OUTPUT: output after some time, as harava gives
+# it. When the extension stopped reading (a cancel or an exit closes the
+# pipes), the writes fail with EPIPE; output.log records the result.
 slow_output() {
   sleep "$2"
   trap '' PIPE
-  if echo "fake $1: nothing removed" && echo "fake $1: done" >&2; then
+  if echo "$3" && echo "fake $1: done" >&2; then
     echo "$1: output written" >> "$state/output.log"
   else
     echo "$1: output write failed" >> "$state/output.log"
@@ -71,28 +109,35 @@ slow_output() {
 
 case "${1:-} ${2:-}" in
   "status "*)
-    # The target and the mode come from the config, but not into a scenario
-    # that has no valid status.
-    jq -f "$fixtures/scenarios/$scenario.jq" "$fixtures/status.json" |
-      jq --slurpfile config "$config" 'if type == "object" and has("free_bytes") then
-        .target_free_percent = $config[0].target_free_percent | .mode = $config[0].mode
-        else . end'
+    status
     ;;
   "pending --json")
     case $(plan_id) in
-      null) jq '.plan_id = null | .created = null | .count = 0 | .bytes = 0 | .entries = []' \
-        "$fixtures/pending.json" ;;
-      missing) jq 'del(.plan_id)' "$fixtures/pending.json" ;;
-      *) jq --arg id "$(plan_id)" '.plan_id = $id' "$fixtures/pending.json" ;;
+      null) pending | jq '.plan_id = null | .created = null | .count = 0 | .bytes = 0 | .entries = []' ;;
+      missing) pending | jq 'del(.plan_id)' ;;
+      *) pending | jq --arg id "$(plan_id)" '.plan_id = $id' ;;
     esac
     ;;
   "approve "*)
-    # approve --plan ID [--apply | --only ITEM_ID]
-    if [[ ${2:-} != --plan || ${3:-} != "$(plan_id)" ]]; then
-      echo "the pending plan is $(plan_id), not ${3:-}: examine the new list" >&2
+    # approve --plan ID [--apply | --only ITEM_ID...] [--json]
+    if [[ $(plan_id) == null ]]; then
+      echo "there is no pending plan: harava clean --dry-run makes one" >&2
       exit 1
     fi
-    [[ ${4:-} != --only ]] || printf 'Skipped %s: fake harava\nRemoved 0 items, 0B.\n' "$5"
+    if [[ ${2:-} != --plan || ${3:-} != "$(plan_id)" ]]; then
+      echo "the pending plan is $(plan_id), not ${3:-}: the list changed." \
+        "Examine it with harava pending, then approve its ID" >&2
+      exit 1
+    fi
+    if [[ ${*: -1} == --json ]]; then
+      note=
+      [[ ${4:-} != --apply ]] || note='The mode is now apply.'
+      pending | jq --arg only "${*:4}" '($only | split(" ")) as $only
+        | .entries | map(select(.id as $id | $only | index("--only") == null or index($id) != null))' |
+        removal_report "$note"
+    elif [[ ${4:-} == --only ]]; then
+      printf 'Skipped %s: fake harava\nRemoved 0 items, 0B.\n' "$5"
+    fi
     ;;
   "history --json")
     limit=1000000
@@ -143,10 +188,23 @@ case "${1:-} ${2:-}" in
     ;;
   "clean "*)
     # Long enough for the test to see the spinner.
-    slow_output clean 2
+    slow_output clean 2 'fake clean: nothing removed'
     ;;
   "remove "*)
-    [[ ! -f $state/slow ]] || slow_output remove 1
+    # remove [--standing GROUP_ID] ID... [--json]
+    output='fake remove: nothing removed'
+    if [[ ${*: -1} == --json ]]; then
+      note=
+      [[ $2 != --standing ]] || note="The next clean removes old similar items: standing rule $3."
+      output=$(status | jq --arg ids "${*:2}" '.suggestions
+        | map(if .kind == "group" then .members[] else . end)
+        | map(select(.id as $id | $ids | split(" ") | index($id) != null))' | removal_report "$note")
+    fi
+    if [[ -f $state/slow ]]; then
+      slow_output remove 1 "$output"
+    elif [[ ${*: -1} == --json ]]; then
+      echo "$output"
+    fi
     ;;
   "scan "* | "keep "* | "unkeep "* | "rule cancel" | "pause "* | "resume "*)
     ;;
