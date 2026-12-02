@@ -71,7 +71,7 @@ While a scan runs, the main button shows a spinner and "Scanning", and the two s
 |---|---|
 | "Scan again" | Runs `harava clean --dry-run`, as the button of the menu does, with and without a list. It removes nothing. While a scan runs, the item does not react. At the end, the menu gets a message and the icon gets the blue dot. |
 | "Settings" | Opens the preferences window, as the gear does. |
-| "About" | Opens a part of the menu with the version of harava, the `harava_version` of the status, and "Updates on GitHub". The version is "dev" when the menu has no status, for example when harava is missing. "Updates on GitHub" opens https://github.com/pre/harava/ in the default web browser. See [building.md](building.md), "Version". |
+| "About" | Opens a part of the menu with the version of harava, the `harava_version` of the status, and "View on GitHub". The version is "dev" when the menu has no status, for example when harava is missing. "View on GitHub" opens https://github.com/pre/harava/ in the default web browser. See [building.md](building.md), "Version". |
 | "Quit" | Disables the extension, as the Extensions application does. The icon stays away, also after a new login, until you start the application "Harava" or enable the extension: `gnome-extensions enable harava@repo.pet`. Each start of the window enables the extension again. A scan that runs continues to its end, and a window that is open stays open. The timer `harava.timer` is not a part of the extension: when it is on, it stays on. |
 
 The extension reads the status also when the window calls the method `Refresh` of `org.gnome.Shell.Extensions.Harava` on the session bus. The method has no arguments and only reads.

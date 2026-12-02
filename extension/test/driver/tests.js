@@ -997,7 +997,7 @@ const TESTS = [
             await clickText(driver, box, 'About');
             await waitFor('the version', () => isShown(box, isLabel('Version v0.1.0')));
             await shot(driver, 'context-menu-about', ind()._contextMenu.actor);
-            await clickText(driver, box, 'Updates on GitHub');
+            await clickText(driver, box, 'View on GitHub');
             expect('the opened pages', opened, ['https://github.com/pre/harava/']);
             expect('the context menu closes', ind()._contextMenu.isOpen, false);
             expect('actions', actions(), []);

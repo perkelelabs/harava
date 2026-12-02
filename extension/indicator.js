@@ -300,7 +300,7 @@ class HaravaIndicator extends PanelMenu.Button {
         const about = new PopupMenu.PopupSubMenuMenuItem('About');
         this._versionItem = new PopupMenu.PopupMenuItem('', {reactive: false, can_focus: false});
         about.menu.addMenuItem(this._versionItem);
-        about.menu.addAction('Updates on GitHub', () => this._openProjectPage());
+        about.menu.addAction('View on GitHub', () => this._openProjectPage());
         menu.addMenuItem(about);
 
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
