@@ -75,8 +75,8 @@ function buttonColumns(buttons) {
 
 const SIZE_COLORS = {
     yellow: ['#f8e45c', '#9c6e03'],
-    orange: ['#ffa348', '#c64600'],
-    brown: ['#cdab8f', '#63452c'],
+    orange: ['#ffa348', '#e66100'],
+    brown: ['#cdab8f', '#a0522d'],
 };
 
 // The CSS of the size colors of the lists, for the dark or the light style.
