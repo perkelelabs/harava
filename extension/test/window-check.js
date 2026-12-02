@@ -829,6 +829,10 @@ async function runChecks(app) {
     root = await open('ok', 'history');
     expect('the history', [shows(root, 'The newest 6 removals'), shows(root, '/home/user/tmp/myapp-target')],
         [true, true]);
+    const sizeClasses = text => [...widgets(root)].find(isLabel(text)).get_css_classes();
+    expect('a size below 1 GB is yellow', sizeClasses('420 MB').includes('harava-size-yellow'), true);
+    expect('a size from 1 GB is orange', sizeClasses('2.9 GB').includes('harava-size-orange'), true);
+    expect('a size below 100 MB has no color', sizeClasses('52 MB').some(c => c.startsWith('harava-size-')), false);
 
     // The test driver owns org.freedesktop.FileManager1 on the sandbox bus
     // and records the calls.

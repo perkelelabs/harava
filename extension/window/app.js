@@ -17,7 +17,7 @@ import {
     approveOne, decide, historyRows, itemIds, itemNames, removalList, removalQuestion, removalResult,
 } from './decide.js';
 import {ask, askRemoval} from './dialogs.js';
-import {RowList, hbox, label, plainRow, planRow, suggestionRow, usageRow, vbox} from './rows.js';
+import {RowList, hbox, label, plainRow, planRow, sizeCss, suggestionRow, usageRow, vbox} from './rows.js';
 
 export const APP_ID = 'pet.repo.harava';
 const HISTORY_LIMIT = 2000;
@@ -465,6 +465,18 @@ class HaravaApplication extends Adw.Application {
         const style = new Gtk.CssProvider();
         style.load_from_string('toast { border-radius: 24px; }');
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), style,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+        this._installSizeColors();
+    }
+
+    // GTK 4.14 has no prefers-color-scheme: load the CSS again when the style changes.
+    _installSizeColors() {
+        const colors = new Gtk.CssProvider();
+        const styleManager = Adw.StyleManager.get_default();
+        const load = () => colors.load_from_string(sizeCss(styleManager.dark));
+        styleManager.connect('notify::dark', load);
+        load();
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), colors,
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
 

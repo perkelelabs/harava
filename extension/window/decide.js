@@ -4,7 +4,7 @@
 import GLib from 'gi://GLib';
 
 import {
-    classLabel, details, formatAgeDays, formatBytes, formatClock, groupHistory, plural, tildePath,
+    classLabel, details, formatAgeDays, formatBytes, formatClock, groupHistory, plural, sizeBand, tildePath,
 } from '../format.js';
 
 export function itemIds(suggestion) {
@@ -231,6 +231,7 @@ export function historyRows(entries, now, home) {
         ...group.entries.map(entry => ({
             title: entry.path ? tildePath(entry.path, home) : entry.name,
             size: formatBytes(entry.bytes),
+            band: sizeBand(entry.bytes),
             detail: details(formatClock(entry.time, now), classLabel(entry.class),
                 entry.trigger === 'auto' ? 'automatic' : 'manual',
                 entry.dry_run ? 'dry run, nothing removed' : null),

@@ -29,6 +29,16 @@ export function formatBytes(bytes) {
     return `${number} ${UNITS[unit]}`;
 }
 
+// The color band of the size of a history entry: null below 100 MB, then
+// yellow, orange and brown at 100 MB, 1 GB and 10 GB.
+export function sizeBand(bytes) {
+    if (bytes >= 10e9)
+        return 'brown';
+    if (bytes >= 1e9)
+        return 'orange';
+    return bytes >= 100e6 ? 'yellow' : null;
+}
+
 export function freePercent(status) {
     if (status.total_bytes <= 0)
         return 0;

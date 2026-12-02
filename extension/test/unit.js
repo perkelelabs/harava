@@ -6,7 +6,7 @@ import System from 'system';
 
 import {
     crossedBelowTarget, formatAgeDays, formatAgo, formatBytes, formatClock,
-    freePercent, groupHistory, isBelowTarget, recentTags, scanMessage, showAllPage, spaceLevel,
+    freePercent, groupHistory, isBelowTarget, recentTags, scanMessage, showAllPage, sizeBand, spaceLevel,
     suggestedItems, targetBytes, tildePath,
 } from '../format.js';
 import {
@@ -347,6 +347,10 @@ check('the history has a header for each group', historyRows([
     entry(local(2026, 11, 25, 18), 300),
 ].map(e => ({...e, name: 'x', path: null, class: 'temporary', trigger: 'auto'})), now, '/home/user')
     .map(row => row.header ?? row.title), ['Today', 'x', 'Yesterday', 'x']);
+
+for (const [bytes, band] of [[0, null], [99_999_999, null], [100e6, 'yellow'], [999_999_999, 'yellow'],
+    [1e9, 'orange'], [9_999_999_999, 'orange'], [1e10, 'brown']])
+    check(`the size band of ${bytes} bytes`, sizeBand(bytes), band);
 
 // [position, the number of removed rows, the added rows] of one splice.
 check('no change of the rows', mergeRows(['a', 'b'], ['a', 'b']), null);

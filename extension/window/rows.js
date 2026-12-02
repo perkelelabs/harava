@@ -73,12 +73,26 @@ function buttonColumns(buttons) {
     });
 }
 
-function sizeLabel(bytesText) {
-    return label(bytesText, ['numeric'], {width_chars: 8, xalign: 1, valign: Gtk.Align.START});
+const SIZE_COLORS = {
+    yellow: ['#f8e45c', '#9c6e03'],
+    orange: ['#ffa348', '#c64600'],
+    brown: ['#cdab8f', '#63452c'],
+};
+
+// The CSS of the size colors of the history, for the dark or the light style.
+export function sizeCss(dark) {
+    return Object.entries(SIZE_COLORS)
+        .map(([band, colors]) => `.harava-size-${band} { color: ${colors[dark ? 0 : 1]}; }`)
+        .join('\n');
 }
 
-function listRow(texts, size, columns = []) {
-    return hbox(12, [vbox(2, texts, {hexpand: true}), sizeLabel(size), ...columns], {
+function sizeLabel(bytesText, band = null) {
+    const cssClasses = band ? ['numeric', `harava-size-${band}`] : ['numeric'];
+    return label(bytesText, cssClasses, {width_chars: 8, xalign: 1, valign: Gtk.Align.START});
+}
+
+function listRow(texts, size, columns = [], band = null) {
+    return hbox(12, [vbox(2, texts, {hexpand: true}), sizeLabel(size, band), ...columns], {
         margin_top: 8,
         margin_bottom: 8,
         margin_start: 12,
@@ -178,7 +192,7 @@ export function plainRow(row) {
     return listRow([
         label(row.title, ['heading'], {ellipsize: Pango.EllipsizeMode.MIDDLE}),
         label(row.detail, ['caption', 'dim-label']),
-    ], row.size);
+    ], row.size, [], row.band);
 }
 
 const RowItem = GObject.registerClass(class RowItem extends GObject.Object {
