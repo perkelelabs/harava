@@ -26,54 +26,49 @@ const HISTORY_LIMIT = 2000;
 const NARROW = 880;
 const HOME = GLib.get_home_dir();
 
+const MENU_PATH = '/org/gnome/Shell/Extensions/Harava';
+const MENU_IFACE = 'org.gnome.Shell.Extensions.Harava';
+
+// Calls a method of GNOME Shell, or of the menu with MENU_PATH. It never
+// starts GNOME Shell.
+function callShell(path, iface, method, params = null, timeout = 2000) {
+    return new Promise((resolve, reject) => {
+        Gio.DBus.session.call('org.gnome.Shell', path, iface, method, params, null,
+            Gio.DBusCallFlags.NO_AUTO_START, timeout, null, (connection, result) => {
+                try {
+                    resolve(connection.call_finish(result));
+                } catch (error) {
+                    reject(error);
+                }
+            });
+    });
+}
+
 // Tells the menu to read the status, so that the top bar shows the new free
 // space. When the extension is off, there is no menu, and the error means
 // nothing.
 function refreshMenu() {
-    return new Promise(resolve => {
-        Gio.DBus.session.call('org.gnome.Shell', '/org/gnome/Shell/Extensions/Harava',
-            'org.gnome.Shell.Extensions.Harava', 'Refresh', null, null,
-            Gio.DBusCallFlags.NO_AUTO_START, 2000, null, (connection, result) => {
-                try {
-                    connection.call_finish(result);
-                } catch {
-                    // No menu.
-                }
-                resolve();
-            });
-    });
+    return callShell(MENU_PATH, MENU_IFACE, 'Refresh').catch(() => {});
 }
 
 // Adds the icon to the top bar again after "Quit" of its context menu. When
 // the extension is on, the call changes nothing. When GNOME Shell does not
 // run, the error means nothing.
 function enableMenu() {
-    Gio.DBus.session.call('org.gnome.Shell', '/org/gnome/Shell', 'org.gnome.Shell.Extensions',
-        'EnableExtension', new GLib.Variant('(s)', [EXTENSION_UUID]), null,
-        Gio.DBusCallFlags.NO_AUTO_START, 2000, null, (connection, result) => {
-            try {
-                connection.call_finish(result);
-            } catch {
-                // No GNOME Shell.
-            }
-        });
+    callShell('/org/gnome/Shell', 'org.gnome.Shell.Extensions', 'EnableExtension',
+        new GLib.Variant('(s)', [EXTENSION_UUID])).catch(() => {});
 }
 
-// Opens the preferences window of the extension, as the gear of the menu does.
-// GNOME Shell opens it also when the extension is off.
-function openPreferences() {
-    return new Promise((resolve, reject) => {
-        Gio.DBus.session.call('org.gnome.Shell', '/org/gnome/Shell', 'org.gnome.Shell.Extensions',
-            'OpenExtensionPrefs', new GLib.Variant('(ssa{sv})', [EXTENSION_UUID, '', {}]), null,
-            Gio.DBusCallFlags.NO_AUTO_START, 5000, null, (connection, result) => {
-                try {
-                    connection.call_finish(result);
-                    resolve();
-                } catch (error) {
-                    reject(error);
-                }
-            });
-    });
+// Opens the preferences window of the extension, as the gear of the menu does:
+// the menu brings an open preferences window to the front. When the extension
+// is off, there is no menu, and GNOME Shell opens the window.
+async function openPreferences() {
+    try {
+        await callShell(MENU_PATH, MENU_IFACE, 'OpenPreferences');
+    } catch {
+        await callShell('/org/gnome/Shell', 'org.gnome.Shell.Extensions', 'OpenExtensionPrefs',
+            new GLib.Variant('(ssa{sv})', [EXTENSION_UUID, '', {}]), 5000);
+    }
 }
 
 // A summary, an optional row of buttons, and a list, or a text in place of

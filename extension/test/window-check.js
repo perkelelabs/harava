@@ -363,15 +363,40 @@ async function runChecks(app) {
         expect(`the titles are complete in a window ${width} pixels wide`, ellipsizedTitles(window()), []);
         await shot(`header-${width}`);
     }
-    const prefsOpen = () => inShell(`return global.get_window_actors()
-        .some(actor => actor.meta_window.get_title() === 'Harava');`);
+    const prefsWindows = `global.get_window_actors().map(actor => actor.meta_window)
+        .filter(window => window.get_title() === 'Harava')`;
+    const prefsState = () => inShell(`const windows = ${prefsWindows};
+        return {count: windows.length, focus: windows.includes(global.display.focus_window)};`);
+    const waitForPrefs = async () => {
+        for (let i = 0; i < 100 && !(await prefsState()).focus; i++)
+            await sleep(200);
+        return prefsState();
+    };
+    const closePrefs = async () => {
+        await inShell(`${prefsWindows}.forEach(window => window.delete(global.get_current_time()));`);
+        for (let i = 0; i < 50 && (await prefsState()).count > 0; i++)
+            await sleep(200);
+    };
     settings().emit('clicked');
-    for (let i = 0; i < 100 && !await prefsOpen(); i++)
-        await sleep(200);
-    expect('Settings opens the preferences window', await prefsOpen(), true);
-    await inShell(`global.get_window_actors().map(actor => actor.meta_window)
-        .filter(window => window.get_title() === 'Harava')
-        .forEach(window => window.delete(global.get_current_time()));`);
+    expect('Settings opens the preferences window', await waitForPrefs(), {count: 1, focus: true});
+    // GNOME Shell 46 opens no second preferences window while one is open.
+    await activate(window());
+    settings().emit('clicked');
+    expect('Settings brings the preferences window to the front', await waitForPrefs(), {count: 1, focus: true});
+    await closePrefs();
+    // With no menu, GNOME Shell opens the preferences window.
+    const setExtension = async state => {
+        await inShell(`Main.extensionManager.${state ? 'enable' : 'disable'}Extension('harava@repo.pet')`);
+        for (let i = 0; i < 50 && await inShell('return Boolean(Main.panel.statusArea["harava@repo.pet"])') !== state; i++)
+            await sleep(200);
+    };
+    await activate(window());
+    await setExtension(false);
+    settings().emit('clicked');
+    expect('Settings opens the preferences window when the extension is off', await waitForPrefs(),
+        {count: 1, focus: true});
+    await closePrefs();
+    await setExtension(true);
     await activate(window());
 
     // Suggestions.

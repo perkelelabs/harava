@@ -37,11 +37,16 @@ const RECENT_ROWS = 4;
 const MESSAGE_ROWS = 5;
 const LEVEL_CLASSES = {warning: 'harava-warning', critical: 'harava-critical'};
 const PROJECT_URL = 'https://github.com/pre/harava/';
-// The window calls Refresh after each command that it runs.
+// The window calls Refresh after each command that it runs, and
+// OpenPreferences for its button "Settings".
 const DBUS_PATH = '/org/gnome/Shell/Extensions/Harava';
 const DBUS_IFACE = `<node><interface name="org.gnome.Shell.Extensions.Harava">
 <method name="Refresh"/>
+<method name="OpenPreferences"/>
 </interface></node>`;
+// GNOME Shell shows the preferences of an extension in a window of this
+// application, with the name of the extension as the title.
+const PREFS_APP_ID = 'org.gnome.Shell.Extensions';
 
 export const HaravaIndicator = GObject.registerClass(
 class HaravaIndicator extends PanelMenu.Button {
@@ -111,6 +116,9 @@ class HaravaIndicator extends PanelMenu.Button {
             Refresh: () => {
                 this.refresh();
             },
+            OpenPreferences: () => {
+                this._openPreferences();
+            },
         });
         this._dbus.export(Gio.DBus.session, DBUS_PATH);
         this._timeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, REFRESH_SECONDS, () => {
@@ -140,7 +148,7 @@ class HaravaIndicator extends PanelMenu.Button {
             iconButton('window-new-symbolic', 'Open the window', () => this._openWindow('suggestions')),
             iconButton('emblem-system-symbolic', 'Preferences', () => {
                 this.menu.close();
-                this._extension.openPreferences();
+                this._openPreferences();
             }),
         ]));
         this.menu.addMenuItem(header);
@@ -295,7 +303,7 @@ class HaravaIndicator extends PanelMenu.Button {
         });
 
         this._contextScanItem = menu.addAction('Scan again', () => this._scan());
-        menu.addAction('Settings', () => this._extension.openPreferences());
+        menu.addAction('Settings', () => this._openPreferences());
 
         const about = new PopupMenu.PopupSubMenuMenuItem('About');
         this._versionItem = new PopupMenu.PopupMenuItem('', {reactive: false, can_focus: false});
@@ -618,6 +626,23 @@ class HaravaIndicator extends PanelMenu.Button {
                         this._addMessage('error', `Cannot open ${PROJECT_URL}. ${error.message}`);
                 }
             });
+    }
+
+    // GNOME Shell 46 opens no second preferences window while one is open, and
+    // does not bring the open one to the front. Thus a preferences window
+    // behind other windows comes to the front here.
+    _openPreferences() {
+        const window = this._prefsWindow();
+        if (window)
+            Main.activateWindow(window);
+        else
+            this._extension.openPreferences();
+    }
+
+    _prefsWindow() {
+        return global.get_window_actors().map(actor => actor.meta_window)
+            .find(window => window.get_wm_class() === PREFS_APP_ID &&
+                window.get_title() === this._extension.metadata.name) ?? null;
     }
 
     // The lists are in a window of its own process (ADR 0006). When it is open

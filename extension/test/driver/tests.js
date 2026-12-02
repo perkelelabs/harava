@@ -928,12 +928,34 @@ const TESTS = [
         const box = await openMenu(driver);
         await clickButton(driver, box, 'Preferences');
         const window = await waitFor('the preferences window', () => prefsWindow(), 30000, 200);
+        expect('the application of the preferences window', window.get_wm_class(), 'org.gnome.Shell.Extensions');
+        await waitFor('the preferences window has the focus', () => global.display.focus_window === window);
         await waitFor('the config reads', () => calls().includes('config get') &&
             calls().includes('rule list --json'));
         await sleep(1000);
         const actor = window.get_compositor_private();
         await shot(driver, 'prefs-window', actor);
         expect('menu closed', ind().menu.isOpen, false);
+    }],
+
+    // GNOME Shell 46 opens no second preferences window while one is open.
+    ['the gear and Settings bring a preferences window behind the window with the lists to the front', async driver => {
+        await clickButton(driver, await openMenu(driver), 'Preferences');
+        const prefs = await waitFor('the preferences window', () => prefsWindow(), 30000, 200);
+        await clickButton(driver, await openMenu(driver), 'Open the window');
+        const window = await waitFor('the window', () => listWindow(), 20000, 200);
+        for (const [name, open] of [
+            ['the gear', async () => clickButton(driver, await openMenu(driver), 'Preferences')],
+            ['Settings', async () => clickText(driver, await openContextMenu(driver), 'Settings')],
+        ]) {
+            Main.activateWindow(window);
+            await waitFor(`${name}: the window has the focus`, () => global.display.focus_window === window);
+            await open();
+            await waitFor(`${name}: the preferences window has the focus`,
+                () => global.display.focus_window === prefs);
+            expect(`${name}: one preferences window`, global.get_window_actors()
+                .filter(actor => actor.meta_window.get_title() === 'Harava').length, 1);
+        }
     }],
 
     ['the secondary button opens a menu with Scan again, Settings, About and Quit', async driver => {
