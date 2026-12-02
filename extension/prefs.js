@@ -28,7 +28,7 @@ const AGE_LIMITS = [
     ['empty_volume', 'Empty anonymous volumes', null],
     ['image', 'Dangling images', 'Container images with no name'],
     ['pullable_image', 'Images with a registry digest',
-        'Unused images that harava can pull again. An image built here can also have a digest'],
+        'Unused images that Harava can pull again. An image built here can also have a digest'],
     ['container', 'Stopped containers', null],
     ['unknown', 'Unknown items', 'A standing "remove" rule uses this limit'],
     ['suggestion', 'Suggestions', 'An item becomes a suggestion after this age'],
@@ -45,8 +45,8 @@ const VOLUME_CLASSES = [
 
 // The results of timerState().
 const TIMER_TEXTS = {
-    on: 'On: it runs harava one time each day.',
-    off: 'Off: harava makes no list and removes nothing automatically. ' +
+    on: 'On: it runs Harava one time each day.',
+    off: 'Off: Harava makes no list and removes nothing automatically. ' +
         'To start it: systemctl --user enable --now harava.timer',
     unknown: 'Unknown: systemd does not answer.',
 };
@@ -70,9 +70,9 @@ class PreferencesController {
         });
         // GNOME Shell requires a page when fillPreferencesWindow returns.
         // load() replaces it when harava answers.
-        const loading = new Adw.PreferencesPage({name: 'loading', title: 'harava'});
+        const loading = new Adw.PreferencesPage({name: 'loading', title: 'Harava'});
         const group = new Adw.PreferencesGroup();
-        group.add(new Adw.ActionRow({title: 'Reading the config of harava'}));
+        group.add(new Adw.ActionRow({title: 'Reading the config of Harava'}));
         loading.add(group);
         this._pages = [loading];
         window.add(loading);
@@ -180,8 +180,8 @@ class PreferencesController {
     }
 
     _errorPage(error) {
-        const page = new Adw.PreferencesPage({name: 'error', title: 'harava', icon_name: 'dialog-error-symbolic'});
-        const group = new Adw.PreferencesGroup({title: 'Cannot read the config of harava'});
+        const page = new Adw.PreferencesPage({name: 'error', title: 'Harava', icon_name: 'dialog-error-symbolic'});
+        const group = new Adw.PreferencesGroup({title: 'Cannot read the config of Harava'});
         const row = new Adw.ActionRow({title: error.message, use_markup: false, title_lines: 0});
         const retry = new Gtk.Button({label: 'Try again', valign: Gtk.Align.CENTER});
         retry.connect('clicked', () => this.load());
@@ -231,7 +231,7 @@ class PreferencesController {
         const page = new Adw.PreferencesPage({name: 'paths', title: 'Paths', icon_name: 'folder-symbolic'});
         const group = new Adw.PreferencesGroup({
             title: 'Cleaning paths',
-            description: 'harava examines the top-level items in these directories. ' +
+            description: 'Harava examines the top-level items in these directories. ' +
                 'A new path starts with the policy "Suggestions only".',
         });
         for (const root of config.roots)
@@ -267,7 +267,7 @@ class PreferencesController {
             root.build_output_age_days ?? 0, 0, 365,
             value => this._setRoot(root.path, 'build_output_age_days', value === 0 ? null : value)));
 
-        row.add_row(this._buttonRow('Remove this path', 'harava stops to examine it', 'Remove',
+        row.add_row(this._buttonRow('Remove this path', 'Harava stops to examine it', 'Remove',
             () => this._command(['root', 'remove', root.path])));
         return row;
     }
@@ -281,7 +281,7 @@ class PreferencesController {
 
         const globs = new Adw.PreferencesGroup({
             title: 'Exceptions',
-            description: 'harava always keeps the paths that match these glob patterns.',
+            description: 'Harava always keeps the paths that match these glob patterns.',
         });
         for (const pattern of config.exceptions) {
             globs.add(this._buttonRow(pattern, null, 'Remove',
@@ -331,7 +331,7 @@ class PreferencesController {
 
         const ages = new Adw.PreferencesGroup({
             title: 'Age limits in days',
-            description: 'harava removes or suggests an item only when it is older ' +
+            description: 'Harava removes or suggests an item only when it is older ' +
                 'than the limit of its class.',
         });
         for (const [key, title, subtitle] of AGE_LIMITS) {
@@ -373,7 +373,7 @@ class PreferencesController {
         });
         const group = new Adw.PreferencesGroup({
             title: 'Container volumes',
-            description: 'Off: harava only suggests the removal. On: harava removes an ' +
+            description: 'Off: Harava only suggests the removal. On: Harava removes an ' +
                 'unused volume of this class automatically, when its content proves the class.',
         });
         for (const [key, title] of VOLUME_CLASSES) {
@@ -426,14 +426,14 @@ class PreferencesController {
             icon_name: 'help-about-symbolic',
         });
         const versions = new Adw.PreferencesGroup({
-            title: 'harava',
+            title: 'Harava',
             description: 'Disk cleaner for developer machines.',
         });
         versions.add(new Adw.ActionRow({
             title: 'Extension version',
             subtitle: String(metadata['version-name'] ?? metadata.version ?? 'unknown'),
         }));
-        this._version = new Adw.ActionRow({title: 'harava version', subtitle: 'unknown'});
+        this._version = new Adw.ActionRow({title: 'Harava version', subtitle: 'unknown'});
         versions.add(this._version);
         page.add(versions);
 
@@ -461,7 +461,7 @@ class PreferencesController {
     _showHistoryFile(path) {
         const file = Gio.File.new_for_path(path);
         if (!file.query_exists(null)) {
-            this._showToast('There is no history file yet. harava makes it at the first ' +
+            this._showToast('There is no history file yet. Harava makes it at the first ' +
                 'removal or dry run.');
             return;
         }

@@ -77,7 +77,7 @@ The extension reads the status also when the window calls the method `Refresh` o
 
 ## Window
 
-The menu starts the window with `gjs -m window/main.js PAGE`. `PAGE` is `suggestions`, `list`, `usage`, `history` or `remove`. `remove` shows the page `list` and opens the question of the removal list (see "The question of the removal list"). `dry-run` is an old name of `list`. When the window is open already, it shows the page and comes to the front. You can move the window and change its size, and it stays open when a different window gets the focus. After you close it, open it again from the top bar or with the application "harava". `scripts/ext-install.sh` installs the desktop entry `pet.repo.harava.desktop` for its name and its icon.
+The menu starts the window with `gjs -m window/main.js PAGE`. `PAGE` is `suggestions`, `list`, `usage`, `history` or `remove`. `remove` shows the page `list` and opens the question of the removal list (see "The question of the removal list"). `dry-run` is an old name of `list`. When the window is open already, it shows the page and comes to the front. You can move the window and change its size, and it stays open when a different window gets the focus. After you close it, open it again from the top bar or with the application "Harava". `scripts/ext-install.sh` installs the desktop entry `pet.repo.harava.desktop` for its name and its icon.
 
 | Page | Content |
 |---|---|
@@ -132,10 +132,10 @@ With "Remove all and turn on automatic removal", the question tells this in its 
 | `dry-run` | "Automatic removal stays off." |
 | `apply`, the timer is on | "Automatic removal is on: the timer makes its own list and removes it with no question." |
 | `apply`, the timer is off | "Automatic removal is off: the timer does not run." |
-| `apply`, the state of the timer is not known | "The mode is apply: when the timer runs, harava removes its own list with no question." |
+| `apply`, the state of the timer is not known | "The mode is apply: when the timer runs, Harava removes its own list with no question." |
 | `apply`, paused, the timer is not off | "Automatic removal is paused until 15:00.", or with no time |
 | "turn on", the timer is on | "Automatic removal turns on: the timer makes its own list and removes it with no question." When harava is paused, the text of the pause. |
-| "turn on", the timer is off or its state is not known | "The mode changes to apply. harava removes nothing automatically until the timer runs." |
+| "turn on", the timer is off or its state is not known | "The mode changes to apply. Harava removes nothing automatically until the timer runs." |
 
 The timer is "on" when `harava.timer` is active or enabled, and "off" when it is neither or does not exist. When systemd gives no answer, its state is not known.
 
@@ -162,7 +162,7 @@ At the lock screen, GNOME Shell disables the extension, and after the unlock it 
 
 The menu shows the error in place of the status:
 
-- No `harava` binary: "harava is not installed. Put the harava binary in PATH or in ~/.local/bin."
+- No `harava` binary: "Harava is not installed. Put the harava binary in PATH or in ~/.local/bin."
 - `harava status` fails: "Cannot read the status." and the message of harava.
 - The output is not a JSON object with a `version`, or the menu cannot show it (for example, a list is missing): "Cannot read the status." and the reason. The next read shows the status again when it is correct.
 - The JSON has a higher `version` than the extension knows: the message asks for an update of the extension.

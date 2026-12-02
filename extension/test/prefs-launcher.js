@@ -188,7 +188,7 @@ async function runChecks(window) {
             'permission denied (fake error)'));
     expect('the error page shows the message of harava', error.title.startsWith('harava '), true);
     expect('no harava version while harava fails',
-        row(page(window, 'about'), 'harava version').subtitle, 'unknown');
+        row(page(window, 'about'), 'Harava version').subtitle, 'unknown');
 
     // A config that the pages cannot show gives the error page, not the
     // loading page.
@@ -207,7 +207,7 @@ async function runChecks(window) {
     const about = page(window, 'about');
     expect('the About page shows the version of the extension',
         row(about, 'Extension version').subtitle, '0.1.0');
-    await waitFor('the version of harava', () => row(about, 'harava version').subtitle === '0.1.0');
+    await waitFor('the version of harava', () => row(about, 'Harava version').subtitle === '0.1.0');
     clearCalls();
     rowButton(about, 'History file', 'Show history file').emit('clicked');
     await waitFor('a toast for the missing file', () => hasToast(window, /^There is no history file yet\./));

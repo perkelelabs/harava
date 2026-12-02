@@ -122,7 +122,7 @@ export function suggestionRow(suggestion, on) {
     if (suggestion.hint)
         texts.push(hint(suggestion.hint));
     if (manual > 0)
-        texts.push(label(`harava cannot remove ${manual} of these ${count} items.`, ['caption', 'dim-label']));
+        texts.push(label(`Harava cannot remove ${manual} of these ${count} items.`, ['caption', 'dim-label']));
     const hinted = suggestion.members.filter(member => member.hint);
     for (const member of hinted.slice(0, MEMBER_HINTS))
         texts.push(hint(`${member.name}: ${member.hint}`));

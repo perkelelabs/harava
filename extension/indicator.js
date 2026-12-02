@@ -45,7 +45,7 @@ const DBUS_IFACE = `<node><interface name="org.gnome.Shell.Extensions.Harava">
 export const HaravaIndicator = GObject.registerClass(
 class HaravaIndicator extends PanelMenu.Button {
     _init(extension) {
-        super._init(0.0, 'harava');
+        super._init(0.0, 'Harava');
         this._extension = extension;
         this._cancellable = new Gio.Cancellable();
         // The last status that harava gave without an error.
@@ -133,7 +133,7 @@ class HaravaIndicator extends PanelMenu.Button {
         this._modeTag = label('dry run', 'harava-tag');
         const header = staticItem('harava-header');
         header.add_child(hbox('harava-header-box', [
-            label('harava', 'harava-title'),
+            label('Harava', 'harava-title'),
             this._modeTag,
             spacer(),
             iconButton('window-new-symbolic', 'Open the window', () => this._openWindow('suggestions')),

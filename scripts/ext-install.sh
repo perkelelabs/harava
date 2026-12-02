@@ -36,7 +36,7 @@ mkdir -p "$applications"
 /usr/bin/cat > "$applications/pet.repo.harava.desktop" << EOF
 [Desktop Entry]
 Type=Application
-Name=harava
+Name=Harava
 Comment=Disk cleaner for developer machines
 Exec=gjs -m "$installed/window/main.js"
 Icon=$installed/icons/harava.svg

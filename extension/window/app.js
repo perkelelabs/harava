@@ -119,7 +119,7 @@ export class HaravaWindow {
         content.add_top_bar(header);
         this.window = new Adw.ApplicationWindow({
             application: app,
-            title: 'harava disk cleaner',
+            title: 'Harava disk cleaner',
             icon_name: APP_ID,
             content,
             default_width: 900,
@@ -184,7 +184,7 @@ export class HaravaWindow {
             remove: item => this._decide(item, 'remove'),
             keep: item => this._decide(item, 'keep'),
             keepDays: (item, days) => this._command(['keep', '--days', String(days), ...itemIds(item)],
-                `harava keeps ${itemNames(item)} for ${days} days.`),
+                `Harava keeps ${itemNames(item)} for ${days} days.`),
             open: item => this._showInFileManager(item.path, item.kind === 'item'),
         }));
         return {
@@ -263,7 +263,7 @@ export class HaravaWindow {
                 }
                 const bytes = status.usage.reduce((sum, entry) => sum + entry.bytes, 0);
                 view.showRows(`${formatBytes(bytes)} in ${plural(count, 'place', 'places')}`,
-                    'The largest places that harava does not clean.', status.usage);
+                    'The largest places that Harava does not clean.', status.usage);
             },
         };
     }
@@ -278,7 +278,7 @@ export class HaravaWindow {
             show: history => {
                 const count = history.entries.length;
                 if (count === 0) {
-                    view.showText('document-open-recent-symbolic', 'harava has removed nothing yet', '');
+                    view.showText('document-open-recent-symbolic', 'Harava has removed nothing yet', '');
                     return;
                 }
                 view.showRows(`The newest ${plural(count, 'removal', 'removals')}`,
@@ -336,7 +336,7 @@ export class HaravaWindow {
         const path = tildePath(entry.path, HOME);
         const answer = await ask(this.window, {
             title: `Add ${path} as a cleaning path?`,
-            body: 'The policy is suggest-only: harava shows old items there as ' +
+            body: 'The policy is suggest-only: Harava shows old items there as ' +
                 'suggestions and removes nothing automatically. You can change the policy ' +
                 'in the preferences.',
             rows: [],

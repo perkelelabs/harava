@@ -308,20 +308,20 @@ function markerShown() {
 // The extension sends no desktop notifications (docs/extension.md): GNOME
 // Shell has no source and no notification of harava.
 function haravaNotificationSources() {
-    return Main.messageTray.getSources().filter(source => source.title === 'harava' ||
+    return Main.messageTray.getSources().filter(source => source.title === 'Harava' ||
         source.notifications.some(notification =>
-            /harava/.test(`${notification.title} ${notification.body}`)));
+            /harava/i.test(`${notification.title} ${notification.body}`)));
 }
 
 function prefsWindow() {
     return global.get_window_actors().map(actor => actor.meta_window)
-        .find(window => window.get_title() === 'harava') ?? null;
+        .find(window => window.get_title() === 'Harava') ?? null;
 }
 
 // The windows with the lists (extension/window/).
 function listWindows() {
     return global.get_window_actors().map(actor => actor.meta_window)
-        .filter(window => window.get_title() === 'harava disk cleaner');
+        .filter(window => window.get_title() === 'Harava disk cleaner');
 }
 
 function listWindow() {
@@ -443,7 +443,7 @@ const TESTS = [
     ['a click on the top bar button opens the menu and reads the status', async driver => {
         const box = await openMenu(driver);
         expectTrue('a status read', calls().includes('status'));
-        for (const text of ['harava', 'dry run', '620 GB free of 2.0 TB', '31%',
+        for (const text of ['Harava', 'dry run', '620 GB free of 2.0 TB', '31%',
             'Keep 15% free · 300 GB', 'FREED TODAY', 'TOTAL FREED', 'RECLAIMABLE',
             'Suggested removals: 13 GB in 3 places', 'Where is the rest? 185 GB in 4 places',
             'RECENT ACTIVITY'])
@@ -825,7 +825,7 @@ const TESTS = [
         await ind().refresh();
         expect('text', panelLabel().text, '!');
         const box = await openMenu(driver);
-        findLabel(box, /^harava is not installed\. Put the harava binary in PATH or in ~\/\.local\/bin\.$/);
+        findLabel(box, /^Harava is not installed\. Put the harava binary in PATH or in ~\/\.local\/bin\.$/);
     }],
 
     ['a newer JSON format asks for an update of the extension', async driver => {
@@ -1022,7 +1022,7 @@ const TESTS = [
         for (const [title, width] of [['harava two', 222], ['harava three', 333]]) {
             await replaceExtension('stylesheet.css', text => `${text}.harava-title { width: ${width}px; }\n`);
             const output = await replaceExtension('indicator.js', text =>
-                text.replace(/label\('harava[^']*', 'harava-title'\)/, `label('${title}', 'harava-title')`));
+                text.replace(/label\('[Hh]arava[^']*', 'harava-title'\)/, `label('${title}', 'harava-title')`));
             expectTrue(`the output tells the replacement: ${output}`, /^The extension is replaced\./m.test(output));
             expect('state', extensionState(), ExtensionState.ACTIVE);
             const box = await openMenu(driver);

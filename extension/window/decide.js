@@ -39,8 +39,8 @@ export function decide(suggestion, decision, home) {
         if (remove)
             return [['remove', ...standing ? ['--standing', suggestion.id] : [], ...ids, '--json']];
         return standing
-            ? [['keep', '--standing', suggestion.id], `harava keeps ${names} and ${similar} now and later.`]
-            : [['keep', ...ids], `harava keeps ${names}.`];
+            ? [['keep', '--standing', suggestion.id], `Harava keeps ${names} and ${similar} now and later.`]
+            : [['keep', ...ids], `Harava keeps ${names}.`];
     };
     if (!remove && !suggestion.group_decision)
         return {question: null, command};
@@ -51,8 +51,8 @@ export function decide(suggestion, decision, home) {
     const text = [
         isGroup ? `${names} in ${where}.` : `${where}.`,
         remove
-            ? 'The removal is final. harava examines each item again before it removes it.'
-            : `harava keeps ${isGroup ? 'these items' : 'this item'}.`,
+            ? 'The removal is final. Harava examines each item again before it removes it.'
+            : `Harava keeps ${isGroup ? 'these items' : 'this item'}.`,
     ];
     const choices = [{label: isGroup ? `${verb} these ${ids.length}` : `${verb} this item`, value: 'once'}];
     if (suggestion.group_decision) {
@@ -95,7 +95,7 @@ export function removalList(pending, now) {
         canApprove,
         summary: itemsText(pending.count, pending.bytes),
         detail: `${scanText(pending, now)} These items are not removed yet.` +
-            (canApprove ? '' : ' The list has no plan ID, thus the window cannot approve it. Update harava.'),
+            (canApprove ? '' : ' The list has no plan ID, thus the window cannot approve it. Update Harava.'),
     };
 }
 
@@ -128,7 +128,7 @@ export function automaticText(status, timer, turnOn, now) {
         return 'Automatic removal stays off.';
     if (timer === 'off' || timer === 'unknown' && turnOn) {
         return turnOn
-            ? 'The mode changes to apply. harava removes nothing automatically until the timer runs.'
+            ? 'The mode changes to apply. Harava removes nothing automatically until the timer runs.'
             : 'Automatic removal is off: the timer does not run.';
     }
     if (status.state === 'paused') {
@@ -136,7 +136,7 @@ export function automaticText(status, timer, turnOn, now) {
         return `Automatic removal is paused${until}.`;
     }
     if (timer === 'unknown')
-        return 'The mode is apply: when the timer runs, harava removes its own list with no question.';
+        return 'The mode is apply: when the timer runs, Harava removes its own list with no question.';
     return `Automatic removal ${turnOn ? 'turns' : 'is'} on: ` +
         'the timer makes its own list and removes it with no question.';
 }
@@ -160,7 +160,7 @@ export function removalQuestion(pending, {status, timer, turnOn, now}) {
         groups,
         canSelect: !apply,
         next: [
-            'harava examines each item again and skips an item that changed.',
+            'Harava examines each item again and skips an item that changed.',
             'The removal is final. There is no trash.',
             apply ? 'Suggestions stay.' : 'Suggestions and unselected items stay.',
             automaticText(status, timer, apply, now),
@@ -205,7 +205,7 @@ export function approveOne(entry, home) {
     return {
         question: {
             title: `Remove ${place}, ${formatBytes(entry.bytes)}?`,
-            body: 'The removal is final. harava examines the item again and skips it when it ' +
+            body: 'The removal is final. Harava examines the item again and skips it when it ' +
                 'changed. The other items of the list and the mode stay as they are.',
             rows: [],
             choices: [{label: 'Remove this item', value: 'remove', destructive: true}],
@@ -214,7 +214,7 @@ export function approveOne(entry, home) {
             const shown = JSON.stringify(entry);
             if (typeof pending.plan_id !== 'string' ||
                 !pending.entries.some(other => JSON.stringify(other) === shown))
-                throw new Error('The item changed after the window showed it, thus harava did not remove it.');
+                throw new Error('The item changed after the window showed it, thus Harava did not remove it.');
             return ['approve', '--plan', pending.plan_id, '--only', entry.id, '--json'];
         },
     };

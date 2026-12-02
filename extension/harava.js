@@ -12,7 +12,7 @@ export const FORMAT_VERSION = 1;
 
 export class HaravaMissingError extends Error {
     constructor() {
-        super('harava is not installed. Put the harava binary in PATH or in ~/.local/bin.');
+        super('Harava is not installed. Put the harava binary in PATH or in ~/.local/bin.');
         this.name = 'HaravaMissingError';
     }
 }

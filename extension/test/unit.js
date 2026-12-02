@@ -143,9 +143,9 @@ check('remove a group now and later', removeGroup.command('standing'),
 
 const keepGroup = decide(group, 'keep', '/home/user');
 check('keep a group: the question', labels(keepGroup.question), ['Keep these 2', 'Keep now and later']);
-check('keep a group one time', keepGroup.command('once'), [['keep', ...MEMBERS], 'harava keeps 2 items.']);
+check('keep a group one time', keepGroup.command('once'), [['keep', ...MEMBERS], 'Harava keeps 2 items.']);
 check('keep a group now and later', keepGroup.command('standing'),
-    [['keep', '--standing', group.id], 'harava keeps 2 items and similar items in ~/tmp now and later.']);
+    [['keep', '--standing', group.id], 'Harava keeps 2 items and similar items in ~/tmp now and later.']);
 
 const removeScratch = decide(scratch, 'remove', '/home/user');
 check('remove an item: the question', [removeScratch.question.title, labels(removeScratch.question)],
@@ -161,7 +161,7 @@ check('a removal with no group decision', removeVolume.command('once'), [['remov
 const keepVolume = decide(volume, 'keep', '/home/user');
 check('a keep with no group decision asks nothing', keepVolume.question, null);
 check('a keep with no group decision', keepVolume.command('once'),
-    [['keep', volume.id], 'harava keeps myapp-cache.']);
+    [['keep', volume.id], 'Harava keeps myapp-cache.']);
 
 const pending = fixture('pending.json');
 const list = removalList({...pending, created: local(2026, 11, 26, 11, 42)}, now);
@@ -206,7 +206,7 @@ const removeList = ask('dry-run', 'off');
 check('the question of the list', [removeList.title, removeList.detail, removeList.canSelect],
     ['Remove 5 items, 15 GB?', 'The list is from the scan at 11:42.', true]);
 check('the question tells what happens next', removeList.next, [
-    'harava examines each item again and skips an item that changed.',
+    'Harava examines each item again and skips an item that changed.',
     'The removal is final. There is no trash.',
     'Suggestions and unselected items stay.',
     'Automatic removal stays off.',
@@ -261,7 +261,7 @@ check('automatic removal in mode apply, timer on', automatic('apply', 'on'),
 check('automatic removal in mode apply, timer off', automatic('apply', 'off'),
     'Automatic removal is off: the timer does not run.');
 check('automatic removal in mode apply, timer unknown', automatic('apply', 'unknown'),
-    'The mode is apply: when the timer runs, harava removes its own list with no question.');
+    'The mode is apply: when the timer runs, Harava removes its own list with no question.');
 for (const timer of ['on', 'unknown']) {
     check(`automatic removal in mode apply, timer ${timer}, a pause with an end`,
         automatic('apply', timer, pauseUntil), 'Automatic removal is paused until 14:05.');
@@ -280,7 +280,7 @@ check('turn on automatic removal, timer on, a pause with no end', turnsOn('on', 
 for (const timer of ['off', 'unknown']) {
     for (const pause of [{}, pauseUntil]) {
         check(`turn on automatic removal, timer ${timer}, ${JSON.stringify(pause)}`, turnsOn(timer, pause),
-            'The mode changes to apply. harava removes nothing automatically until the timer runs.');
+            'The mode changes to apply. Harava removes nothing automatically until the timer runs.');
     }
 }
 
@@ -328,7 +328,7 @@ const refused = plan => {
         return error.message;
     }
 };
-const changed = 'The item changed after the window showed it, thus harava did not remove it.';
+const changed = 'The item changed after the window showed it, thus Harava did not remove it.';
 check('an entry that changed is refused', refused({...pending, entries: [goCache, {...temporary, bytes: 1}]}), changed);
 check('an entry that is gone is refused', refused({...pending, entries: [goCache]}), changed);
 check('an entry of a plan with no ID is refused', refused({...pending, plan_id: undefined}), changed);

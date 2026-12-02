@@ -171,7 +171,7 @@ async function activate(window) {
         Main.overview.hide();`);
     for (let i = 0; i < 50 && !window.is_active; i++) {
         await inShell(`const window = global.get_window_actors().map(actor => actor.meta_window)
-                .find(other => other.get_title() === 'harava disk cleaner');
+                .find(other => other.get_title() === 'Harava disk cleaner');
             if (window)
                 Main.activateWindow(window);`);
         await sleep(200);
@@ -191,7 +191,7 @@ async function pressKey(name) {
 // Saves a picture of the window to $HARAVA_TEST_DIR/shots.
 async function shot(name) {
     await inShell(`const actor = global.get_window_actors()
-            .find(other => other.meta_window.get_title() === 'harava disk cleaner');
+            .find(other => other.meta_window.get_title() === 'Harava disk cleaner');
         ext.screenshot('${name}', [...actor.get_transformed_position(), ...actor.get_transformed_size()]);`);
     await sleep(500);
 }
@@ -436,9 +436,9 @@ async function runChecks(app) {
 
     root = await open('worktree-group', 'suggestions');
     const group = row(root, 'feature-* (2)');
-    expect('a group with an item that harava cannot remove has no removal',
+    expect('a group with an item that Harava cannot remove has no removal',
         buttons(group).map(buttonText), ['Keep 7d', 'Keep all', 'Open']);
-    expect('it tells why', [shows(group, 'harava cannot remove 1 of these 2 items.'),
+    expect('it tells why', [shows(group, 'Harava cannot remove 1 of these 2 items.'),
         shows(group, /^feature-b: git -C /)], [true, true]);
     click(group, 'Keep all');
     await waitForDialog();
@@ -503,7 +503,7 @@ async function runChecks(app) {
     expect('the groups, all selected', checks().map(widget => [widget.child.label, widget.active]),
         [[GO, true], [NAMES, true]]);
     expect('what happens next', [...widgets(dialog())].filter(isLabel(/^• /)).map(widget => widget.label), [
-        '• harava examines each item again and skips an item that changed.',
+        '• Harava examines each item again and skips an item that changed.',
         '• The removal is final. There is no trash.',
         '• Suggestions and unselected items stay.',
         '• Automatic removal stays off.',
@@ -750,7 +750,7 @@ async function runChecks(app) {
     expect('it has no check boxes and the groups', [checks().length, shows(dialog(), GO), shows(dialog(), NAMES)],
         [0, true, true]);
     expect('with no timer, harava removes nothing automatically', automatic(),
-        '• The mode changes to apply. harava removes nothing automatically until the timer runs.');
+        '• The mode changes to apply. Harava removes nothing automatically until the timer runs.');
     await answer('Remove 2 items, 18 GB');
     await waitForCall(`approve --plan ${PLAN} --apply --json`);
     expect('the result tells the mode', shows(root, 'Removed 2 items, 18 GB.\nThe mode is now apply.'), true);
@@ -763,7 +763,7 @@ async function runChecks(app) {
         ['apply', ['active', 'enabled'], '• Automatic removal is paused.', 'paused-forever'],
         ['apply', ['inactive', 'disabled'], '• Automatic removal is off: the timer does not run.', 'paused'],
         ['apply', null, PAUSED, 'paused'],
-        ['apply', null, '• The mode is apply: when the timer runs, harava removes its own list with no question.'],
+        ['apply', null, '• The mode is apply: when the timer runs, Harava removes its own list with no question.'],
         ['apply', ['active', 'disabled'],
             '• Automatic removal is on: the timer makes its own list and removes it with no question.'],
         ['apply', ['inactive', 'enabled'],
@@ -797,7 +797,7 @@ async function runChecks(app) {
     root = await open('dry-run', 'list');
     writeFake('plan_id', 'missing');
     await current().reload();
-    expect('a list with no ID has no approval', [shows(root, /thus the window cannot approve it\. Update harava\.$/),
+    expect('a list with no ID has no approval', [shows(root, /thus the window cannot approve it\. Update Harava\.$/),
         buttons(root).some(widget => /^Remove/.test(buttonText(widget)))], [true, false]);
     current().showPage('remove');
     await quiet();
