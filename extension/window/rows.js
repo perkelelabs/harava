@@ -82,20 +82,21 @@ function buttonColumns(buttons) {
 const SIZE_COLORS = {
     yellow: ['#f8e45c', '#9c6e03'],
     orange: ['#ffa348', '#e66100'],
-    brown: ['#cdab8f', '#a0522d'],
+    brown: ['#f5c211', '#a0522d'],
 };
 
-// The CSS of the size colors of the lists, for the dark or the light style.
-// Orange is bold, because it shows the largest sizes.
+// The CSS of the sizes of the lists, for the dark or the light style. All sizes
+// are bold. In the dark style, brown is gold, because a light brown looks grey on
+// a dark background.
 export function sizeCss(dark) {
     return Object.entries(SIZE_COLORS)
         .map(([band, colors]) => `.harava-size-${band} { color: ${colors[dark ? 0 : 1]}; }`)
-        .concat('.harava-size-orange { font-weight: bold; }')
+        .concat('.harava-size { font-weight: bold; }')
         .join('\n');
 }
 
 function sizeLabel(bytesText, band = null) {
-    const cssClasses = band ? ['numeric', `harava-size-${band}`] : ['numeric'];
+    const cssClasses = band ? ['numeric', 'harava-size', `harava-size-${band}`] : ['numeric', 'harava-size'];
     return label(bytesText, cssClasses, {
         width_chars: 8,
         xalign: 1,

@@ -923,6 +923,7 @@ async function runChecks(app) {
     expect('a size below 1 GB is yellow', sizeClasses(root, '420 MB').includes('harava-size-yellow'), true);
     expect('a size from 1 GB is brown', sizeClasses(root, '2.9 GB').includes('harava-size-brown'), true);
     expect('a size below 100 MB has no color', sizeClasses(root, '52 MB').some(c => c.startsWith('harava-size-')), false);
+    expect('a size below 100 MB is bold', sizeClasses(root, '52 MB').includes('harava-size'), true);
 
     // The test driver owns org.freedesktop.FileManager1 on the sandbox bus
     // and records the calls.
