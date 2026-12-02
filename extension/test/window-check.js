@@ -122,6 +122,12 @@ function row(root, name) {
     throw new Error(`not in a row: ${name}`);
 }
 
+// The titles of the pages and "Settings" that do not show complete.
+function ellipsizedTitles(root) {
+    return [...widgets(root)].filter(isLabel(/^(Suggestions|Removal list|Where is the rest\?|History|Settings)$/))
+        .filter(widget => widget.get_layout().is_ellipsized()).map(widget => widget.label);
+}
+
 function rowNames(root) {
     return [...widgets(root)].filter(widget => widget instanceof Gtk.Label && widget.get_mapped() &&
         widget.has_css_class('heading')).map(widget => widget.label);
@@ -335,6 +341,35 @@ async function runChecks(app) {
     expect('Cancel has the focus after the start', hasFocus(button(dialog(), 'Cancel')), true);
     await answer('Cancel');
     expect('the start removes nothing', actions(), []);
+    await activate(window());
+
+    // Settings.
+    const settings = () => find(window(), 'the button Settings',
+        widget => widget instanceof Gtk.Button && widget.tooltip_text === 'Settings');
+    const switcher = settings().get_ancestor(Adw.HeaderBar).title_widget;
+    const right = widget => {
+        const [, bounds] = widget.compute_bounds(window());
+        return bounds.origin.x + bounds.size.width;
+    };
+    for (const [width, text] of [[840, false], [900, true]]) {
+        window().set_default_size(width, 720);
+        await waitFor(`a window ${width} pixels wide`, () => window().get_width() === width);
+        await sleep(300);
+        expect(`a window ${width} pixels wide shows the text Settings: ${text}`, shows(settings(), 'Settings'), text);
+        expect(`the button Settings is after the page titles in a window ${width} pixels wide`,
+            right(switcher) <= right(settings()) - settings().get_width(), true);
+        expect(`the titles are complete in a window ${width} pixels wide`, ellipsizedTitles(window()), []);
+        await shot(`header-${width}`);
+    }
+    const prefsOpen = () => inShell(`return global.get_window_actors()
+        .some(actor => actor.meta_window.get_title() === 'Harava');`);
+    settings().emit('clicked');
+    for (let i = 0; i < 100 && !await prefsOpen(); i++)
+        await sleep(200);
+    expect('Settings opens the preferences window', await prefsOpen(), true);
+    await inShell(`global.get_window_actors().map(actor => actor.meta_window)
+        .filter(window => window.get_title() === 'Harava')
+        .forEach(window => window.delete(global.get_current_time()));`);
     await activate(window());
 
     // Suggestions.
@@ -624,9 +659,7 @@ async function runChecks(app) {
         expect(`the button ${text} is in the smallest window`,
             bounds.origin.y + bounds.size.height < window().get_height(), true);
     }
-    expect('the page titles are complete in the smallest window', [...widgets(window())]
-        .filter(isLabel(/^(Suggestions|Removal list|Where is the rest\?|History)$/))
-        .filter(widget => widget.get_layout().is_ellipsized()).map(widget => widget.label), []);
+    expect('the page titles are complete in the smallest window', ellipsizedTitles(window()), []);
     await shot('question-small');
     window().set_default_size(width, height);
     check(NAMES).active = false;

@@ -22,6 +22,8 @@ import {RowList, hbox, label, plainRow, planRow, sizeCss, suggestionRow, usageRo
 export const APP_ID = 'pet.repo.harava';
 const EXTENSION_UUID = 'harava@repo.pet';
 const HISTORY_LIMIT = 2000;
+// At this width or less, the header has no place for the text "Settings".
+const NARROW = 880;
 const HOME = GLib.get_home_dir();
 
 // Tells the menu to read the status, so that the top bar shows the new free
@@ -55,6 +57,23 @@ function enableMenu() {
                 // No GNOME Shell.
             }
         });
+}
+
+// Opens the preferences window of the extension, as the gear of the menu does.
+// GNOME Shell opens it also when the extension is off.
+function openPreferences() {
+    return new Promise((resolve, reject) => {
+        Gio.DBus.session.call('org.gnome.Shell', '/org/gnome/Shell', 'org.gnome.Shell.Extensions',
+            'OpenExtensionPrefs', new GLib.Variant('(ssa{sv})', [EXTENSION_UUID, '', {}]), null,
+            Gio.DBusCallFlags.NO_AUTO_START, 5000, null, (connection, result) => {
+                try {
+                    connection.call_finish(result);
+                    resolve();
+                } catch (error) {
+                    reject(error);
+                }
+            });
+    });
 }
 
 // A summary, an optional row of buttons, and a list, or a text in place of
@@ -129,6 +148,7 @@ export class HaravaWindow {
         const header = new Adw.HeaderBar({
             title_widget: new Adw.ViewSwitcher({stack: this._stack, policy: Adw.ViewSwitcherPolicy.WIDE}),
         });
+        header.pack_end(this._settingsButton());
         header.pack_end(this._spinner);
         this._toasts = new Adw.ToastOverlay({child: this._stack});
         const content = new Adw.ToolbarView({content: this._toasts});
@@ -143,6 +163,10 @@ export class HaravaWindow {
             width_request: 840,
             height_request: 480,
         });
+        // A narrow window shows only the gear of "Settings".
+        const narrow = new Adw.Breakpoint({condition: Adw.BreakpointCondition.parse(`max-width: ${NARROW}sp`)});
+        narrow.add_setter(this._settingsLabel, 'visible', false);
+        this.window.add_breakpoint(narrow);
 
         this._stack.connect('notify::visible-child-name', () => this.reload());
         // The timer and the menu change the lists while a person uses a
@@ -156,6 +180,23 @@ export class HaravaWindow {
             return false;
         });
         this.reload();
+    }
+
+    _settingsButton() {
+        this._settingsLabel = new Gtk.Label({label: 'Settings'});
+        const button = new Gtk.Button({
+            child: hbox(6, [new Gtk.Image({icon_name: 'emblem-system-symbolic'}), this._settingsLabel]),
+            tooltip_text: 'Settings',
+            css_classes: ['flat'],
+        });
+        button.connect('clicked', async () => {
+            try {
+                await openPreferences();
+            } catch (error) {
+                this._showToast({text: `Cannot open the settings. ${error.message}`, stays: true});
+            }
+        });
+        return button;
     }
 
     // A page, or 'remove' for the removal list and its question. A name that
