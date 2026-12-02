@@ -80,9 +80,11 @@ const SIZE_COLORS = {
 };
 
 // The CSS of the size colors of the history, for the dark or the light style.
+// Brown is bold, because in the dark style it is lighter than orange.
 export function sizeCss(dark) {
     return Object.entries(SIZE_COLORS)
         .map(([band, colors]) => `.harava-size-${band} { color: ${colors[dark ? 0 : 1]}; }`)
+        .concat('.harava-size-brown { font-weight: bold; }')
         .join('\n');
 }
 
