@@ -87,7 +87,7 @@ The menu starts the window with `gjs -m window/main.js PAGE`. `PAGE` is `suggest
 | Where is the rest? | The `usage` list of `harava status`. A directory row has "Open" and "Add as path". |
 | History | `harava history --json --limit 2000`, in the groups Today, Yesterday, This week (from Monday) and Older, the largest entry of each group first. |
 
-The sizes of the four lists have a color by their size: yellow from 100 MB, orange from 1 GB, bold brown from 10 GB, and the normal text color below 100 MB. The list in the question of the removal list has no colors.
+The sizes of the four lists have a color by their size: yellow from 100 MB, brown from 1 GB, bold orange from 10 GB, and the normal text color below 100 MB. The list in the question of the removal list has no colors.
 
 The header has "Settings" after the page names. It opens the preferences window, as the gear of the menu does, with the method `OpenExtensionPrefs` of GNOME Shell. It works also when the extension is off. When the window is 880 sp wide or less, "Settings" shows only its gear, so that the page names stay complete. When GNOME Shell does not open the preferences window, a message shows the error.
 

@@ -353,7 +353,7 @@ check('the history has a header for each group', historyRows([
     .map(row => row.header ?? row.title), ['Today', 'x', 'Yesterday', 'x']);
 
 for (const [bytes, band] of [[0, null], [99_999_999, null], [100e6, 'yellow'], [999_999_999, 'yellow'],
-    [1e9, 'orange'], [9_999_999_999, 'orange'], [1e10, 'brown']])
+    [1e9, 'brown'], [9_999_999_999, 'brown'], [1e10, 'orange']])
     check(`the size band of ${bytes} bytes`, sizeBand(bytes), band);
 
 // [position, the number of removed rows, the added rows] of one splice.
