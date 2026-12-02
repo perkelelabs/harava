@@ -12,6 +12,8 @@
 #               the output of an old harava.
 #   pending.json  when it exists, the removal list. It replaces
 #               fixtures/pending.json.
+#   history.json  when it exists, the history. It replaces
+#               fixtures/history.json.
 #   skipped, failed  when they exist, the IDs of the items that a removal
 #               with --json does not remove, one on each line.
 #   notes       when it exists, notes of a removal with --json, one on each
@@ -149,7 +151,9 @@ case "${1:-} ${2:-}" in
   "history --json")
     limit=1000000
     [[ ${3:-} == --limit ]] && limit=$4
-    jq --argjson limit "$limit" '.entries |= .[:$limit]' "$fixtures/history.json"
+    history=$state/history.json
+    [[ -f $history ]] || history=$fixtures/history.json
+    jq --argjson limit "$limit" '.entries |= .[:$limit]' "$history"
     ;;
   "config get")
     jq --arg key "${3:-}" "if \$key == \"\" then . else getpath($jq_path) end" "$config"

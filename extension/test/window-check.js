@@ -306,7 +306,7 @@ async function runChecks(app) {
     };
     // A fresh state of the fake and a page that shows it.
     const open = async (scenario, page) => {
-        for (const name of ['plan_id', 'pending.json', 'skipped', 'failed', 'notes', 'busy', 'slow', 'output.log',
+        for (const name of ['plan_id', 'pending.json', 'history.json', 'skipped', 'failed', 'notes', 'busy', 'slow', 'output.log',
             'config.json'])
             GLib.unlink(`${FAKE}/${name}`);
         writeFake('scenario', scenario);
@@ -924,6 +924,34 @@ async function runChecks(app) {
     expect('a size from 1 GB is brown', sizeClasses(root, '2.9 GB').includes('harava-size-brown'), true);
     expect('a size below 100 MB has no color', sizeClasses(root, '52 MB').some(c => c.startsWith('harava-size-')), false);
     expect('a size below 100 MB is bold', sizeClasses(root, '52 MB').includes('harava-size'), true);
+
+    // Each list with one size of each color, in the light and in the dark
+    // style: a person compares all colors in one screenshot.
+    const colorSizes = [17e9, 2.4e9, 420e6, 52e6];
+    const styleManager = Adw.StyleManager.get_default();
+    for (const page of ['suggestions', 'list', 'usage', 'history']) {
+        root = await open('colors', page);
+        writeList(colorSizes.map((bytes, i) => listed(`color${i}`, bytes, 'temporary', 'temp_name',
+            'name of a temporary-file program', `/home/user/tmp/color${i}`)));
+        writeFake('history.json', JSON.stringify({
+            version: 1,
+            entries: colorSizes.map((bytes, i) => ({
+                time: `2026-11-24T1${i}:00:00Z`, name: `color${i}`, path: `/home/user/tmp/color${i}`,
+                class: 'temporary', rule: 'temp_name', bytes, trigger: 'auto', dry_run: false,
+            })),
+        }));
+        await current().reload();
+        await quiet();
+        expect(`${page}: one size of each color`,
+            ['17 GB', '2.4 GB', '420 MB', '52 MB'].map(text => sizeClasses(root, text).find(c => c.startsWith('harava-size-')) ?? null),
+            ['harava-size-orange', 'harava-size-brown', 'harava-size-yellow', null]);
+        for (const [style, scheme] of [['light', Adw.ColorScheme.FORCE_LIGHT], ['dark', Adw.ColorScheme.FORCE_DARK]]) {
+            styleManager.color_scheme = scheme;
+            await sleep(300);
+            await shot(`colors-${page}-${style}`);
+        }
+    }
+    styleManager.color_scheme = Adw.ColorScheme.DEFAULT;
 
     // The test driver owns org.freedesktop.FileManager1 on the sandbox bus
     // and records the calls.
