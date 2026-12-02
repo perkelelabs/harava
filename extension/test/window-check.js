@@ -334,6 +334,8 @@ async function runChecks(app) {
         return false;
     };
 
+    const sizeClasses = (page, text) => [...widgets(page)].find(isLabel(text)).get_css_classes();
+
     // The first start with the argument `remove`.
     await waitForDialog();
     expect('a start with remove shows the list and its question', [current()._stack.visible_child_name, question()],
@@ -396,6 +398,9 @@ async function runChecks(app) {
             shows(root, 'kind delete cluster --name example')], [['Keep 7d', 'Keep'], true]);
 
     root = await open('ok', 'suggestions');
+    expect('a suggestion of 1 GB or more is orange', sizeClasses(root, '8.3 GB').includes('harava-size-orange'), true);
+    expect('a suggestion below 100 MB has no color',
+        sizeClasses(root, '60 MB').some(c => c.startsWith('harava-size-')), false);
     click(row(root, 'myapp-* (2)'), 'Remove all');
     await waitForDialog();
     expect('remove a group asks', question(), {
@@ -504,6 +509,8 @@ async function runChecks(app) {
     expect('the list shows, the largest first', [shows(root, '2 items, 18 GB'), rowNames(root)],
         [true, ['/home/user/.cache/go-build', '/home/user/tmp/tmpk2j4h1x9']]);
     expect('the title of the page', shows(root, 'Removal list'), true);
+    expect('a list entry of 10 GB or more is brown', sizeClasses(root, '17 GB').includes('harava-size-brown'), true);
+    expect('a list entry of 1 GB or more is orange', sizeClasses(root, '1.0 GB').includes('harava-size-orange'), true);
 
     // One entry. The plan is new when the command runs.
     expect('the buttons of a list entry', buttons(row(root, '/home/user/tmp/tmpk2j4h1x9')).map(buttonText),
@@ -849,6 +856,7 @@ async function runChecks(app) {
 
     // Where is the rest?
     root = await open('ok', 'usage');
+    expect('the usage size of 10 GB or more is brown', sizeClasses(root, '98 GB').includes('harava-size-brown'), true);
     expect('the usage shows', rowNames(root), ['Podman volumes', 'Podman images', '/home/user/.cache',
         '/home/user/.cache/example-tool']);
     expect('podman has no buttons', buttons(row(root, 'Podman volumes')).length, 0);
@@ -862,10 +870,9 @@ async function runChecks(app) {
     root = await open('ok', 'history');
     expect('the history', [shows(root, 'The newest 6 removals'), shows(root, '/home/user/tmp/myapp-target')],
         [true, true]);
-    const sizeClasses = text => [...widgets(root)].find(isLabel(text)).get_css_classes();
-    expect('a size below 1 GB is yellow', sizeClasses('420 MB').includes('harava-size-yellow'), true);
-    expect('a size from 1 GB is orange', sizeClasses('2.9 GB').includes('harava-size-orange'), true);
-    expect('a size below 100 MB has no color', sizeClasses('52 MB').some(c => c.startsWith('harava-size-')), false);
+    expect('a size below 1 GB is yellow', sizeClasses(root, '420 MB').includes('harava-size-yellow'), true);
+    expect('a size from 1 GB is orange', sizeClasses(root, '2.9 GB').includes('harava-size-orange'), true);
+    expect('a size below 100 MB has no color', sizeClasses(root, '52 MB').some(c => c.startsWith('harava-size-')), false);
 
     // The test driver owns org.freedesktop.FileManager1 on the sandbox bus
     // and records the calls.

@@ -6,7 +6,7 @@ import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
-import {classLabel, details, formatAgeDays, formatBytes, tildePath} from '../format.js';
+import {classLabel, details, formatAgeDays, formatBytes, sizeBand, tildePath} from '../format.js';
 import {mergeRows} from './decide.js';
 
 const HOME = GLib.get_home_dir();
@@ -79,7 +79,7 @@ const SIZE_COLORS = {
     brown: ['#cdab8f', '#63452c'],
 };
 
-// The CSS of the size colors of the history, for the dark or the light style.
+// The CSS of the size colors of the lists, for the dark or the light style.
 // Brown is bold, because in the dark style it is lighter than orange.
 export function sizeCss(dark) {
     return Object.entries(SIZE_COLORS)
@@ -136,7 +136,7 @@ export function suggestionRow(suggestion, on) {
         rowButton('Keep 7d', () => on.keepDays(suggestion, 7)),
         rowButton(isGroup ? 'Keep all' : 'Keep', () => on.keep(suggestion)),
         suggestion.path !== null ? rowButton('Open', () => on.open(suggestion)) : null,
-    ])]);
+    ])], sizeBand(suggestion.bytes));
 }
 
 const USAGE_NAMES = {
@@ -155,7 +155,7 @@ export function usageRow(entry, on) {
     return listRow(texts, formatBytes(entry.bytes), [buttonColumns([
         isDirectory ? rowButton('Open', () => on.open(entry)) : null,
         isDirectory ? rowButton('Add as path', () => on.addRoot(entry)) : null,
-    ])]);
+    ])], sizeBand(entry.bytes));
 }
 
 function planTexts(entry) {
@@ -180,7 +180,7 @@ export function planRow({entry, canApprove}, on) {
     return listRow(planTexts(entry), formatBytes(entry.bytes), [buttonColumns([
         canApprove ? rowButton('Remove', () => on.remove(entry), ['error']) : null,
         entry.path !== null ? rowButton('Open', () => on.open(entry)) : null,
-    ])]);
+    ])], sizeBand(entry.bytes));
 }
 
 // {title, size, detail}, or {header, note} for the header of a group.
