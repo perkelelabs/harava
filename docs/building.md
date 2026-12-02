@@ -30,6 +30,16 @@ Run `just` to list the recipes.
 
 The CI workflow `.github/workflows/ci.yml` runs `just fmt-check`, `just lint` and `just test`. The GNOME Shell extension and its tests are in [extension.md](extension.md).
 
+## Version
+
+The build script `build.rs` sets the version that `harava --version`, `harava status` (`harava_version`) and the About menu show:
+
+- The release tag, for example `v1.2.3`, when the commit has a tag that starts with `v` and a digit.
+- Else `git-<commit>`, with the short hash of the commit, for example `git-209964f`.
+- Else `dev`, for example when the source has no git repository.
+
+A build with `HARAVA_VERSION` in the environment uses that value, for example `HARAVA_VERSION=v1.2.3 just build` for a source archive. Cargo runs the build script again after a commit, a checkout or a new tag. The version in `Cargo.toml` is not used.
+
 ## Installation
 
 1. `just install`. The binary goes to `~/.local/bin/harava`, and the units `harava.service` and `harava.timer` go to `~/.config/systemd/user/`. The service runs `harava clean` with a low CPU and IO priority. It sets `PATH` to `~/.local/bin`, `~/go/bin`, `~/.linuxbrew/bin`, `/home/linuxbrew/.linuxbrew/bin`, `/usr/local/go/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`, because the systemd user manager gives a short `PATH`. The two Homebrew directories are before the system directories, as `brew shellenv` puts them in a shell. `/home/linuxbrew/.linuxbrew` is the default prefix of Homebrew on Linux, and `~/.linuxbrew` is a custom prefix in the home directory. When `gh`, `go` or `podman` is in another directory, add the directory to the `Environment=PATH=` line of the unit. Each run writes a note for a tool that it does not find: without `gh` no worktree is removed automatically, without `go` the Go build cache is not cleaned, and without `podman` no container item is examined.

@@ -180,7 +180,7 @@ case "${1:-} ${2:-}" in
     edit_config --arg path "$3" '.roots |= map(select(.path != $path))'
     ;;
   "--version "*)
-    echo "harava 0.1.0"
+    echo "harava v0.1.0"
     ;;
   "rule list")
     jq --slurpfile keeps "$fixtures/keeps.json" \

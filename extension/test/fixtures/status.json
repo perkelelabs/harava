@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "harava_version": "0.1.0",
+  "harava_version": "v0.1.0",
   "free_bytes": 620000000000,
   "total_bytes": 2000000000000,
   "target_free_percent": 15,

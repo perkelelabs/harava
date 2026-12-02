@@ -163,6 +163,12 @@ export function showAllPage(status) {
     return isList ? 'list' : 'history';
 }
 
+// The version of harava, or "dev" when it is not known: harava is missing, or
+// the status is not read yet.
+export function haravaVersion(status) {
+    return status?.harava_version || 'dev';
+}
+
 // "Today", "Yesterday", "This week" (since Monday) and "Older", in local
 // time. Only groups with entries, the largest entry first. The sums leave out
 // dry run lines, as the freed sums of `harava status` do.

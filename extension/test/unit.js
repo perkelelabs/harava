@@ -6,7 +6,7 @@ import System from 'system';
 
 import {
     crossedBelowTarget, formatAgeDays, formatAgo, formatBytes, formatClock,
-    freePercent, groupHistory, isBelowTarget, recentTags, scanMessage, showAllPage, sizeBand, spaceLevel,
+    freePercent, groupHistory, haravaVersion, isBelowTarget, recentTags, scanMessage, showAllPage, sizeBand, spaceLevel,
     suggestedItems, targetBytes, tildePath,
 } from '../format.js';
 import {
@@ -341,6 +341,10 @@ check('Show all with no list shows the history', showAllPage({...dryRun, pending
 check('Show all of a dry run in apply mode shows its list', showAllPage({...dryRun, mode: 'apply'}), 'list');
 check('Show all with removals in apply mode shows the history',
     showAllPage({...dryRun, mode: 'apply', recent: base.recent}), 'history');
+
+check('the version is the version of harava', haravaVersion(base), 'v0.1.0');
+check('the version is dev with no status', haravaVersion(null), 'dev');
+check('the version is dev with no version in the status', haravaVersion({}), 'dev');
 
 check('the history has a header for each group', historyRows([
     entry(local(2026, 11, 26, 11), 100, true),

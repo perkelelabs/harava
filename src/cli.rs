@@ -14,7 +14,7 @@ use crate::podman;
 #[derive(Debug, Parser)]
 #[command(
     name = "harava",
-    version,
+    version = env!("HARAVA_VERSION"),
     about = "Disk cleaner for developer machines"
 )]
 pub struct Cli {

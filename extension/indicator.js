@@ -14,7 +14,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {
     crossedBelowTarget, formatAgo, formatBytes, formatClock, formatDay,
-    freePercent, plural, recentTags, scanMessage, showAllPage, spaceLevel,
+    freePercent, haravaVersion, plural, recentTags, scanMessage, showAllPage, spaceLevel,
     targetBytes,
 } from './format.js';
 import {HaravaMissingError, isCancelled, runHarava, runHaravaJson} from './harava.js';
@@ -36,6 +36,7 @@ const RECENT_ROWS = 4;
 // The messages of the menu, at most. A new message removes the oldest.
 const MESSAGE_ROWS = 5;
 const LEVEL_CLASSES = {warning: 'harava-warning', critical: 'harava-critical'};
+const PROJECT_URL = 'https://github.com/pre/harava/';
 // The window calls Refresh after each command that it runs.
 const DBUS_PATH = '/org/gnome/Shell/Extensions/Harava';
 const DBUS_IFACE = `<node><interface name="org.gnome.Shell.Extensions.Harava">
@@ -285,14 +286,23 @@ class HaravaIndicator extends PanelMenu.Button {
         this._contextMenuManager = new PopupMenu.PopupMenuManager(this);
         this._contextMenuManager.addMenu(menu);
         menu.connect('open-state-changed', (_menu, open) => {
-            if (open)
+            if (open) {
                 this.add_style_pseudo_class('active');
-            else
+                this._versionItem.label.text = `Version ${haravaVersion(this._status)}`;
+            } else {
                 this.remove_style_pseudo_class('active');
+            }
         });
 
         this._contextScanItem = menu.addAction('Scan again', () => this._scan());
         menu.addAction('Settings', () => this._extension.openPreferences());
+
+        const about = new PopupMenu.PopupSubMenuMenuItem('About');
+        this._versionItem = new PopupMenu.PopupMenuItem('', {reactive: false, can_focus: false});
+        about.menu.addMenuItem(this._versionItem);
+        about.menu.addAction('Updates on GitHub', () => this._openProjectPage());
+        menu.addMenuItem(about);
+
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         menu.addAction('Quit', () => this._quit());
     }
@@ -596,6 +606,18 @@ class HaravaIndicator extends PanelMenu.Button {
     _pause(duration, done) {
         this._pauseChoices.visible = false;
         this._run(['pause', duration], done);
+    }
+
+    _openProjectPage() {
+        Gio.AppInfo.launch_default_for_uri_async(PROJECT_URL, global.create_app_launch_context(0, -1),
+            this._cancellable, (_source, result) => {
+                try {
+                    Gio.AppInfo.launch_default_for_uri_finish(result);
+                } catch (error) {
+                    if (!isCancelled(error))
+                        this._addMessage('error', `Cannot open ${PROJECT_URL}. ${error.message}`);
+                }
+            });
     }
 
     // The lists are in a window of its own process (ADR 0006). When it is open

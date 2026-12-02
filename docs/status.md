@@ -24,7 +24,7 @@ This file defines each field. The Rust types are in `src/report.rs` and `src/mod
 | Field | Type | Meaning |
 |---|---|---|
 | `version` | integer | The format version. |
-| `harava_version` | string | The version of the `harava` binary. |
+| `harava_version` | string | The version of the `harava` binary, as `harava --version` shows it: `v1.2.3`, `git-<commit>` or `dev`. See [building.md](building.md), "Version". |
 | `free_bytes` | integer | Free space for a normal user on the file system of `$HOME`. |
 | `total_bytes` | integer | Size of the file system of `$HOME`. |
 | `target_free_percent` | integer | The free space target from the config (ADR 0003). |
@@ -108,7 +108,7 @@ The same object is in `recent`, in `harava history --json` and in each line of `
 ```json
 {
   "version": 1,
-  "harava_version": "0.1.0",
+  "harava_version": "v0.1.0",
   "free_bytes": 254000000000,
   "total_bytes": 2000000000000,
   "target_free_percent": 15,

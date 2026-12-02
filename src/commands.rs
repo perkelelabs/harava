@@ -993,7 +993,7 @@ pub fn build_status(ctx: &Context, config: &Config, space: DiskSpace) -> anyhow:
     let reclaimable_bytes = last_scan.as_ref().map_or(0, |scan| scan.reclaimable_bytes);
     Ok(Status {
         version: FORMAT_VERSION,
-        harava_version: env!("CARGO_PKG_VERSION").to_owned(),
+        harava_version: env!("HARAVA_VERSION").to_owned(),
         free_bytes: space.free_bytes,
         total_bytes: space.total_bytes,
         target_free_percent: config.target_free_percent,
@@ -1213,7 +1213,7 @@ mod tests {
         let ctx = context(&home);
         let mut expected = write_example_state(&ctx.paths);
         let status = build_status(&ctx, &Config::default(), EXAMPLE_SPACE).unwrap();
-        expected["harava_version"] = Value::String(env!("CARGO_PKG_VERSION").to_owned());
+        expected["harava_version"] = Value::String(env!("HARAVA_VERSION").to_owned());
         assert_eq!(serde_json::to_value(&status).unwrap(), expected);
     }
 

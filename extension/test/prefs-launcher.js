@@ -207,7 +207,7 @@ async function runChecks(window) {
     const about = page(window, 'about');
     expect('the About page shows the version of the extension',
         row(about, 'Extension version').subtitle, '0.1.0');
-    await waitFor('the version of harava', () => row(about, 'Harava version').subtitle === '0.1.0');
+    await waitFor('the version of harava', () => row(about, 'Harava version').subtitle === 'v0.1.0');
     clearCalls();
     rowButton(about, 'History file', 'Show history file').emit('clicked');
     await waitFor('a toast for the missing file', () => hasToast(window, /^There is no history file yet\./));

@@ -936,9 +936,9 @@ const TESTS = [
         expect('menu closed', ind().menu.isOpen, false);
     }],
 
-    ['the secondary button opens a menu with Scan again, Settings and Quit', async driver => {
+    ['the secondary button opens a menu with Scan again, Settings, About and Quit', async driver => {
         const box = await openContextMenu(driver);
-        expect('the items', shownTexts(box).map(actor => actor.text), ['Scan again', 'Settings', 'Quit']);
+        expect('the items', shownTexts(box).map(actor => actor.text), ['Scan again', 'Settings', 'About', 'Quit']);
         expect('the other menu is closed', ind().menu.isOpen, false);
         expectTrue('the top bar button is active', ind().has_style_pseudo_class('active'));
         await shot(driver, 'context-menu', ind()._contextMenu.actor);
@@ -985,6 +985,25 @@ const TESTS = [
         await waitFor('the preferences window', () => prefsWindow(), 30000, 200);
         expect('the context menu closes', ind()._contextMenu.isOpen, false);
         await sleep(1000);
+    }],
+
+    ['About of the context menu shows the version and opens the project page', async driver => {
+        // The sandbox has no web browser: the test records the URI.
+        const launch = Gio.AppInfo.launch_default_for_uri_async;
+        const opened = [];
+        Gio.AppInfo.launch_default_for_uri_async = uri => opened.push(uri);
+        try {
+            const box = await openContextMenu(driver);
+            await clickText(driver, box, 'About');
+            await waitFor('the version', () => isShown(box, isLabel('Version v0.1.0')));
+            await shot(driver, 'context-menu-about', ind()._contextMenu.actor);
+            await clickText(driver, box, 'Updates on GitHub');
+            expect('the opened pages', opened, ['https://github.com/pre/harava/']);
+            expect('the context menu closes', ind()._contextMenu.isOpen, false);
+            expect('actions', actions(), []);
+        } finally {
+            Gio.AppInfo.launch_default_for_uri_async = launch;
+        }
     }],
 
     ['Quit of the context menu disables the extension, and enable adds it again', async driver => {
