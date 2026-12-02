@@ -8,7 +8,9 @@ import GObject from 'gi://GObject';
 import St from 'gi://St';
 
 import * as Animation from 'resource:///org/gnome/shell/ui/animation.js';
+import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
@@ -47,6 +49,35 @@ const DBUS_IFACE = `<node><interface name="org.gnome.Shell.Extensions.Harava">
 // GNOME Shell shows the preferences of an extension in a window of this
 // application, with the name of the extension as the title.
 const PREFS_APP_ID = 'org.gnome.Shell.Extensions';
+// The window with the lists exports its actions `removing` and `quit` on the
+// session bus.
+const WINDOW_APP_ID = 'pet.repo.harava';
+const WINDOW_ACTIONS_PATH = '/pet/repo/harava';
+
+// Calls a method of org.gtk.Actions of the window. It never starts the window.
+function callWindow(method, params) {
+    return new Promise((resolve, reject) => {
+        Gio.DBus.session.call(WINDOW_APP_ID, WINDOW_ACTIONS_PATH, 'org.gtk.Actions', method, params, null,
+            Gio.DBusCallFlags.NO_AUTO_START, 2000, null, (connection, result) => {
+                try {
+                    resolve(connection.call_finish(result));
+                } catch (error) {
+                    reject(error);
+                }
+            });
+    });
+}
+
+// True while the window runs a removal. False when no window runs.
+async function windowRemoves() {
+    try {
+        const reply = await callWindow('Describe', new GLib.Variant('(s)', ['removing']));
+        const [[, , [state]]] = reply.recursiveUnpack();
+        return state === true;
+    } catch {
+        return false;
+    }
+}
 
 export const HaravaIndicator = GObject.registerClass(
 class HaravaIndicator extends PanelMenu.Button {
@@ -131,8 +162,8 @@ class HaravaIndicator extends PanelMenu.Button {
     _onDestroy() {
         this._cancellable.cancel();
         GLib.source_remove(this._timeoutId);
-        if (this._quitId)
-            GLib.source_remove(this._quitId);
+        // A close gives the grab back. A destroy would keep it.
+        this._quitDialog?.close();
         this._dbus.unexport();
         this._contextMenu.destroy();
         super._onDestroy();
@@ -324,15 +355,48 @@ class HaravaIndicator extends PanelMenu.Button {
         return super.vfunc_event(event);
     }
 
-    // The same as a disable in the Extensions application: the icon stays away
-    // until the person enables the extension again or starts the window. The
-    // timer of harava is not a part of the extension. The disable destroys the
-    // menu, thus it waits for the end of the click.
-    _quit() {
-        this._quitId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
-            this._quitId = 0;
-            Main.extensionManager.disableExtension(this._extension.uuid);
-            return GLib.SOURCE_REMOVE;
+    // Closes the window with the lists and the preferences window, then
+    // disables the extension, as the Extensions application does: the icon
+    // stays away until the person enables the extension again or starts the
+    // window. When the window runs a removal, it asks first, and the window
+    // stops the removal. The timer of harava is not a part of the extension.
+    // A disable for a different reason closes no window.
+    async _quit() {
+        const removing = await windowRemoves();
+        if (this._cancellable.is_cancelled() || (removing && !await this._askQuit()))
+            return;
+        callWindow('Activate', new GLib.Variant('(sava{sv})', ['quit', [], {}])).catch(() => {
+            // No window.
+        });
+        this._prefsWindow()?.delete(global.get_current_time());
+        Main.extensionManager.disableExtension(this._extension.uuid);
+    }
+
+    // Gives true for "Quit". A disable during the question gives false.
+    _askQuit() {
+        return new Promise(resolve => {
+            let quit = false;
+            const dialog = new ModalDialog.ModalDialog({destroyOnClose: true});
+            dialog.contentLayout.add_child(new Dialog.MessageDialogContent({
+                title: 'Stop the removal?',
+                description: 'The Harava window removes files now. Quit stops the removal in the middle. ' +
+                    'An item can stay partly removed, and the history can miss items that the removal removed.',
+            }));
+            dialog.addButton({label: 'Cancel', action: () => dialog.close(), key: Clutter.KEY_Escape, default: true});
+            dialog.addButton({
+                label: 'Quit',
+                action: () => {
+                    quit = true;
+                    dialog.close();
+                },
+            }).add_style_class_name('harava-destructive');
+            dialog.connect('destroy', () => {
+                this._quitDialog = null;
+                resolve(quit);
+            });
+            this._quitDialog = dialog;
+            if (!dialog.open())
+                dialog.destroy();
         });
     }
 

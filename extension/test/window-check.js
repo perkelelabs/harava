@@ -4,7 +4,10 @@
 // PATH, thus it refuses to run without HARAVA_SANDBOX=1, which only the
 // sandbox sets.
 //
-//   gjs -m window-check.js EXTENSION_DIR
+//   gjs -m window-check.js EXTENSION_DIR [quit]
+//
+// With `quit`, it checks only "Quit" of the menu during a removal. Quit ends
+// the application, thus it runs in a process of its own.
 import Adw from 'gi://Adw?version=1';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -12,7 +15,7 @@ import Graphene from 'gi://Graphene';
 import Gtk from 'gi://Gtk?version=4.0';
 import System from 'system';
 
-if (GLib.getenv('HARAVA_SANDBOX') !== '1' || ARGV.length !== 1) {
+if (GLib.getenv('HARAVA_SANDBOX') !== '1' || ARGV.length < 1 || ARGV.length > 2) {
     printerr('window-check.js runs only in the test sandbox. Use `just ext-test`.');
     System.exit(2);
 }
@@ -21,6 +24,7 @@ const {HaravaApplication} = await import(`file://${ARGV[0]}/window/app.js`);
 const {formatClock} = await import(`file://${ARGV[0]}/format.js`);
 const FAKE = GLib.getenv('HARAVA_FAKE_STATE');
 const SHELL_FAKE = `${GLib.getenv('HARAVA_TEST_DIR')}/fake`;
+const QUIT = ARGV[1] === 'quit';
 
 // IDs in fixtures/status.json and fixtures/pending.json.
 const VOLUME = '6f1c2a9e0b7d4e35';
@@ -192,6 +196,27 @@ async function pressKey(name) {
         for (const state of [Clutter.KeyState.PRESSED, Clutter.KeyState.RELEASED])
             ext.keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter['KEY_${name}'], state);`);
     await sleep(300);
+}
+
+// A click with the virtual pointer of the shell in the middle of the actor
+// that `actor`, the code of an expression, gives.
+async function clickInShell(actor) {
+    const [x, y] = await inShell(`const {Clutter} = imports.gi;
+        const actor = ${actor};
+        const [x, y] = actor.get_transformed_position();
+        const [width, height] = actor.get_transformed_size();
+        const point = [Math.round(x + width / 2), Math.round(y + height / 2)];
+        const target = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...point);
+        if (target !== actor && !actor.contains(target))
+            throw new Error('the point is not on the actor');
+        return point;`);
+    const pointer = 'const {Clutter, GLib} = imports.gi; const time = GLib.get_monotonic_time();';
+    await inShell(`${pointer} ext.pointer.notify_absolute_motion(time, ${x}, ${y});`);
+    for (const state of ['PRESSED', 'RELEASED']) {
+        await sleep(40);
+        await inShell(`${pointer} ext.pointer.notify_button(time, Clutter.BUTTON_PRIMARY, Clutter.ButtonState.${state});`);
+    }
+    await sleep(250);
 }
 
 // Saves a picture of the window to $HARAVA_TEST_DIR/shots.
@@ -932,12 +957,68 @@ async function runChecks(app) {
     expect('the window is closed', app._current, null);
 }
 
+// "Quit" of the menu during a removal of the window.
+async function runQuitChecks(app) {
+    const window = () => app._current.window;
+    const removing = () => app.get_action_state('removing').unpack();
+    const extensionActive = () => inShell('return Boolean(Main.panel.statusArea["harava@repo.pet"])');
+    const dialogCode = 'Main.layoutManager.modalDialogGroup.get_children().find(dialog => dialog.visible)';
+    const question = () => inShell(`const dialog = ${dialogCode};
+        if (!dialog)
+            return null;
+        const [content] = dialog.contentLayout.get_children();
+        return [content.title, content.description, ...dialog.buttonLayout.get_children().map(button => button.label)];`);
+    const quit = async () => {
+        await inShell('Main.panel.statusArea["harava@repo.pet"]._quit();');
+        for (let i = 0; i < 50 && await question() === null; i++)
+            await sleep(100);
+        await sleep(500);
+        return question();
+    };
+    const questionCloses = async () => {
+        for (let i = 0; i < 50 && await question() !== null; i++)
+            await sleep(100);
+    };
+
+    await activate(window());
+    expect('no removal runs', removing(), false);
+    writeFake('slow', '60');
+    const root = window();
+    await waitFor('the suggestions', () => shows(root, 'myapp-cache'));
+    click(row(root, 'myapp-cache'), 'Remove');
+    await waitFor('the question', () => root.visible_dialog && buttons(root.visible_dialog).length > 0);
+    await sleep(300);
+    click(root.visible_dialog, 'Remove this item');
+    await waitFor('the removal starts', () => calls().includes(`remove ${VOLUME} --json`));
+    expect('a removal runs', removing(), true);
+
+    expect('Quit asks during a removal', await quit(), ['Stop the removal?',
+        'The Harava window removes files now. Quit stops the removal in the middle. An item can stay ' +
+        'partly removed, and the history can miss items that the removal removed.', 'Cancel', 'Quit']);
+    await inShell(`ext.screenshot('quit-question', [0, 0, global.stage.width, global.stage.height]);`);
+    await sleep(500);
+    await pressKey('Escape');
+    await questionCloses();
+    await sleep(500);
+    expect('Cancel keeps the window, the removal and the extension',
+        [await question(), app._current !== null, removing(), await extensionActive(), readFile(`${FAKE}/output.log`)],
+        [null, true, true, true, '']);
+
+    expect('Quit asks again', (await quit())?.at(-1), 'Quit');
+    await clickInShell(`${dialogCode}.buttonLayout.get_children().find(button => button.label === 'Quit')`);
+    await waitFor('the window closes', () => app._current === null);
+    for (let i = 0; i < 50 && await extensionActive(); i++)
+        await sleep(100);
+    expect('Quit disables the extension', await extensionActive(), false);
+    await inShell('Main.extensionManager.enableExtension("harava@repo.pet")');
+}
+
 Adw.init();
 const app = new HaravaApplication();
-const finished = app.runAsync(['window-check', 'remove']);
+const finished = app.runAsync(['window-check', QUIT ? 'suggestions' : 'remove']);
 try {
     await waitFor('the window', () => app._current);
-    await runChecks(app);
+    await (QUIT ? runQuitChecks(app) : runChecks(app));
 } catch (error) {
     failures++;
     print(`FAIL ${error.message}\n${error.stack}`);
@@ -945,6 +1026,12 @@ try {
     app._current?.window.close();
 }
 await finished;
-expect('the application waits for the end of the removal', readFile(`${FAKE}/output.log`), 'remove: output written\n');
+if (QUIT) {
+    expect('Quit stops the removal with SIGTERM, and the application ends', readFile(`${FAKE}/output.log`),
+        'remove: terminated\n');
+} else {
+    expect('the application waits for the end of the removal', readFile(`${FAKE}/output.log`),
+        'remove: output written\n');
+}
 print(failures === 0 ? 'window check: all passed' : `window check: ${failures} failed`);
 System.exit(failures === 0 ? 0 : 1);

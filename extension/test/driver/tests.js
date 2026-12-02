@@ -328,6 +328,16 @@ function listWindow() {
     return listWindows()[0] ?? null;
 }
 
+// The process ended: it is gone or a zombie.
+function processEnded(pid) {
+    return !/^\d+ \(.*\) [^Z]/.test(readFile(`/proc/${pid}/stat`));
+}
+
+// The questions of GNOME Shell that show.
+function shellDialogs() {
+    return Main.layoutManager.modalDialogGroup.get_children().filter(dialog => dialog.visible);
+}
+
 async function shot(driver, name, actor) {
     const [x, y] = actor.get_transformed_position();
     const [width, height] = actor.get_transformed_size();
@@ -920,6 +930,7 @@ const TESTS = [
         expectTrue('the window is open', listWindow());
         await setEnabled(false);
         expectTrue('the window is open after disable', listWindow());
+        expectTrue('the preferences window is open after disable', prefsWindow());
         await setEnabled(true);
         await waitFor('the indicator', () => ind());
     }],
@@ -1028,22 +1039,42 @@ const TESTS = [
         }
     }],
 
-    ['Quit of the context menu disables the extension, and enable adds it again', async driver => {
+    ['Quit with no window disables the extension, and enable adds it again', async driver => {
         await clickText(driver, await openContextMenu(driver), 'Quit');
         await waitFor('the extension is off', () => extensionState() === ExtensionState.INACTIVE);
         expect('no indicator', ind(), null);
+        expect('no question', shellDialogs().length, 0);
         expect('actions', actions(), []);
         await setEnabled(true);
         await waitFor('the status', () => ind() && panelLabel().text === '31%');
     }],
 
-    ['a start of the window adds the icon again after Quit, also when the window is open', async driver => {
+    ['Quit closes the window and the preferences window, and disables the extension', async driver => {
+        await clickButton(driver, await openMenu(driver), 'Open the window');
+        const window = await waitFor('the window', () => listWindow(), 20000, 200);
+        const pid = window.get_pid();
+        await clickButton(driver, await openMenu(driver), 'Preferences');
+        await waitFor('the preferences window', () => prefsWindow(), 30000, 200);
+        await clickText(driver, await openContextMenu(driver), 'Quit');
+        await waitFor('the extension is off', () => extensionState() === ExtensionState.INACTIVE);
+        expect('no question', shellDialogs().length, 0);
+        await waitFor('the windows close', () => !listWindow() && !prefsWindow());
+        await waitFor('the process of the window ends', () => processEnded(pid));
+        expect('actions', actions().filter(line => !/^(--version|config get|rule list)/.test(line)), []);
+        await setEnabled(true);
+        await waitFor('the status', () => ind() && panelLabel().text === '31%');
+    }],
+
+    ['a start of the window adds the icon again after Quit, and after a disable when the window is open', async driver => {
         // As the desktop entry, which a launcher starts.
         const start = () => Gio.AppInfo.create_from_commandline(
             `gjs -m "${EXTENSIONS_DIR}/${UUID}/window/main.js"`, 'harava', Gio.AppInfoCreateFlags.NONE)
             .launch([], global.create_app_launch_context(0, -1));
-        for (const name of ['no window', 'an open window']) {
-            await clickText(driver, await openContextMenu(driver), 'Quit');
+        for (const [name, turnOff] of [
+            ['Quit', async () => clickText(driver, await openContextMenu(driver), 'Quit')],
+            ['an open window', () => Main.extensionManager.disableExtension(UUID)],
+        ]) {
+            await turnOff();
             await waitFor(`${name}: the extension is off`, () => extensionState() === ExtensionState.INACTIVE);
             start();
             await waitFor(`${name}: the window`, () => listWindow(), 20000, 200);

@@ -10,6 +10,8 @@ Gio._promisify(Gio.Subprocess.prototype, 'communicate_utf8_async');
 // knows.
 export const FORMAT_VERSION = 1;
 
+const SIGTERM = 15;
+
 export class HaravaMissingError extends Error {
     constructor() {
         super('Harava is not installed. Put the harava binary in PATH or in ~/.local/bin.');
@@ -49,17 +51,28 @@ export function isCancelled(error) {
 // Give a cancellable only to a command that changes nothing. A cancel closes
 // the pipes, and a command that writes after that gets EPIPE in the middle
 // of its work. A command that changes state gets null and runs to its end.
-export async function runHarava(args, cancellable) {
+// Only `terminate` can stop it: a cancel of `terminate` sends SIGTERM to the
+// command and keeps the pipes open.
+export async function runHarava(args, cancellable, terminate = null) {
     // After a cancel, no new command starts.
     cancellable?.set_error_if_cancelled();
+    terminate?.set_error_if_cancelled();
     const binary = findHarava();
     if (binary === null)
         throw new HaravaMissingError();
     const proc = Gio.Subprocess.new([binary, ...args],
         Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
-    const [stdout, stderr] = await proc.communicate_utf8_async(null, cancellable);
+    const terminateId = terminate?.connect(() => proc.send_signal(SIGTERM));
+    let stdout, stderr;
+    try {
+        [stdout, stderr] = await proc.communicate_utf8_async(null, cancellable);
+    } finally {
+        terminate?.disconnect(terminateId);
+    }
     if (!proc.get_successful()) {
-        const message = stderr.trim() || `exit status ${proc.get_exit_status()}`;
+        const message = stderr.trim() || (proc.get_if_signaled()
+            ? `stopped by signal ${proc.get_term_sig()}`
+            : `exit status ${proc.get_exit_status()}`);
         throw new HaravaError(args, message);
     }
     return stdout;
@@ -75,8 +88,8 @@ function parseJson(args, stdout) {
 
 // Runs a command with one of the JSON outputs of docs/status.md: an object
 // with a format version that this code knows.
-export async function runHaravaJson(args, cancellable) {
-    const value = parseJson(args, await runHarava(args, cancellable));
+export async function runHaravaJson(args, cancellable, terminate = null) {
+    const value = parseJson(args, await runHarava(args, cancellable, terminate));
     if (typeof value !== 'object' || value === null || typeof value.version !== 'number')
         throw new HaravaError(args, 'the output is not a JSON object with a format version');
     if (value.version > FORMAT_VERSION) {

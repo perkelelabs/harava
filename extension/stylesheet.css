@@ -174,3 +174,11 @@
 .harava-main-button {
   font-weight: bold;
 }
+
+/* "Quit" of the question before Quit stops a removal. */
+.modal-dialog .modal-dialog-linked-button.harava-destructive,
+.modal-dialog .modal-dialog-linked-button.harava-destructive:hover,
+.modal-dialog .modal-dialog-linked-button.harava-destructive:focus,
+.modal-dialog .modal-dialog-linked-button.harava-destructive:active {
+  color: #f66151;
+}

@@ -20,9 +20,11 @@
 #               when the timer runs a long clean.
 #   config.json the config; `config set` and `root add|remove` change it. A
 #               copy of fixtures/config.json at the first call.
-#   slow        when it exists, `remove` takes 1 second.
+#   slow        when it exists, `remove` takes the number of seconds in it, by
+#               default 1.
 #   output.log  for `clean` and a slow `remove`: one line for each call, which
-#               tells if the output got to the extension or the write failed.
+#               tells if the output got to the extension, the write failed, or
+#               a SIGTERM stopped the command.
 set -euo pipefail
 
 fixtures="$(dirname "$(readlink -f "$0")")/fixtures"
@@ -96,9 +98,14 @@ edit_config() {
 
 # slow_output COMMAND SECONDS OUTPUT: output after some time, as harava gives
 # it. When the extension stopped reading (a cancel or an exit closes the
-# pipes), the writes fail with EPIPE; output.log records the result.
+# pipes), the writes fail with EPIPE; output.log records the result. A SIGTERM
+# during the time stops the command: output.log records it, and the fake ends
+# by the signal.
 slow_output() {
-  sleep "$2"
+  trap "echo '$1: terminated' >> '$state/output.log'; kill \$! 2> /dev/null; trap - TERM; kill -TERM \$\$" TERM
+  sleep "$2" &
+  wait $!
+  trap - TERM
   trap '' PIPE
   if echo "$3" && echo "fake $1: done" >&2; then
     echo "$1: output written" >> "$state/output.log"
@@ -201,7 +208,8 @@ case "${1:-} ${2:-}" in
         | map(select(.id as $id | $ids | split(" ") | index($id) != null))' | removal_report "$note")
     fi
     if [[ -f $state/slow ]]; then
-      slow_output remove 1 "$output"
+      seconds=$(/usr/bin/cat "$state/slow")
+      slow_output remove "${seconds:-1}" "$output"
     elif [[ ${*: -1} == --json ]]; then
       echo "$output"
     fi

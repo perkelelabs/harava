@@ -403,7 +403,7 @@ export class HaravaWindow {
     // A command that changes state, and the message for its end.
     _command(args, done) {
         return this._run(async () => {
-            await runHarava(args, null);
+            await runHarava(args, null, this._app.terminate);
             return {text: done, stays: false};
         });
     }
@@ -413,15 +413,22 @@ export class HaravaWindow {
     // gives the arguments at the time of the command.
     _remove(args, isList = false) {
         return this._run(async () => {
-            const report = await runHaravaJson(typeof args === 'function' ? await args() : args, null);
-            return {...removalResult(report, isList), history: true};
+            const command = typeof args === 'function' ? await args() : args;
+            this._app.countRemoval(1);
+            try {
+                const report = await runHaravaJson(command, null, this._app.terminate);
+                return {...removalResult(report, isList), history: true};
+            } finally {
+                this._app.countRemoval(-1);
+            }
         });
     }
 
     // Runs a task after the tasks of the earlier clicks, shows the message
     // that it gives, and reads the list again. The application stays until
     // the task ends, also when the window closes: an exit in the middle would
-    // close the pipes of its command (harava.js).
+    // close the pipes of its command (harava.js). Only the action `quit` stops
+    // the command.
     _run(task) {
         // A person who starts a command saw the earlier messages.
         this._messages.forEach(toast => toast.dismiss());
@@ -509,6 +516,10 @@ class HaravaApplication extends Adw.Application {
     constructor() {
         super({application_id: APP_ID, flags: Gio.ApplicationFlags.HANDLES_COMMAND_LINE});
         this._current = null;
+        // Its cancel sends SIGTERM to the commands of the windows, and no new
+        // command starts after it (harava.js).
+        this.terminate = new Gio.Cancellable();
+        this._removals = 0;
     }
 
     // The round ends of a toast cut a text that has many lines.
@@ -519,6 +530,34 @@ class HaravaApplication extends Adw.Application {
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), style,
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
         this._installSizeColors();
+        this._addQuitActions();
+    }
+
+    // For "Quit" of the menu (docs/extension.md). The application exports its
+    // actions on the session bus. `removing` is true while a removal runs.
+    _addQuitActions() {
+        this._removing = new Gio.SimpleAction({name: 'removing', state: GLib.Variant.new_boolean(false)});
+        // Only countRemoval changes the state.
+        this._removing.connect('change-state', () => {});
+        this.add_action(this._removing);
+        const quit = new Gio.SimpleAction({name: 'quit'});
+        quit.connect('activate', () => this._quit());
+        this.add_action(quit);
+    }
+
+    // A removal starts (1) or ends (-1).
+    countRemoval(change) {
+        this._removals += change;
+        this._removing.set_state(GLib.Variant.new_boolean(this._removals > 0));
+    }
+
+    // Stops the commands with SIGTERM and closes the window. The application
+    // ends when the commands end: an exit before would close their pipes.
+    _quit() {
+        this.terminate.cancel();
+        const window = this._current?.window;
+        window?.visible_dialog?.force_close();
+        window?.close();
     }
 
     // GTK 4.14 has no prefers-color-scheme: load the CSS again when the style changes.
