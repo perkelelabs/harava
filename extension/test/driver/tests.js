@@ -17,6 +17,8 @@ const FAKE = GLib.getenv('HARAVA_FAKE_STATE');
 const TEST_DIR = GLib.getenv('HARAVA_TEST_DIR');
 const HARAVA = `${TEST_DIR}/bin/harava`;
 const EXTENSIONS_DIR = `${TEST_DIR}/data/gnome-shell/extensions`;
+const SIGCONT = 18;
+const SIGSTOP = 19;
 
 // Helpers for time.
 
@@ -1065,7 +1067,7 @@ const TESTS = [
         await waitFor('the status', () => ind() && panelLabel().text === '31%');
     }],
 
-    ['Quit closes also a window of older code, which has no action quit', async driver => {
+    ['Quit asks when the window does not answer, and closes also a window of older code, which has no action quit', async driver => {
         // The application ID of the window, with no actions.
         const process = Gio.Subprocess.new(['gjs', '-c', `
             imports.gi.versions.Gtk = '4.0';
@@ -1075,8 +1077,28 @@ const TESTS = [
             app.run([]);
         `], Gio.SubprocessFlags.NONE);
         await waitFor('the window', () => listWindow(), 20000, 200);
+        // A stopped process does not answer, as a window that runs a long task.
+        process.send_signal(SIGSTOP);
+        try {
+            await clickText(driver, await openContextMenu(driver), 'Quit');
+            await waitFor('the question', () => shellDialogs().length === 1, 5000);
+            await sleep(500);
+            const [content] = shellDialogs()[0].contentLayout.get_children();
+            expect('the question', [content.title, content.description], ['Stop the removal?',
+                'The Harava window does not answer. It can remove files now. Quit stops the removal in the middle. ' +
+                'An item can stay partly removed, and the history can miss items that the removal removed.']);
+            await clickButton(driver, shellDialogs()[0], 'Cancel');
+            await waitFor('the question closes', () => shellDialogs().length === 0);
+        } finally {
+            process.send_signal(SIGCONT);
+        }
+        expect('Cancel keeps the window and the extension',
+            [Boolean(listWindow()), extensionState()], [true, ExtensionState.ACTIVE]);
+
+        // The window answers that it has no action removing.
         await clickText(driver, await openContextMenu(driver), 'Quit');
         await waitFor('the extension is off', () => extensionState() === ExtensionState.INACTIVE);
+        expect('no question', shellDialogs().length, 0);
         await waitFor('the window closes', () => !listWindow());
         await waitFor('the process of the window ends', () => processEnded(Number(process.get_identifier())));
         await setEnabled(true);

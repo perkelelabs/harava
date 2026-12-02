@@ -68,16 +68,26 @@ function callWindow(method, params) {
     });
 }
 
-// True while the window runs a removal. False when no window runs.
-async function windowRemoves() {
+// 'removing' while the window runs a removal, 'idle' when it runs none or no
+// window runs, and 'unknown' when the window does not answer. A window of
+// older code has no action `removing`: Quit only closes it, and its removal
+// runs to its end.
+async function windowRemoval() {
     try {
         const reply = await callWindow('Describe', new GLib.Variant('(s)', ['removing']));
         const [[, , [state]]] = reply.recursiveUnpack();
-        return state === true;
-    } catch {
-        return false;
+        return state === true ? 'removing' : 'idle';
+    } catch (error) {
+        const noRemoval = error instanceof GLib.Error &&
+            [Gio.DBusError.NAME_HAS_NO_OWNER, Gio.DBusError.INVALID_ARGS].some(code => error.matches(Gio.DBusError, code));
+        return noRemoval ? 'idle' : 'unknown';
     }
 }
+
+const QUIT_QUESTIONS = {
+    removing: 'The Harava window removes files now.',
+    unknown: 'The Harava window does not answer. It can remove files now.',
+};
 
 export const HaravaIndicator = GObject.registerClass(
 class HaravaIndicator extends PanelMenu.Button {
@@ -358,12 +368,13 @@ class HaravaIndicator extends PanelMenu.Button {
     // Closes the window with the lists and the preferences window, then
     // disables the extension, as the Extensions application does: the icon
     // stays away until the person enables the extension again or starts the
-    // window. When the window runs a removal, it asks first, and the window
-    // stops the removal. The timer of harava is not a part of the extension.
-    // A disable for a different reason closes no window.
+    // window. When the window runs a removal or does not answer, it asks
+    // first, and the window stops the removal. The timer of harava is not a
+    // part of the extension. A disable for a different reason closes no
+    // window.
     async _quit() {
-        const removing = await windowRemoves();
-        if (this._cancellable.is_cancelled() || (removing && !await this._askQuit()))
+        const removal = await windowRemoval();
+        if (this._cancellable.is_cancelled() || (removal !== 'idle' && !await this._askQuit(removal)))
             return;
         callWindow('Activate', new GLib.Variant('(sava{sv})', ['quit', [], {}])).catch(() => {
             // No window.
@@ -375,13 +386,13 @@ class HaravaIndicator extends PanelMenu.Button {
     }
 
     // Gives true for "Quit". A disable during the question gives false.
-    _askQuit() {
+    _askQuit(removal) {
         return new Promise(resolve => {
             let quit = false;
             const dialog = new ModalDialog.ModalDialog({destroyOnClose: true});
             dialog.contentLayout.add_child(new Dialog.MessageDialogContent({
                 title: 'Stop the removal?',
-                description: 'The Harava window removes files now. Quit stops the removal in the middle. ' +
+                description: `${QUIT_QUESTIONS[removal]} Quit stops the removal in the middle. ` +
                     'An item can stay partly removed, and the history can miss items that the removal removed.',
             }));
             dialog.addButton({label: 'Cancel', action: () => dialog.close(), key: Clutter.KEY_Escape, default: true});

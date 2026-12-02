@@ -410,12 +410,14 @@ export class HaravaWindow {
 
     // A removal of suggestions, or of the removal list with `isList`. Its
     // message is the result that harava gives. `args` can be a function that
-    // gives the arguments at the time of the command.
+    // gives the arguments at the time of the command. The removal counts from
+    // the click, also while it waits for the commands of the earlier clicks,
+    // so that "Quit" asks before it drops the removal.
     _remove(args, isList = false) {
+        this._app.countRemoval(1);
         return this._run(async () => {
-            const command = typeof args === 'function' ? await args() : args;
-            this._app.countRemoval(1);
             try {
+                const command = typeof args === 'function' ? await args() : args;
                 const report = await runHaravaJson(command, null, this._app.terminate);
                 return {...removalResult(report, isList), history: true};
             } finally {

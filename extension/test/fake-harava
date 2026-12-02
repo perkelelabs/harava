@@ -24,6 +24,7 @@
 #               copy of fixtures/config.json at the first call.
 #   slow        when it exists, `remove` takes the number of seconds in it, by
 #               default 1.
+#   slow-keep   when it exists, `keep` takes the number of seconds in it.
 #   output.log  for `clean` and a slow `remove`: one line for each call, which
 #               tells if the output got to the extension, the write failed, or
 #               a SIGTERM stopped the command.
@@ -218,7 +219,10 @@ case "${1:-} ${2:-}" in
       echo "$output"
     fi
     ;;
-  "scan "* | "keep "* | "unkeep "* | "rule cancel" | "pause "* | "resume "*)
+  "keep "*)
+    [[ ! -f $state/slow-keep ]] || sleep "$(/usr/bin/cat "$state/slow-keep")"
+    ;;
+  "scan "* | "unkeep "* | "rule cancel" | "pause "* | "resume "*)
     ;;
   *)
     echo "fake harava: unknown command: $*" >&2

@@ -1012,13 +1012,18 @@ async function runQuitChecks(app) {
     await activate(window());
     expect('no removal runs', removing(), false);
     writeFake('slow', '60');
+    writeFake('slow-keep', '8');
     const root = window();
     await waitFor('the suggestions', () => shows(root, 'myapp-cache'));
+    click(row(root, 'myapp-cache'), 'Keep');
+    await waitFor('the keep starts', () => calls().includes(`keep ${VOLUME}`));
     click(row(root, 'myapp-cache'), 'Remove');
     await waitFor('the question', () => root.visible_dialog && buttons(root.visible_dialog).length > 0);
     await sleep(300);
     click(root.visible_dialog, 'Remove this item');
-    await waitFor('the removal starts', () => calls().includes(`remove ${VOLUME} --json`));
+    await waitFor('the removal counts', () => removing());
+    expect('a removal that waits for an earlier command counts', calls().includes(`remove ${VOLUME} --json`), false);
+    await waitFor('the removal starts', () => calls().includes(`remove ${VOLUME} --json`), 15000);
     expect('a removal runs', removing(), true);
 
     expect('Quit asks during a removal', await quit(), ['Stop the removal?',
