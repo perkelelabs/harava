@@ -996,6 +996,22 @@ const TESTS = [
         await waitFor('the status', () => ind() && panelLabel().text === '31%');
     }],
 
+    ['a start of the window adds the icon again after Quit, also when the window is open', async driver => {
+        // As the desktop entry, which a launcher starts.
+        const start = () => Gio.AppInfo.create_from_commandline(
+            `gjs -m "${EXTENSIONS_DIR}/${UUID}/window/main.js"`, 'harava', Gio.AppInfoCreateFlags.NONE)
+            .launch([], global.create_app_launch_context(0, -1));
+        for (const name of ['no window', 'an open window']) {
+            await clickText(driver, await openContextMenu(driver), 'Quit');
+            await waitFor(`${name}: the extension is off`, () => extensionState() === ExtensionState.INACTIVE);
+            start();
+            await waitFor(`${name}: the window`, () => listWindow(), 20000, 200);
+            await waitFor(`${name}: the extension is active`, () => extensionState() === ExtensionState.ACTIVE);
+            await waitFor(`${name}: the status`, () => ind() && panelLabel().text === '31%');
+        }
+        expect('one window', listWindows().length, 1);
+    }],
+
     ['disable removes the indicator, and enable adds it again', async () => {
         await setEnabled(false);
         expect('no indicator', ind(), null);

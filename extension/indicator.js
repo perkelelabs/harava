@@ -307,9 +307,9 @@ class HaravaIndicator extends PanelMenu.Button {
     }
 
     // The same as a disable in the Extensions application: the icon stays away
-    // until the person enables the extension again. The timer of harava is not
-    // a part of the extension. The disable destroys the menu, thus it waits for
-    // the end of the click.
+    // until the person enables the extension again or starts the window. The
+    // timer of harava is not a part of the extension. The disable destroys the
+    // menu, thus it waits for the end of the click.
     _quit() {
         this._quitId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
             this._quitId = 0;

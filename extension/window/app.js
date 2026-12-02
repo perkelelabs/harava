@@ -20,6 +20,7 @@ import {ask, askRemoval} from './dialogs.js';
 import {RowList, hbox, label, plainRow, planRow, sizeCss, suggestionRow, usageRow, vbox} from './rows.js';
 
 export const APP_ID = 'pet.repo.harava';
+const EXTENSION_UUID = 'harava@repo.pet';
 const HISTORY_LIMIT = 2000;
 const HOME = GLib.get_home_dir();
 
@@ -39,6 +40,21 @@ function refreshMenu() {
                 resolve();
             });
     });
+}
+
+// Adds the icon to the top bar again after "Quit" of its context menu. When
+// the extension is on, the call changes nothing. When GNOME Shell does not
+// run, the error means nothing.
+function enableMenu() {
+    Gio.DBus.session.call('org.gnome.Shell', '/org/gnome/Shell', 'org.gnome.Shell.Extensions',
+        'EnableExtension', new GLib.Variant('(s)', [EXTENSION_UUID]), null,
+        Gio.DBusCallFlags.NO_AUTO_START, 2000, null, (connection, result) => {
+            try {
+                connection.call_finish(result);
+            } catch {
+                // No GNOME Shell.
+            }
+        });
 }
 
 // A summary, an optional row of buttons, and a list, or a text in place of
@@ -480,8 +496,10 @@ class HaravaApplication extends Adw.Application {
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
 
-    // A second start gives its page to the window that is open.
+    // A second start gives its page to the window that is open. Each start
+    // also adds the icon to the top bar again.
     vfunc_command_line(commandLine) {
+        enableMenu();
         if (this._current === null) {
             const current = this._current = new HaravaWindow(this);
             current.window.connect('close-request', () => {
