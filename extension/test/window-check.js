@@ -511,8 +511,12 @@ async function runChecks(app) {
     expect('Cancel has the focus', hasFocus(button(dialog(), 'Cancel')), true);
     expect('the proof is not shown before a person opens the group',
         shows(dialog(), 'the name matches tmp followed by 8 characters'), false);
+    const dialogHeight = () => dialog().get_child().get_height();
+    const closedHeight = dialogHeight();
     arrow(NAMES).active = true;
     await waitFor('the items of the group', () => shows(dialog(), '/home/user/tmp/tmpk2j4h1x9'));
+    await sleep(300);
+    expect('the question keeps its height when a group opens', dialogHeight(), closedHeight);
     expect('an item has its path, size, reason and proof', [
         '/home/user/tmp/tmpk2j4h1x9', '1.0 GB', 'temporary · name of a temporary-file program',
         'the name matches tmp followed by 8 characters',

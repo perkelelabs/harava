@@ -138,7 +138,6 @@ export function askRemoval(parent, question) {
 
     const dialog = new Adw.Dialog({
         title: question.title,
-        follows_content_size: true,
         default_widget: cancel,
         focus_widget: cancel,
         child: vbox(12, [
@@ -160,6 +159,12 @@ export function askRemoval(parent, question) {
             hbox(12, [cancel, remove], {homogeneous: true}),
         ], {width_request: 660, margin_top: 24, margin_bottom: 24, margin_start: 24, margin_end: 24}),
     });
+    // The final size is known now: the closed groups and room for one open
+    // list, so that the dialog does not change its size when a group opens.
+    const [, width] = dialog.child.measure(Gtk.Orientation.HORIZONTAL, -1);
+    const [, height] = dialog.child.measure(Gtk.Orientation.VERTICAL, width);
+    dialog.content_width = width;
+    dialog.content_height = height + ITEMS_HEIGHT;
     return new Promise(resolve => {
         let answer = null;
         cancel.connect('clicked', () => dialog.close());
