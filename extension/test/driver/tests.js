@@ -1065,6 +1065,24 @@ const TESTS = [
         await waitFor('the status', () => ind() && panelLabel().text === '31%');
     }],
 
+    ['Quit closes also a window of older code, which has no action quit', async driver => {
+        // The application ID of the window, with no actions.
+        const process = Gio.Subprocess.new(['gjs', '-c', `
+            imports.gi.versions.Gtk = '4.0';
+            const {Gio, Gtk} = imports.gi;
+            const app = new Gtk.Application({application_id: 'pet.repo.harava', flags: Gio.ApplicationFlags.DEFAULT_FLAGS});
+            app.connect('activate', () => new Gtk.ApplicationWindow({application: app, title: 'Harava disk cleaner'}).present());
+            app.run([]);
+        `], Gio.SubprocessFlags.NONE);
+        await waitFor('the window', () => listWindow(), 20000, 200);
+        await clickText(driver, await openContextMenu(driver), 'Quit');
+        await waitFor('the extension is off', () => extensionState() === ExtensionState.INACTIVE);
+        await waitFor('the window closes', () => !listWindow());
+        await waitFor('the process of the window ends', () => processEnded(Number(process.get_identifier())));
+        await setEnabled(true);
+        await waitFor('the status', () => ind() && panelLabel().text === '31%');
+    }],
+
     ['a start of the window adds the icon again after Quit, and after a disable when the window is open', async driver => {
         // As the desktop entry, which a launcher starts.
         const start = () => Gio.AppInfo.create_from_commandline(

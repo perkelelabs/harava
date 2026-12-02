@@ -368,7 +368,9 @@ class HaravaIndicator extends PanelMenu.Button {
         callWindow('Activate', new GLib.Variant('(sava{sv})', ['quit', [], {}])).catch(() => {
             // No window.
         });
-        this._prefsWindow()?.delete(global.get_current_time());
+        // Also a window that runs older code, with no action quit, closes.
+        for (const window of this._haravaWindows())
+            window.delete(global.get_current_time());
         Main.extensionManager.disableExtension(this._extension.uuid);
     }
 
@@ -704,9 +706,14 @@ class HaravaIndicator extends PanelMenu.Button {
     }
 
     _prefsWindow() {
+        return this._haravaWindows().find(window => window.get_wm_class() === PREFS_APP_ID) ?? null;
+    }
+
+    // The windows with the lists and the preferences window.
+    _haravaWindows() {
         return global.get_window_actors().map(actor => actor.meta_window)
-            .find(window => window.get_wm_class() === PREFS_APP_ID &&
-                window.get_title() === this._extension.metadata.name) ?? null;
+            .filter(window => window.get_wm_class() === WINDOW_APP_ID ||
+                (window.get_wm_class() === PREFS_APP_ID && window.get_title() === this._extension.metadata.name));
     }
 
     // The lists are in a window of its own process (ADR 0006). When it is open
