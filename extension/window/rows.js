@@ -51,7 +51,13 @@ export function hbox(spacing, children, params = {}) {
 // that a second click does not give the same command again.
 function rowButton(text, onClick, cssClasses = []) {
     const widget = new Gtk.Button({
-        child: new Gtk.Label({label: text, css_classes: cssClasses, width_chars: 10}),
+        child: new Gtk.Label({
+            label: text,
+            css_classes: cssClasses,
+            width_chars: 10,
+            valign: Gtk.Align.BASELINE_CENTER,
+        }),
+        valign: Gtk.Align.BASELINE_CENTER,
     });
     widget.connect('clicked', async () => {
         widget.sensitive = false;
@@ -69,7 +75,7 @@ function rowButton(text, onClick, cssClasses = []) {
 function buttonColumns(buttons) {
     return hbox(6, buttons.map(widget => widget ?? new Gtk.Box()), {
         homogeneous: true,
-        valign: Gtk.Align.START,
+        valign: Gtk.Align.BASELINE_CENTER,
     });
 }
 
@@ -90,11 +96,18 @@ export function sizeCss(dark) {
 
 function sizeLabel(bytesText, band = null) {
     const cssClasses = band ? ['numeric', `harava-size-${band}`] : ['numeric'];
-    return label(bytesText, cssClasses, {width_chars: 8, xalign: 1, valign: Gtk.Align.START});
+    return label(bytesText, cssClasses, {
+        width_chars: 8,
+        xalign: 1,
+        valign: Gtk.Align.BASELINE_CENTER,
+    });
 }
 
+// The first line of the texts, the size and the button labels are on one
+// baseline.
 function listRow(texts, size, columns = [], band = null) {
-    return hbox(12, [vbox(2, texts, {hexpand: true}), sizeLabel(size, band), ...columns], {
+    const textColumn = vbox(2, texts, {hexpand: true, baseline_child: 0, valign: Gtk.Align.BASELINE_CENTER});
+    return hbox(12, [textColumn, sizeLabel(size, band), ...columns], {
         margin_top: 8,
         margin_bottom: 8,
         margin_start: 12,
