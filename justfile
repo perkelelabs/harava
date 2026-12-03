@@ -25,6 +25,10 @@ lint:
 # Do all checks of the CI: format, lint and tests.
 check: fmt-check lint test
 
+# Make a draft GitHub release, for example `just release patch` (docs/building.md).
+release version *args:
+    bin/release-github {{version}} {{args}}
+
 # Run harava with arguments, for example `just run status`.
 run *args:
     cargo run --quiet -- {{args}}

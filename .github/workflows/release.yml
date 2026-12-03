@@ -1,0 +1,55 @@
+# Builds the assets of a DRAFT release. bin/release-github creates a draft
+# pinned to HEAD with generated notes and dispatches this workflow, which runs
+# the checks, builds the harava binary with the release version, packs
+# harava@repo.pet.zip with the release version in version-name and attaches
+# the two to the draft. Publishing the reviewed draft creates the tag.
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the draft release (vX.Y.Z)
+        required: true
+      sha:
+        description: Commit the draft release is pinned to
+        required: true
+
+# GITHUB_TOKEN uploads the assets: a draft is visible to a token with write access.
+permissions:
+  contents: write
+
+jobs:
+  build-and-attach:
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The draft has no tag yet; build exactly the commit it is pinned to.
+          ref: ${{ inputs.sha }}
+          # Only the upload step gets the write token, not .git/config.
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: extractions/setup-just@v3
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gjs zip
+      - run: just check
+      - run: just ext-unit
+      - name: Build the binary
+        # The commit has no tag yet, so build.rs cannot find the version.
+        run: HARAVA_VERSION="$TAG" just build
+      - name: Set version-name in metadata.json
+        run: |
+          jq --arg v "${TAG#v}" '. + {"version-name": $v}' extension/metadata.json > metadata.json.tmp
+          mv metadata.json.tmp extension/metadata.json
+      - run: just ext-pack
+      - name: Attach the binary and the zip to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # gh resolves drafts by tag name (falls back to the release list).
+        run: |
+          cp target/release/harava harava-x86_64-linux
+          gh release upload "$TAG" harava-x86_64-linux target/harava@repo.pet.zip --repo "$GITHUB_REPOSITORY" --clobber

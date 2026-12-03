@@ -19,6 +19,7 @@ Run `just` to list the recipes.
 | `just lint` | Run clippy. A warning is an error. |
 | `just check` | Do the same checks as the CI: `fmt-check`, `lint` and `test`. |
 | `just run <args>` | Run harava, for example `just run config get mode`. |
+| `just release <version> [--dry-run]` | Make a draft GitHub release. See "Publish a release". |
 | `just install` | Build the release binary, copy it from the cargo target directory (`$CARGO_TARGET_DIR` or `target/`) to `~/.local/bin/harava`, copy the systemd user units of `systemd/` to `~/.config/systemd/user/`, and run `systemctl --user daemon-reload`. It does not enable the timer. |
 | `just install-replace` | Do `install` and `ext-install`, and replace the running GNOME Shell extension with no logout. See [extension.md](extension.md), "Update with no logout". |
 | `just enable-timer` | Enable and start the daily timer: `systemctl --user enable --now harava.timer`. |
@@ -39,6 +40,15 @@ The build script `build.rs` sets the version that `harava --version`, `harava st
 - Else `dev`, for example when the source has no git repository.
 
 A build with `HARAVA_VERSION` in the environment uses that value, for example `HARAVA_VERSION=v1.2.3 just build` for a source archive. Cargo runs the build script again after a commit, a checkout or a new tag. The version in `Cargo.toml` is not used.
+
+## Publish a release
+
+```sh
+just release v1.2.3    # or major, minor or patch
+just release patch --dry-run    # show the notes, change nothing
+```
+
+`bin/release-github` makes a draft GitHub release at HEAD, with notes from the conventional commits since the previous `v*` tag. HEAD must be on `origin/main`. Then it starts `.github/workflows/release.yml`. The workflow runs `just check` and `just ext-unit`, builds the binary with the release version in `HARAVA_VERSION`, writes the version to `version-name` in `metadata.json`, and packs the extension. It attaches `harava-x86_64-linux` and `harava@repo.pet.zip` to the draft with the `GITHUB_TOKEN` of the workflow. When the build is done, the script opens the draft. Examine the draft and press **Publish release**. Publishing creates the git tag.
 
 ## Installation
 
