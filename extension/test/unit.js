@@ -10,8 +10,8 @@ import {
     suggestedItems, targetBytes, tildePath,
 } from '../format.js';
 import {
-    approveOne, automaticText, decide, historyRows, itemIds, mergeRows, removalGroups, removalList, removalQuestion,
-    removalResult,
+    approveOne, automaticText, decide, historyRows, itemIds, mergeRows, notRemovedRows, removalGroups, removalList,
+    removalQuestion, removalResult,
 } from '../window/decide.js';
 
 let failures = 0;
@@ -290,19 +290,22 @@ const report = {
 };
 const skip = name => ({id: name, name, path: null, why: 'it changed after the plan'});
 const fail = name => ({id: name, name, path: null, why: 'podman: the image is in use'});
-check('the result of a full removal', removalResult(report), {text: 'Removed 60 items, 101 GB.', stays: false});
+check('the result of a full removal', removalResult(report),
+    {text: 'Removed 60 items, 101 GB.', stays: false, button: 'History'});
 check('the result of one item', removalResult({...report, removed_count: 1}).text, 'Removed 1 item, 101 GB.');
 check('a result with skipped and failed items stays',
     removalResult({...report, skipped: [skip('a'), skip('b')], failed: [fail('c')]}),
-    {text: 'Removed 60 items, 101 GB. Skipped 2. Failed 1.', stays: true});
+    {text: 'Removed 60 items, 101 GB. Skipped 2. Failed 1.', stays: true, button: 'Show details'});
 check('the result tells why one item was skipped', removalResult({...report, skipped: [skip('tmpk2j4h1x9')]}),
-    {text: 'Removed 60 items, 101 GB. Skipped 1. tmpk2j4h1x9: it changed after the plan', stays: true});
+    {text: 'Removed 60 items, 101 GB. Skipped 1. tmpk2j4h1x9: it changed after the plan', stays: true,
+        button: 'Show details'});
 check('the result tells why one item failed',
     removalResult({...report, removed_count: 0, removed_bytes: 0, failed: [fail('example')]}),
-    {text: 'Removed 0 items. Failed 1. example: podman: the image is in use', stays: true});
+    {text: 'Removed 0 items. Failed 1. example: podman: the image is in use', stays: true, button: 'Show details'});
 check('the result shows the notes of harava',
     removalResult({...report, notes: ['The mode is now apply.', '/home/user/src/a: the branch a stays']}),
-    {text: 'Removed 60 items, 101 GB.\nThe mode is now apply.\n/home/user/src/a: the branch a stays', stays: true});
+    {text: 'Removed 60 items, 101 GB.\nThe mode is now apply.\n/home/user/src/a: the branch a stays', stays: true,
+        button: 'History'});
 const STAYS = 'An item that was not removed stays in the list until the next scan.';
 check('the result of the list tells that a skipped item stays',
     removalResult({...report, skipped: [skip('a'), skip('b')], notes: ['A note.']}, true).text,
@@ -311,7 +314,19 @@ check('the result of the list tells why one item stays',
     removalResult({...report, failed: [fail('a')]}, true).text,
     `Removed 60 items, 101 GB. Failed 1. a: podman: the image is in use\n${STAYS}`);
 check('the result of the list with no skipped item', removalResult(report, true),
-    {text: 'Removed 60 items, 101 GB.', stays: false});
+    {text: 'Removed 60 items, 101 GB.', stays: false, button: 'History'});
+
+const removedAt = local(2026, 11, 26, 23, 47);
+check('a full removal gives no rows above the history', notRemovedRows(report, removedAt, now, '/home/user'), []);
+check('the items that a removal did not remove, the failed first', notRemovedRows({
+    ...report,
+    skipped: [{...skip('a'), path: '/home/user/tmp/a'}],
+    failed: [fail('c3b1e0f2a9d4')],
+}, removedAt, now, '/home/user'), [
+    {header: 'Not removed', note: '23:47 · 1 failed · 1 skipped'},
+    {title: 'c3b1e0f2a9d4', size: '', band: null, detail: 'Failed: podman: the image is in use'},
+    {title: '~/tmp/a', size: '', band: null, detail: 'Skipped: it changed after the plan'},
+]);
 
 const [goCache, temporary] = pending.entries;
 const one = approveOne(temporary, '/home/user');

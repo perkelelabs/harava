@@ -14,7 +14,8 @@ import {details, formatAgo, formatBytes, plural, tildePath} from '../format.js';
 import {isCancelled, runHarava, runHaravaJson} from '../harava.js';
 import {timerState} from '../timer.js';
 import {
-    approveOne, decide, historyRows, itemIds, itemNames, removalList, removalQuestion, removalResult,
+    approveOne, decide, historyRows, itemIds, itemNames, notRemovedRows, removalList, removalQuestion,
+    removalResult,
 } from './decide.js';
 import {ask, askRemoval} from './dialogs.js';
 import {RowList, hbox, label, plainRow, planRow, sizeCss, suggestionRow, usageRow, vbox} from './rows.js';
@@ -126,6 +127,9 @@ export class HaravaWindow {
         this._asking = false;
         // The messages that show or wait.
         this._messages = [];
+        // The output of the last removal and the time of its end, for the
+        // items that it did not remove.
+        this._lastRemoval = null;
 
         this._stack = new Adw.ViewStack();
         this._pages = new Map([
@@ -328,13 +332,18 @@ export class HaravaWindow {
             view,
             read: () => runHaravaJson(['history', '--json', '--limit', String(HISTORY_LIMIT)], this._cancellable),
             show: history => {
+                const now = new Date();
                 const count = history.entries.length;
-                if (count === 0) {
+                const notRemoved = this._lastRemoval === null ? []
+                    : notRemovedRows(this._lastRemoval.report, this._lastRemoval.time, now, HOME);
+                if (count === 0 && notRemoved.length === 0) {
                     view.showText('document-open-recent-symbolic', 'Harava has removed nothing yet', '');
                     return;
                 }
-                view.showRows(`The newest ${plural(count, 'removal', 'removals')}`,
-                    'The largest of each group first.', historyRows(history.entries, new Date(), HOME));
+                const title = count === 0 ? 'Harava has removed nothing yet'
+                    : `The newest ${plural(count, 'removal', 'removals')}`;
+                view.showRows(title, 'The largest of each group first.',
+                    [...notRemoved, ...historyRows(history.entries, now, HOME)]);
             },
         };
     }
@@ -419,7 +428,8 @@ export class HaravaWindow {
             try {
                 const command = typeof args === 'function' ? await args() : args;
                 const report = await runHaravaJson(command, null, this._app.terminate);
-                return {...removalResult(report, isList), history: true};
+                this._lastRemoval = {report, time: new Date()};
+                return removalResult(report, isList);
             } finally {
                 this._app.countRemoval(-1);
             }
@@ -469,9 +479,9 @@ export class HaravaWindow {
     }
 
     // A message with `stays`, for example an error, stays until a person
-    // closes it or starts a command. `history` gives it a button that shows
-    // the history. A long text scrolls.
-    _showToast({text, stays, history = false}) {
+    // closes it or starts a command. `button` is the label of a button that
+    // shows the history. A long text scrolls.
+    _showToast({text, stays, button = null}) {
         const toast = new Adw.Toast({
             title: text,
             custom_title: new Gtk.ScrolledWindow({
@@ -488,8 +498,8 @@ export class HaravaWindow {
             timeout: stays ? 0 : 5,
             priority: stays ? Adw.ToastPriority.HIGH : Adw.ToastPriority.NORMAL,
         });
-        if (history) {
-            toast.button_label = 'History';
+        if (button !== null) {
+            toast.button_label = button;
             toast.connect('button-clicked', () => this.showPage('history'));
         }
         this._messages.push(toast);

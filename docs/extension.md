@@ -88,7 +88,7 @@ The menu starts the window with `gjs -m window/main.js PAGE`. `PAGE` is `suggest
 | Suggestions | `harava status`: one row for each suggestion or group, the largest first, with the size, the reason, the age and the class. A row shows the `hint` of the item, or of the first 3 members of a group, as a text that you can copy. An item with no `action` gets no removal choice, because harava does not remove it (for example a worktree with a detached HEAD). A group with such a member shows how many members harava cannot remove, and offers only "Keep 7d", "Keep all" and "Open". The buttons are in four columns: removal, "Keep 7d", keep and "Open". The column of a button that a row does not have stays empty, so a button has the same place in each row. |
 | Removal list | Page name `list`. `harava pending --json`, the largest item first, with the time of the scan that made the list. Each row shows why a rule removes the item (`reason_text` and `evidence`), and has "Remove" and, for an item with a path, "Open". "Remove" removes only this item. "Remove all" opens the question of the list. "Remove all and turn on automatic removal" shows only in the mode `dry-run`. The items that harava removed leave the list. The items that it skipped, also an item that is gone, or could not remove stay in the list until the next scan. When `plan_id` is `null`, there is no plan, and the page tells that the list is empty. When the output has no `plan_id` string (an old harava), the page shows the list with no removal and asks for an update of harava. |
 | Where is the rest? | The `usage` list of `harava status`. A directory row has "Open" and "Add as path". |
-| History | `harava history --json --limit 2000`, in the groups Today, Yesterday, This week (from Monday) and Older, the largest entry of each group first. |
+| History | `harava history --json --limit 2000`, in the groups Today, Yesterday, This week (from Monday) and Older, the largest entry of each group first. Above these groups, the group "Not removed" shows the items that the last removal of the window skipped or could not remove, the failed items first, each with the reason. `history.jsonl` has only removed items, thus this group goes when the window closes, and the next removal replaces it. |
 
 The sizes of the four lists are bold and have a color by their size: yellow from 100 MB, brown from 1 GB (gold in the dark style), orange from 10 GB, and the normal text color below 100 MB. The list in the question of the removal list has no colors.
 
@@ -105,7 +105,7 @@ The window reads the list of a page when the page shows, when the window gets th
 
 The commands run one after the other, in the order of the clicks. A spinner shows while a command runs or waits. A message at the bottom tells the end of a command:
 
-- After a removal, the message is the result that harava gives, for example "Removed 60 items, 101 GB. Skipped 2." When one item was skipped or failed, the message has its name and the reason. The button "History" of the message shows the history.
+- After a removal, the message is the result that harava gives, for example "Removed 60 items, 101 GB. Skipped 2." When one item was skipped or failed, the message has its name and the reason. The button of the message shows the history. When the removal skipped items or could not remove them, its label is "Show details", and the history starts with these items (see the page History). Else its label is "History".
 - After a different command, it is a short text.
 - When a command fails, it is the error text of harava.
 

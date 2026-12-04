@@ -742,9 +742,13 @@ async function runChecks(app) {
     await waitFor('the result with skipped items', () => shows(root, result));
     await shot('result');
     await sleep(6000);
-    expect('a result with skipped items stays', messages(), [result, 'History']);
-    click(root, 'History');
+    expect('a result with skipped items stays', messages(), [result, 'Show details']);
+    click(root, 'Show details');
     await waitFor('the history', () => current()._stack.visible_child_name === 'history');
+    await waitFor('the items that the removal did not remove', () => shows(root, 'Not removed'));
+    expect('the history tells why each item was not removed',
+        ['Failed: fake failure', 'Skipped: it changed after the plan'].map(text => shows(root, text)), [true, true]);
+    await shot('not-removed');
 
     await open('dry-run', 'list');
     const notes = Array.from({length: 12}, (_, i) =>

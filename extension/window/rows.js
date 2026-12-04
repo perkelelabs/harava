@@ -207,7 +207,7 @@ export function plainRow(row) {
     }
     return listRow([
         label(row.title, ['heading'], {ellipsize: Pango.EllipsizeMode.MIDDLE}),
-        label(row.detail, ['caption', 'dim-label']),
+        label(row.detail, ['caption', 'dim-label'], {ellipsize: Pango.EllipsizeMode.NONE, wrap: true}),
     ], row.size, [], row.band);
 }
 

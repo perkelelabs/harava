@@ -179,6 +179,8 @@ export function removalQuestion(pending, {status, timer, turnOn, now}) {
 
 // The message for the output of `harava approve --json` (`isList`) and
 // `harava remove --json`. It stays when there is more to read than the sum.
+// Its button shows the history, and on top of it the items that the removal
+// did not remove (`notRemovedRows`).
 export function removalResult(report, isList = false) {
     const {removed_count: count, removed_bytes: bytes, skipped, failed, notes} = report;
     const notRemoved = [...skipped, ...failed];
@@ -194,7 +196,33 @@ export function removalResult(report, isList = false) {
     return {
         text: [result, ...stay, ...notes].join('\n'),
         stays: notRemoved.length > 0 || notes.length > 0,
+        button: notRemoved.length > 0 ? 'Show details' : 'History',
     };
+}
+
+// The rows above the history for the items that the last removal of the
+// window did not remove, the failed first. `time` is the end of that removal.
+// history.jsonl has only removed items, thus the rows go when the window
+// closes.
+export function notRemovedRows(report, time, now, home) {
+    const {skipped, failed} = report;
+    if (skipped.length + failed.length === 0)
+        return [];
+    const row = outcome => item => ({
+        title: item.path ? tildePath(item.path, home) : item.name,
+        size: '',
+        band: null,
+        detail: `${outcome}: ${item.why}`,
+    });
+    return [
+        {
+            header: 'Not removed',
+            note: details(formatClock(time, now), failed.length > 0 ? `${failed.length} failed` : null,
+                skipped.length > 0 ? `${skipped.length} skipped` : null),
+        },
+        ...failed.map(row('Failed')),
+        ...skipped.map(row('Skipped')),
+    ];
 }
 
 // The approval of one entry of the removal list. `command` gets the pending
