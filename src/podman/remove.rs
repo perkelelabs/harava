@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use super::PodmanError;
 use super::inventory::{inspect_volume, list_images, local_info, podman};
+use super::keep;
 use crate::fsops::{self, MountTable, Removal, RemoveOptions};
 use crate::model::{Action, PlanEntry};
 use crate::run::Runner;
@@ -21,11 +22,13 @@ const REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Runs the podman action of a plan entry. Returns the bytes that the entry
 /// shows: podman does not tell how much a removal freed. In a dry run, the
-/// unshare remover does its path checks, and no command runs.
+/// unshare remover does its path checks, and no command runs. `keep_images`
+/// is the value of the config now.
 pub fn execute(
     runner: &Runner,
     mounts: &MountTable,
     entry: &PlanEntry,
+    keep_images: &[String],
     dry_run: bool,
 ) -> Result<u64, PodmanError> {
     match &entry.action {
@@ -33,7 +36,7 @@ pub fn execute(
             id,
             names,
             repo_digests,
-        } => remove_image(runner, id, names, repo_digests, dry_run)?,
+        } => remove_image(runner, id, names, repo_digests, keep_images, dry_run)?,
         Action::PodmanContainerRm { id } => remove_container(runner, id, dry_run)?,
         Action::PodmanVolumeRm { name, created } => remove_volume(runner, name, created, dry_run)?,
         Action::PodmanUnshareRm { path, root } => {
@@ -52,13 +55,15 @@ pub fn execute(
 /// Podman refuses to remove an image with more than one name by its ID
 /// without `--force`. For such an image, harava gives all names: each name
 /// removes one name, and the last one removes the image. Thus harava first
-/// makes sure that no container uses the image. A dry run does the same
-/// checks, and removes nothing.
+/// makes sure that no container uses the image. An image that `keep_images`
+/// keeps now, by its names or its ID now, is not removed. A dry run does the
+/// same checks, and removes nothing.
 pub fn remove_image(
     runner: &Runner,
     id: &str,
     names: &[String],
     repo_digests: &[String],
+    keep_images: &[String],
     dry_run: bool,
 ) -> Result<(), PodmanError> {
     let refuse = |reason: String| PodmanError::Refused {
@@ -71,6 +76,11 @@ pub fn remove_image(
         .iter()
         .find(|image| image.id == id)
         .ok_or_else(|| refuse("podman has no image with this ID".into()))?;
+    if let Some(value) = keep::keeping_value(keep_images, image) {
+        return Err(refuse(format!(
+            "keep_images of the config keeps it: {value}"
+        )));
+    }
     if !same_items(&image.names, names) {
         return Err(refuse(format!(
             "its names changed after the plan: now {:?}, before {names:?}",
@@ -386,6 +396,7 @@ mod tests {
                 &podman.runner(),
                 &MountTable::default(),
                 &entry(action),
+                &[],
                 true,
             );
             assert_eq!(bytes.unwrap(), 1234);
@@ -415,6 +426,7 @@ mod tests {
             &podman.runner(),
             &MountTable::default(),
             &entry(action),
+            &[],
             false,
         );
         assert_eq!(bytes.unwrap(), 1234);
@@ -447,6 +459,7 @@ mod tests {
                 &podman.runner(),
                 &MountTable::default(),
                 &entry(action.clone()),
+                &[],
                 dry_run,
             );
             let error = result.unwrap_err();
@@ -466,6 +479,7 @@ mod tests {
             &podman.runner(),
             &MountTable::default(),
             &entry(action),
+            &[],
             false,
         );
         assert!(result.is_err());
@@ -546,7 +560,7 @@ mod tests {
             .ok(&format!("image rm -- {id}"));
         let names = ["docker.io/library/alpine:3.20".to_owned()];
         let digests = [format!("docker.io/library/alpine@sha256:{}", fake::id('f'))];
-        remove_image(&podman.runner(), &id, &names, &digests, false).unwrap();
+        remove_image(&podman.runner(), &id, &names, &digests, &[], false).unwrap();
         assert_eq!(
             podman.log()[1..],
             [
@@ -572,6 +586,7 @@ mod tests {
             &podman.runner(),
             &MountTable::default(),
             &entry(planned(&image)),
+            &[],
             false,
         )
         .unwrap();
@@ -593,6 +608,7 @@ mod tests {
                 &podman.runner(),
                 &MountTable::default(),
                 &entry(action),
+                &[],
                 false,
             )
             .unwrap_err();
@@ -645,6 +661,7 @@ mod tests {
                     &podman.runner(),
                     &MountTable::default(),
                     &entry(action.clone()),
+                    &[],
                     dry_run,
                 );
                 let error = result.expect_err(&format!("{action:?}"));
@@ -652,6 +669,38 @@ mod tests {
                 assert!(error.to_string().contains("changed"), "{error}");
                 let log = podman.log();
                 assert!(log.iter().all(|line| !line.contains(" rm ")), "{log:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_image_that_the_config_keeps_now_is_not_removed_also_in_a_dry_run() {
+        let id = fake::id('a');
+        let fedora = fake::image(&id, &["registry.fedoraproject.org/fedora:44"], 0);
+        let dangling = fake::dangling_image(&id);
+        let cases = [
+            (fedora.clone(), "fedora:44".to_owned()),
+            (fedora, "fedora".to_owned()),
+            (dangling.clone(), format!("sha256:{id}")),
+            (dangling, id[..12].to_owned()),
+        ];
+        for (image, value) in cases {
+            for dry_run in [false, true] {
+                let podman = FakePodman::local()
+                    .json("image ls --format json", json!([image]))
+                    .ok("image rm -- *");
+                let error = execute(
+                    &podman.runner(),
+                    &MountTable::default(),
+                    &entry(planned(&image)),
+                    std::slice::from_ref(&value),
+                    dry_run,
+                )
+                .expect_err(&value);
+                assert!(matches!(error, PodmanError::Refused { .. }), "{error}");
+                assert!(error.to_string().contains("keep_images"), "{error}");
+                let log = podman.log();
+                assert!(log.iter().all(|line| reads_only(line)), "{log:?}");
             }
         }
     }
@@ -665,6 +714,7 @@ mod tests {
             &podman.runner(),
             &MountTable::default(),
             &entry(planned(&image)),
+            &[],
             true,
         );
         assert_eq!(bytes.unwrap(), 1234);
@@ -681,6 +731,7 @@ mod tests {
             &podman.runner(),
             &MountTable::default(),
             &entry(Action::GoCleanCache),
+            &[],
             false,
         )
         .unwrap_err();

@@ -8,6 +8,7 @@ use std::io;
 use jiff::Timestamp;
 
 use super::inventory::{Container, Image, Inventory, MountKind, Volume};
+use super::keep;
 use crate::config::{Config, VolumeMode};
 use crate::fsops::{self, DirVisit, MountTable, Visit};
 use crate::model::{
@@ -137,11 +138,12 @@ impl Findings {
 }
 
 /// A dangling image, or an unused image with a registry digest, is
-/// removed when it is old enough. A local-only image is a suggestion.
+/// removed when it is old enough. A local-only image is a suggestion. An
+/// image that `keep_images` of the config keeps is neither.
 fn judge_image(image: &Image, inventory: &Inventory, age: Age, rules: &Rules<'_>) -> Verdict {
     let in_use =
         image.containers > 0 || inventory.containers.iter().any(|c| c.image_id == image.id);
-    if in_use {
+    if in_use || keep::keeping_value(&rules.config.keep_images, image).is_some() {
         return Verdict::Keep;
     }
     let ages = &rules.config.age_days;
@@ -748,6 +750,36 @@ mod tests {
         assert!(findings.entries.is_empty());
         assert_eq!(suggestions(&findings), [(ALPINE, Reason::AgeUnknown)]);
         assert_eq!(findings.suggestions[0].age_days, None);
+    }
+
+    #[test]
+    fn a_kept_image_gives_no_entry_and_no_suggestion() {
+        let mut world = World::new();
+        let dangling = world.dangling_image('a');
+        world.image('b', &[ALPINE]);
+        world.image('c', &[LOCAL]);
+        let unknown_age = world.image('d', &["registry.fedoraproject.org/fedora:44"]);
+        fs::remove_dir(world.inventory.image_records.join(unknown_age)).unwrap();
+        assert_eq!(world.classify(later(30)).entries.len(), 2);
+        assert_eq!(world.classify(later(30)).suggestions.len(), 2);
+
+        world.config.keep_images = vec![
+            format!("sha256:{dangling}"),
+            "alpine".into(),
+            "myapp:dev".into(),
+            "fedora:44".into(),
+        ];
+        assert!(nothing(&world.classify(later(30))));
+    }
+
+    #[test]
+    fn a_dangling_image_is_kept_by_a_prefix_of_its_id_of_12_characters() {
+        let mut world = World::new();
+        let dangling = world.dangling_image('a');
+        world.config.keep_images = vec![dangling[..11].to_owned()];
+        assert_eq!(world.classify(later(7)).entries.len(), 1);
+        world.config.keep_images = vec![dangling[..12].to_owned()];
+        assert!(nothing(&world.classify(later(7))));
     }
 
     #[test]

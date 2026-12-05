@@ -21,6 +21,7 @@ harava removes Podman images, containers and volumes, and the Go build cache, on
 | Image | Result |
 |---|---|
 | A container uses it. | Kept. |
+| A value of `keep_images` in the config matches it (see "Kept images"). | Kept. |
 | Dangling: Podman marks it as dangling. It has no name, and no image is made from it. An image with no name that has child images is not dangling. | Removed automatically when it is older than `age_days.image` (7 days). |
 | No container uses it, and it has a registry digest. | Removed automatically when it is older than `age_days.pullable_image` (14 days). Podman can pull it again. |
 | It has only local digests (`localhost/...`). | A suggestion when it is older than `age_days.suggestion` (7 days). |
@@ -33,6 +34,22 @@ harava removes Podman images, containers and volumes, and the Go build cache, on
 - The removal is `podman image rm -- <id>`. Podman refuses to remove an image with more than one name by its ID without `--force`. For such an image, harava gives all its names to `podman image rm`: each name removes one name, and the last name removes the image.
 - Podman refuses to remove an image that a container uses. But for an image with more than one name, Podman removes each name before it checks for containers. harava reads the containers of the image with `podman image ls` just before the removal. When a container starts between this check and the removal, Podman keeps the image, but only with its last name: the other names are gone. The image and the container stay.
 - The size is the size that Podman shows. It includes the layers that other images share, thus a removal can free less.
+
+### Kept images
+
+`keep_images` in the config is a list of image names and image IDs. harava does not remove or suggest an image that a value matches, also when no container uses it. Use it for an image that you want to keep, for example `fedora:44`. An image has no path, thus `exceptions` and standing rules cannot keep it.
+
+A value matches when one of these conditions is true:
+
+- The value is equal to a name of the image in `podman image ls`, for example `registry.fedoraproject.org/fedora:44`.
+- The value has no registry part, and it is equal to a name without its registry. Thus `fedora:44` matches `registry.fedoraproject.org/fedora:44` and `docker.io/library/fedora:44`. For `docker.io`, `library/` can also be left out: `fedora:44`, `library/fedora:44` and `docker.io/fedora:44` match `docker.io/library/fedora:44`.
+- The value has no tag, and it is equal to the repository of a name. Thus `fedora` matches all tags of `fedora`.
+- The value is `sha256:<hex>` or `<hex>`, with 12 or more hex characters, and the image ID starts with the hex characters. This is how you keep a dangling image, which has no name.
+
+A value has a registry part when it has a `/`, and the part before the first `/` has a `.` or a `:`, or is `localhost`. This is the rule of Podman. A value is not a glob: `*` matches only `*`.
+
+- A name rule follows the name, not the image. When a new pull moves `fedora:44` to a new image, harava keeps the new image. When the old image has no other name, it is dangling now: harava does not keep it, and the dangling rule applies to it. To keep an image after a new pull, keep its ID.
+- `approve` and `remove` examine the config again. Before the removal of an image, and in its dry run, harava reads the image again with `podman image ls`. It does not remove the image when a value of `keep_images` now matches its names or its ID.
 
 ## Containers
 

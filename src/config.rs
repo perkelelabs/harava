@@ -34,6 +34,9 @@ pub struct Config {
     pub target_free_percent: u8,
     /// Glob patterns of paths to keep always, for example `~/tmp/data-*`.
     pub exceptions: Vec<String>,
+    /// Container images to keep always: an image name, for example
+    /// `fedora:44`, or an image ID. See docs/containers.md.
+    pub keep_images: Vec<String>,
     pub standing_rules: Vec<StandingRule>,
     pub volume_classes: VolumeClasses,
     pub gh_accounts: Vec<GhAccount>,
@@ -53,6 +56,7 @@ impl Default for Config {
             go_cache_limit: ByteSize(15 << 30),
             target_free_percent: 15,
             exceptions: Vec::new(),
+            keep_images: Vec::new(),
             standing_rules: Vec::new(),
             volume_classes: VolumeClasses::default(),
             gh_accounts: Vec::new(),
@@ -370,6 +374,13 @@ impl Config {
             );
             globset::Glob::new(pattern)
                 .with_context(|| format!("exception {pattern:?} is not a valid glob"))?;
+        }
+        for value in &self.keep_images {
+            ensure!(
+                !value.is_empty() && !value.contains(char::is_whitespace),
+                "keep_images value {value:?} must be an image name or an image ID, \
+                 with no whitespace"
+            );
         }
         for account in &self.gh_accounts {
             globset::Glob::new(&account.remote)
@@ -832,6 +843,27 @@ mod tests {
         }
         let value = r#"["~/tmp/data-*", "/srv/keep/**"]"#;
         config.with_value("exceptions", value, &paths).unwrap();
+    }
+
+    #[test]
+    fn kept_images_are_set_like_exceptions_and_need_a_value_with_no_whitespace() {
+        let (_dir, paths) = home();
+        let config = Config::default();
+        assert!(config.keep_images.is_empty());
+        let value = r#"["fedora:44", "sha256:0123456789ab"]"#;
+        let changed = config.with_value("keep_images", value, &paths).unwrap();
+        assert_eq!(changed.keep_images, ["fedora:44", "sha256:0123456789ab"]);
+        assert_eq!(
+            changed.get("keep_images").unwrap(),
+            serde_json::json!(["fedora:44", "sha256:0123456789ab"])
+        );
+        for bad in ["", " fedora:44", "fedora: 44", "fedora:44\n", "fedora\t44"] {
+            let value = format!(r#"["{bad}"]"#);
+            let error = config
+                .with_value("keep_images", &value, &paths)
+                .expect_err(bad);
+            assert!(error.to_string().contains("keep_images"), "{error:#}");
+        }
     }
 
     #[test]

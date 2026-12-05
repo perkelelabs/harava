@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use crate::run::RunError;
 
 mod inventory;
+mod keep;
 mod remove;
 mod rules;
 

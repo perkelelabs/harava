@@ -831,7 +831,7 @@ impl<'a> Engine<'a> {
             | Action::PodmanContainerRm { .. }
             | Action::PodmanVolumeRm { .. }
             | Action::PodmanUnshareRm { .. } => {
-                match podman::execute(runner, mounts, entry, dry_run) {
+                match podman::execute(runner, mounts, entry, &self.config.keep_images, dry_run) {
                     Ok(bytes) => Outcome::Removed { bytes, note: None },
                     Err(error) => Outcome::Failed(error.to_string()),
                 }
