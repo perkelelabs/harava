@@ -14,8 +14,8 @@ import {details, formatAgo, formatBytes, plural, tildePath} from '../format.js';
 import {isCancelled, runHarava, runHaravaJson} from '../harava.js';
 import {timerState} from '../timer.js';
 import {
-    approveOne, decide, historyRows, itemIds, itemNames, notRemovedRows, removalList, removalQuestion,
-    removalResult,
+    approveGroup, approveOne, decide, historyRows, itemIds, itemNames, listRows, notRemovedRows, removalList,
+    removalQuestion, removalResult,
 } from './decide.js';
 import {ask, askRemoval} from './dialogs.js';
 import {RowList, hbox, label, plainRow, planRow, sizeCss, suggestionRow, usageRow, vbox} from './rows.js';
@@ -263,10 +263,33 @@ export class HaravaWindow {
     }
 
     _listPage() {
+        // The keys of the open groups stay when the window reads the list
+        // again. `shown` is the list that the page shows.
+        const openGroups = new Set();
+        let shown = null;
         const view = new ListPage(row => planRow(row, {
             remove: item => this._removeListed(item),
             open: item => this._showInFileManager(item.path, true),
+            removeGroup: group => this._removeGroup(group),
+            openGroup: group => this._showInFileManager(group.directory, false),
+            toggle: group => {
+                if (!openGroups.delete(group.key))
+                    openGroups.add(group.key);
+                showList(shown);
+            },
         }));
+        const showList = pending => {
+            shown = pending;
+            // plan_id is null when there is no plan.
+            if (pending.plan_id === null || pending.count === 0) {
+                view.showText('object-select-symbolic', 'The removal list is empty',
+                    '"Scan now" in the menu makes the list. The scan removes nothing.');
+                return;
+            }
+            const {summary, detail, canApprove} = removalList(pending, new Date());
+            view.actions.visible = canApprove;
+            view.showRows(summary, detail, listRows(pending, openGroups));
+        };
         const removeAll = new Gtk.Button({label: 'Remove all…', css_classes: ['destructive-action']});
         removeAll.connect('clicked', () => this._removeList());
         view.actions.append(removeAll);
@@ -281,17 +304,7 @@ export class HaravaWindow {
                 ]);
                 return {pending, status};
             },
-            show: ({pending}) => {
-                // plan_id is null when there is no plan.
-                if (pending.plan_id === null || pending.count === 0) {
-                    view.showText('object-select-symbolic', 'The removal list is empty',
-                        '"Scan now" in the menu makes the list. The scan removes nothing.');
-                    return;
-                }
-                const {summary, detail, canApprove} = removalList(pending, new Date());
-                view.actions.visible = canApprove;
-                view.showRows(summary, detail, pending.entries.map(entry => ({entry, canApprove})));
-            },
+            show: ({pending}) => showList(pending),
         };
     }
 
@@ -381,6 +394,13 @@ export class HaravaWindow {
     // click counts also when the window closes after it.
     async _removeListed(entry) {
         const {question, command} = approveOne(entry, HOME);
+        if (await ask(this.window, question) !== null)
+            await this._remove(async () => command(await runHaravaJson(['pending', '--json'], null)), true);
+    }
+
+    // Removes the members of a group row that the window showed.
+    async _removeGroup(group) {
+        const {question, command} = approveGroup(group, HOME);
         if (await ask(this.window, question) !== null)
             await this._remove(async () => command(await runHaravaJson(['pending', '--json'], null)), true);
     }

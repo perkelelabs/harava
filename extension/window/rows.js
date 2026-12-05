@@ -7,7 +7,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import {classLabel, details, formatAgeDays, formatBytes, sizeBand, tildePath} from '../format.js';
-import {mergeRows} from './decide.js';
+import {GROUP_MAX_BYTES, mergeRows} from './decide.js';
 
 const HOME = GLib.get_home_dir();
 // The hints of the members that a group row shows, at most.
@@ -188,13 +188,48 @@ export function plainPlanRow(entry) {
     return listRow(planTexts(entry), formatBytes(entry.bytes));
 }
 
-// An entry of the removal list. `on` has: remove, open. A list with no plan
-// ID has no removal.
-export function planRow({entry, canApprove}, on) {
-    return listRow(planTexts(entry), formatBytes(entry.bytes), [buttonColumns([
+// A row of the removal list (listRows): an entry, or a group of small
+// entries with an arrow that shows its members. `on` has: remove, open,
+// removeGroup, openGroup, toggle. A list with no plan ID has no removal.
+export function planRow(row, on) {
+    return row.group ? planGroupRow(row, on) : planEntryRow(row, on);
+}
+
+// The arrow of a group row, or an empty place of the same width in the other
+// rows, so that the buttons have the same place in each row.
+const ARROW_WIDTH = 40;
+
+// A member of an open group is indented.
+function planEntryRow({entry, canApprove, member}, on) {
+    const widget = listRow(planTexts(entry), formatBytes(entry.bytes), [buttonColumns([
         canApprove ? rowButton('Remove…', () => on.remove(entry), ['error']) : null,
         entry.path !== null ? rowButton('Open', () => on.open(entry)) : null,
-    ])], sizeBand(entry.bytes));
+    ]), new Gtk.Box({width_request: ARROW_WIDTH})], sizeBand(entry.bytes));
+    if (member)
+        widget.margin_start = 36;
+    return widget;
+}
+
+function planGroupRow({group, canApprove, open}, on) {
+    const [first] = group.entries;
+    const texts = [
+        label(`${group.count} items in ${tildePath(group.directory, HOME)}`, ['heading'],
+            {ellipsize: Pango.EllipsizeMode.MIDDLE}),
+        label(details(classLabel(first.class), first.reason_text,
+            `each smaller than ${formatBytes(GROUP_MAX_BYTES)}`), ['caption', 'dim-label']),
+    ];
+    const arrow = new Gtk.Button({
+        icon_name: open ? 'pan-down-symbolic' : 'pan-end-symbolic',
+        tooltip_text: open ? 'Hide the items' : 'Show the items',
+        css_classes: ['flat'],
+        width_request: ARROW_WIDTH,
+        valign: Gtk.Align.CENTER,
+    });
+    arrow.connect('clicked', () => on.toggle(group));
+    return listRow(texts, formatBytes(group.bytes), [buttonColumns([
+        canApprove ? rowButton('Remove…', () => on.removeGroup(group), ['error']) : null,
+        rowButton('Open', () => on.openGroup(group)),
+    ]), arrow], sizeBand(group.bytes));
 }
 
 // {title, size, detail}, or {header, note} for the header of a group.

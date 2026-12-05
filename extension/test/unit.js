@@ -10,8 +10,9 @@ import {
     suggestedItems, targetBytes, tildePath,
 } from '../format.js';
 import {
-    approveOne, automaticText, decide, historyRows, itemIds, mergeRows, notRemovedRows, removalGroups, removalList,
-    removalQuestion, removalResult,
+    GROUP_MAX_BYTES, GROUP_MIN_COUNT, approveGroup, approveOne, automaticText, decide, historyRows, itemIds, listRows,
+    mergeRows, notRemovedRows, removalGroups, removalList, removalQuestion,
+    removalResult,
 } from '../window/decide.js';
 
 let failures = 0;
@@ -365,6 +366,79 @@ check('an entry that is gone is refused', refused({...pending, entries: [goCache
 check('an entry of a plan with no ID is refused', refused({...pending, plan_id: undefined}), changed);
 check('an entry with no plan is refused', refused({...pending, plan_id: null, entries: []}), changed);
 
+
+// One row for many small items of one directory.
+const small = (id, {directory = '/home/user/tmp', bytes = 20000, itemClass = 'temporary', reason = 'temp_name'} = {}) =>
+    ({...listed(id, bytes, itemClass, reason, 'name of a temporary-file program'), path: `${directory}/${id}`});
+const many = (count, prefix, options = {}) =>
+    Array.from({length: count}, (_, i) => small(`${prefix}${i}`, {...options, bytes: (options.bytes ?? 20000) + i}));
+const planOf = entries => ({...four, entries});
+const shape = rows => rows.map(row => row.group ? `group ${row.group.count}` : row.entry.id);
+const closed = new Set();
+const [groupOfTen] = listRows(planOf(many(10, 'n')), closed);
+check('10 small entries make one group row', shape([groupOfTen]), ['group 10']);
+check('the group row', [groupOfTen.group.key, groupOfTen.group.directory, groupOfTen.group.bytes, groupOfTen.open,
+    groupOfTen.canApprove], [JSON.stringify(['/home/user/tmp', 'temporary', 'temp_name']), '/home/user/tmp',
+    200045, false, true]);
+check('the constants', [GROUP_MIN_COUNT, GROUP_MAX_BYTES], [10, 100e6]);
+check('9 small entries make no group', shape(listRows(planOf(many(9, 'n')), closed)).length, 9);
+check('9 single rows are not members', listRows(planOf(many(9, 'n')), closed).every(row => row.member === false), true);
+const large = small('large', {bytes: 100e6});
+check('an entry of 100 MB stays out of the group', shape(listRows(planOf([...many(10, 'n'), large]), closed)),
+    ['large', 'group 10']);
+check('9 small entries and one of 100 MB make no group',
+    shape(listRows(planOf([...many(9, 'n'), large]), closed)).filter(text => text.startsWith('group')), []);
+check('a different directory makes a different group',
+    shape(listRows(planOf([...many(10, 'a'), ...many(10, 'b', {directory: '/home/user/other', bytes: 30000})]),
+        closed)), ['group 10', 'group 10']);
+check('a different class makes a different group', listRows(planOf([...many(10, 'a'),
+    ...many(10, 'b', {itemClass: 'build_output', bytes: 30000})]), closed).map(row => row.group.key), [
+    JSON.stringify(['/home/user/tmp', 'build_output', 'temp_name']),
+    JSON.stringify(['/home/user/tmp', 'temporary', 'temp_name']),
+]);
+check('a different reason makes a different group', listRows(planOf([...many(10, 'a'),
+    ...many(10, 'b', {reason: 'cachedir_tag', bytes: 10})]), closed).map(row => row.group.count), [10, 10]);
+check('an entry with no path is never in a group',
+    shape(listRows(planOf(Array.from({length: 12}, (_, i) => listed(`p${i}`, 1000, 'container_image',
+        'dangling_image', 'dangling image'))), closed)).length, 12);
+const ordered = listRows(planOf([small('mid', {bytes: 150e6}), ...many(10, 'n'), small('top', {bytes: 5e9}),
+    small('low', {bytes: 100, directory: '/home/user/other'})]), closed);
+check('the rows by size, a group at the place of its sum', shape(ordered), ['top', 'mid', 'group 10', 'low']);
+const opened = listRows(planOf([small('top', {bytes: 5e9}), ...many(10, 'n')]),
+    new Set([groupOfTen.group.key]));
+check('an open group gives its members after its row, the largest first', [opened[1].open,
+    ...opened.slice(2).map(row => [row.entry.id, row.member])].flat(2), [true,
+    ...Array.from({length: 10}, (_, i) => [`n${9 - i}`, true])].flat());
+check('a group of a list with no ID has no approval',
+    listRows({...planOf(many(10, 'n')), plan_id: undefined}, closed)[0].canApprove, false);
+
+// The removal of a group row.
+const groupRow = listRows(planOf([...many(12, 'g'), small('top', {bytes: 5e9})]), closed)
+    .find(row => row.group).group;
+const removeGroupRow = approveGroup(groupRow, '/home/user');
+check('the removal of a group asks', [removeGroupRow.question.title, labels(removeGroupRow.question),
+    removeGroupRow.question.rows.length, removeGroupRow.question.rows[0]], [
+    'Remove 12 items in ~/tmp, 240 kB?', ['Remove these 12'], 12,
+    {title: '~/tmp/g11', size: '20 kB', detail: 'name of a temporary-file program'},
+]);
+const groupPlan = planOf([small('top', {bytes: 5e9}), ...groupRow.entries]);
+const groupOnly = groupRow.entries.flatMap(entry => ['--only', entry.id]);
+check('the removal of a group: --only for exactly the shown members', removeGroupRow.command(groupPlan),
+    ['approve', '--plan', four.plan_id, ...groupOnly, '--json']);
+check('the removal of a group takes the plan ID of the time of the command',
+    removeGroupRow.command({...groupPlan, plan_id: 'newer'}), ['approve', '--plan', 'newer', ...groupOnly, '--json']);
+check('the removal of a group ignores new entries of the plan',
+    removeGroupRow.command({...groupPlan, entries: [...groupPlan.entries, small('new')]}).filter(word => word === 'new'),
+    []);
+const GROUP_CHANGED = 'An item changed after the window showed it, thus Harava removed nothing.';
+const refusedGroup = (group, plan) => thrown(() => approveGroup(group, '/home/user').command(plan));
+check('a member that changed is refused', refusedGroup(groupRow,
+    planOf(groupRow.entries.map((entry, i) => i === 3 ? {...entry, bytes: 1} : entry))), GROUP_CHANGED);
+check('a member that is gone is refused', refusedGroup(groupRow, planOf(groupRow.entries.slice(1))), GROUP_CHANGED);
+check('a plan with no ID is refused', refusedGroup(groupRow, {...groupPlan, plan_id: undefined}), GROUP_CHANGED);
+check('no plan is refused', refusedGroup(groupRow, {...groupPlan, plan_id: null, entries: []}), GROUP_CHANGED);
+check('a group with no members never gives a command with no --only',
+    refusedGroup({...groupRow, entries: [], count: 0}, groupPlan), GROUP_CHANGED);
 const dryRun = {...base, mode: 'dry-run', pending_count: 2, recent: base.recent.map(e => ({...e, dry_run: true}))};
 check('Show all of a dry run shows its list', showAllPage(dryRun), 'list');
 check('Show all with removals shows the history', showAllPage({...dryRun, recent: base.recent}), 'history');

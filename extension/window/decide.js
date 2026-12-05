@@ -254,6 +254,78 @@ export function approveOne(entry, home) {
     };
 }
 
+// A group row of the removal list has 10 or more entries of one directory,
+// class and reason, each smaller than 100 MB: the limit of the first size
+// color (sizeBand). A larger entry keeps its own row, so that the group
+// hides no large item.
+export const GROUP_MIN_COUNT = 10;
+export const GROUP_MAX_BYTES = 100e6;
+
+// The rows of the page with the removal list, the largest first. A group is
+// at the place of its sum. An open group (its key is in `openGroups`) has its
+// members after its row. Rows: {entry, canApprove, member} or {group: {key,
+// directory, entries, count, bytes}, canApprove, open}.
+export function listRows(pending, openGroups) {
+    const canApprove = typeof pending.plan_id === 'string';
+    const candidates = new Map();
+    for (const entry of pending.entries) {
+        if (entry.path === null || entry.bytes >= GROUP_MAX_BYTES)
+            continue;
+        const directory = GLib.path_get_dirname(entry.path);
+        const key = JSON.stringify([directory, entry.class, entry.reason]);
+        if (!candidates.has(key))
+            candidates.set(key, {key, directory, entries: []});
+        candidates.get(key).entries.push(entry);
+    }
+    const groups = [...candidates.values()].filter(group => group.entries.length >= GROUP_MIN_COUNT);
+    const grouped = new Set(groups.flatMap(group => group.entries));
+    // Each block is a single row, or a group row with its open members.
+    const blocks = pending.entries.filter(entry => !grouped.has(entry))
+        .map(entry => ({bytes: entry.bytes, rows: [{entry, canApprove, member: false}]}));
+    for (const {key, directory, entries} of groups) {
+        const members = [...entries].sort((a, b) => b.bytes - a.bytes);
+        const group = {
+            key, directory, entries: members, count: members.length,
+            bytes: members.reduce((sum, entry) => sum + entry.bytes, 0),
+        };
+        const open = openGroups.has(key);
+        blocks.push({bytes: group.bytes, rows: [
+            {group, canApprove, open},
+            ...open ? members.map(entry => ({entry, canApprove, member: true})) : [],
+        ]});
+    }
+    return blocks.sort((a, b) => b.bytes - a.bytes).flatMap(block => block.rows);
+}
+
+// The approval of the members of a group row, as approveOne: `command` gets
+// the pending plan at the time of the command. Each member must be in it as
+// the window showed it, and the command has `--only` for exactly these
+// members, never none: a command with no --only removes the full list.
+export function approveGroup(group, home) {
+    const place = tildePath(group.directory, home);
+    return {
+        question: {
+            title: `Remove ${group.count} items in ${place}, ${formatBytes(group.bytes)}?`,
+            body: 'The removal is final. Harava examines each item again and skips an item that ' +
+                'changed. The other items of the list and the mode stay as they are.',
+            rows: group.entries.map(entry => ({
+                title: tildePath(entry.path, home),
+                size: formatBytes(entry.bytes),
+                detail: details(entry.reason_text, entry.evidence),
+            })),
+            choices: [{label: `Remove these ${group.count}`, value: 'remove', destructive: true}],
+        },
+        command: pending => {
+            const listed = new Set((pending.entries ?? []).map(entry => JSON.stringify(entry)));
+            if (typeof pending.plan_id !== 'string' || group.entries.length === 0 ||
+                !group.entries.every(entry => listed.has(JSON.stringify(entry))))
+                throw new Error('An item changed after the window showed it, thus Harava removed nothing.');
+            return ['approve', '--plan', pending.plan_id, ...group.entries.flatMap(entry => ['--only', entry.id]),
+                '--json'];
+        },
+    };
+}
+
 // One header for each group of the history, then its entries.
 export function historyRows(entries, now, home) {
     return groupHistory(entries, now).flatMap(group => [

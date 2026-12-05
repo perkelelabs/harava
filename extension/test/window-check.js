@@ -21,7 +21,7 @@ if (GLib.getenv('HARAVA_SANDBOX') !== '1' || ARGV.length < 1 || ARGV.length > 2)
 }
 
 const {HaravaApplication} = await import(`file://${ARGV[0]}/window/app.js`);
-const {formatClock} = await import(`file://${ARGV[0]}/format.js`);
+const {formatBytes, formatClock} = await import(`file://${ARGV[0]}/format.js`);
 const FAKE = GLib.getenv('HARAVA_FAKE_STATE');
 const SHELL_FAKE = `${GLib.getenv('HARAVA_TEST_DIR')}/fake`;
 const QUIT = ARGV[1] === 'quit';
@@ -277,6 +277,23 @@ const LONG_LIST = [
     listed('v', 37700000, 'build_output', 'python_venv', 'Python virtual environment', '/home/user/src/app/.venv'),
     listed('k', 15300000, 'build_output', 'package_cache', 'package download cache', '/home/user/src/app/.npm'),
     listed('s', 1400000, 'build_output', 'cachedir_tag', 'has a CACHEDIR.TAG', '/home/user/src/app/.mypy_cache'),
+].sort((a, b) => b.bytes - a.bytes);
+
+function fixture(name) {
+    const file = Gio.File.new_for_uri(import.meta.url).get_parent().get_child('fixtures').get_child(name);
+    return JSON.parse(new TextDecoder().decode(file.load_contents(null)[1]));
+}
+
+// A removal list as on a real machine: many small items in ~/tmp, two large
+// items with the same directory, class and reason, and the entries of the
+// fixture.
+const SMALL_IDS = Array.from({length: 1100}, (_, i) => `s${String(i).padStart(4, '0')}`);
+const SMALL_LIST = [
+    ...fixture('pending.json').entries,
+    ...SMALL_IDS.map((id, i) => listed(id, 20000 + i * 10, 'temporary', 'temp_name',
+        'name of a temporary-file program', `/home/user/tmp/${id}`)),
+    ...['large-0', 'large-1'].map(id => listed(id, 5700000000, 'temporary', 'temp_name',
+        'name of a temporary-file program', `/home/user/tmp/${id}`)),
 ].sort((a, b) => b.bytes - a.bytes);
 
 function writeList(entries) {
@@ -791,6 +808,8 @@ async function runChecks(app) {
     writeFake('plan_id', 'null');
     await answer('Remove 2 items, 18 GB');
     await waitForCall(`approve --plan ${PLAN} --json`);
+    // The window reads the list again after the menu read the status.
+    await waitFor('the empty list', () => shows(root, 'The removal list is empty'));
     expect('a list that the timer cleared is refused', [
         shows(root, 'there is no pending plan: harava clean --dry-run makes one'),
         shows(root, 'The removal list is empty'),
@@ -965,6 +984,108 @@ async function runChecks(app) {
             buttons(root).some(widget => /^Remove/.test(buttonText(widget)))], [true, true, false]);
     }
     GLib.unlink(`${FAKE}/plan_id`);
+
+    // One row for many small items of one directory: 1100 small entries, two
+    // large entries in the same directory and the two entries of the
+    // fixture.
+    const GROUP_TITLE = '1100 items in /home/user/tmp';
+    const listView = () => current()._pages.get('list').view.list;
+    const groupArrow = () => find(row(root, GROUP_TITLE), 'the arrow of the group',
+        widget => widget instanceof Gtk.Button && /^pan-/.test(widget.icon_name ?? ''));
+    const SINGLES = ['/home/user/.cache/go-build', '/home/user/tmp/large-0', '/home/user/tmp/large-1',
+        '/home/user/tmp/tmpk2j4h1x9'];
+    root = await open('dry-run', 'list');
+    writeList(SMALL_LIST);
+    await current().reload();
+    await quiet();
+    expect('one group row and four single rows', [listView().length, rowNames(root)],
+        [5, [...SINGLES, GROUP_TITLE]]);
+    expect('the group row tells what it has', shows(row(root, GROUP_TITLE),
+        'temporary · name of a temporary-file program · each smaller than 100 MB'), true);
+    expect('the buttons of a group row', buttons(row(root, GROUP_TITLE)).map(buttonText), ['Remove…', 'Open']);
+    const buttonPlaces = names => {
+        const places = new Map();
+        for (const name of names) {
+            for (const widget of buttons(row(root, name))) {
+                const [, point] = widget.compute_point(root, new Graphene.Point({x: 0, y: 0}));
+                const text = buttonText(widget);
+                places.set(text, new Set([...places.get(text) ?? [], Math.round(point.x)]));
+            }
+        }
+        return [...places].map(([text, xs]) => [text, xs.size]);
+    };
+    expect('a button of the list has the same place in each row', buttonPlaces([...SINGLES, GROUP_TITLE]),
+        [['Remove…', 1], ['Open', 1]]);
+    // The messages of the earlier checks do not cover the rows.
+    current()._messages.forEach(toast => toast.dismiss());
+    await sleep(300);
+    await shot('list-group-closed');
+    groupArrow().emit('clicked');
+    await waitFor('the members of the group', () => listView().length === 1105);
+    await sleep(300);
+    expect('the arrow shows the members after the group row, the largest first', rowNames(root).slice(4, 7),
+        [GROUP_TITLE, '/home/user/tmp/s1099', '/home/user/tmp/s1098']);
+    expect('a member has its own buttons in the same places',
+        buttonPlaces([...SINGLES, GROUP_TITLE, '/home/user/tmp/s1099']), [['Remove…', 1], ['Open', 1]]);
+    await shot('list-group-open');
+    await current().reload();
+    await quiet();
+    expect('an open group stays open when the window reads the list again', listView().length, 1105);
+    groupArrow().emit('clicked');
+    await waitFor('the group closes', () => listView().length === 5);
+
+    click(row(root, GROUP_TITLE), 'Remove…');
+    await waitForDialog();
+    expect('the removal of a group asks', question(),
+        {title: 'Remove 1100 items in /home/user/tmp, 28 MB?', buttons: ['Cancel', 'Remove these 1100']});
+    await answer('Cancel');
+    await quiet();
+    expect('Cancel removes no group', actions(), []);
+    click(row(root, GROUP_TITLE), 'Remove…');
+    await waitForDialog();
+    writeFake('skipped', 's0001\ns0002\ns0003\ns0004');
+    writeFake('failed', 's0005\ns0006');
+    await answer('Remove these 1100');
+    await waitFor('the command of the group', () => actions().length === 1);
+    const words = actions()[0].split(' ');
+    expect('the removal of a group has --only for exactly the members', [words.slice(0, 3), words.at(-1),
+        words.filter(word => word === '--only').length, words.filter((_, i) => words[i - 1] === '--only').sort()],
+    [['approve', '--plan', LONG_PLAN], '--json', 1100, SMALL_IDS]);
+    expect('the removal of a group has no large entry', words.some(word => /^large-|^5b4a|^0d9c/.test(word)), false);
+    const notRemoved = new Set(['s0001', 's0002', 's0003', 's0004', 's0005', 's0006']);
+    const removedBytes = SMALL_LIST.filter(entry => SMALL_IDS.includes(entry.id) && !notRemoved.has(entry.id))
+        .reduce((sum, entry) => sum + entry.bytes, 0);
+    const groupResult = `Removed 1094 items, ${formatBytes(removedBytes)}. Skipped 4. Failed 2.\n${STAYS}`;
+    await waitFor('the result of the group', () => shows(root, groupResult));
+    await quiet();
+    expect('the rest of the list stays', rowNames(root), [...SINGLES, GROUP_TITLE]);
+    click(root, 'Show details');
+    await waitFor('the history', () => current()._stack.visible_child_name === 'history');
+    await waitFor('the items that the removal of the group did not remove', () => shows(root, 'Not removed'));
+    expect('the history tells why each member was not removed',
+        ['Failed: fake failure', 'Skipped: it changed after the plan'].map(text => shows(root, text)), [true, true]);
+
+    root = await open('dry-run', 'list');
+    writeList(SMALL_LIST.filter(entry => !SMALL_IDS.includes(entry.id) || notRemoved.has(entry.id)));
+    await current().reload();
+    await quiet();
+    expect('fewer than 10 small entries are single rows',
+        [listView().length, shows(root, /^\d+ items in /)], [10, false]);
+
+    writeList(SMALL_LIST);
+    await current().reload();
+    await quiet();
+    groupArrow().emit('clicked');
+    await waitFor('the members of the group', () => listView().length === 1105);
+    await sleep(300);
+    click(row(root, '/home/user/tmp/s1099'), 'Remove…');
+    await waitForDialog();
+    expect('the removal of one member asks', question().title, 'Remove /home/user/tmp/s1099, 31 kB?');
+    await answer('Remove this item');
+    await waitForCall(`approve --plan ${LONG_PLAN} --only s1099 --json`);
+    expect('the removal of one member has one --only', actions(), [`approve --plan ${LONG_PLAN} --only s1099 --json`]);
+    groupArrow().emit('clicked');
+    await waitFor('the group closes', () => listView().length === 5);
 
     // Where is the rest?
     root = await open('ok', 'usage');
