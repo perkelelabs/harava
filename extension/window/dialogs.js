@@ -186,6 +186,27 @@ export function askRemoval(parent, question) {
     });
 }
 
+// The question of keepImageQuestion(), with the value that "Keep" saves.
+// Gives true for "Keep", false for "Cancel" and Escape.
+export function askKeepImage(parent, question) {
+    const dialog = new Adw.AlertDialog({
+        heading: question.title,
+        body: question.body,
+        close_response: 'cancel',
+        default_response: 'cancel',
+    });
+    dialog.add_response('cancel', 'Cancel');
+    dialog.add_response('keep', 'Keep');
+    dialog.set_response_appearance('keep', Adw.ResponseAppearance.SUGGESTED);
+    dialog.extra_child = vbox(6, [
+        label('New value of Kept images', ['heading']),
+        label(question.value, ['monospace'], {...WRAPPED, wrap_mode: Pango.WrapMode.WORD_CHAR}),
+    ]);
+    return new Promise(resolve => {
+        dialog.choose(parent, null, (_dialog, result) => resolve(dialog.choose_finish(result) === 'keep'));
+    });
+}
+
 // The question of ruleQuestion(), with an editor for `value`: a number of
 // days or a size text. Gives the new value, 'settings' for "Open Settings"
 // when the question has no setting, or null for "Cancel" and Escape.

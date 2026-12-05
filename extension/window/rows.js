@@ -7,7 +7,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import {classLabel, details, formatAgeDays, formatBytes, sizeBand, tildePath} from '../format.js';
-import {GROUP_MAX_BYTES, mergeRows} from './decide.js';
+import {GROUP_MAX_BYTES, isImage, mergeRows} from './decide.js';
 
 const HOME = GLib.get_home_dir();
 // The hints of the members that a group row shows, at most.
@@ -190,8 +190,9 @@ export function plainPlanRow(entry) {
 
 // A row of the removal list (listRows): an entry, or a group of small
 // entries with an arrow that shows its members. `on` has: remove, open, rule,
-// removeGroup, openGroup, ruleGroup, toggle. A list with no plan ID has no
-// removal.
+// keepImage, removeGroup, openGroup, ruleGroup, toggle. A list with no plan
+// ID has no removal. An image has no path, thus "Keep…" is at the place of
+// "Open".
 export function planRow(row, on) {
     return row.group ? planGroupRow(row, on) : planEntryRow(row, on);
 }
@@ -204,7 +205,8 @@ const ARROW_WIDTH = 40;
 function planEntryRow({entry, canApprove, member}, on) {
     const widget = listRow(planTexts(entry), formatBytes(entry.bytes), [buttonColumns([
         canApprove ? rowButton('Remove…', () => on.remove(entry), ['error']) : null,
-        entry.path !== null ? rowButton('Open', () => on.open(entry)) : null,
+        entry.path !== null ? rowButton('Open', () => on.open(entry))
+            : isImage(entry) ? rowButton('Keep…', () => on.keepImage(entry)) : null,
         rowButton('Rule…', () => on.rule(entry)),
     ]), new Gtk.Box({width_request: ARROW_WIDTH})], sizeBand(entry.bytes));
     if (member)

@@ -11,8 +11,8 @@ import {
 } from '../format.js';
 import {
     GROUP_MAX_BYTES, GROUP_MIN_COUNT, approveGroup, approveOne, automaticText, decide, groupRuleEntry, historyRows,
-    itemIds, listRows, mergeRows, notRemovedRows, removalGroups, removalList, removalQuestion, removalResult,
-    ruleCommand, ruleQuestion,
+    itemIds, keepImageCommand, keepImageQuestion, listRows, mergeRows, notRemovedRows, removalGroups, removalList,
+    removalQuestion, removalResult, ruleCommand, ruleQuestion,
 } from '../window/decide.js';
 
 let failures = 0;
@@ -515,6 +515,46 @@ check('a size with no unit gives no command', thrown(() => ruleCommand(GO_SETTIN
     '"20" is not a size, for example 15G. Harava did not change the setting.');
 check('an empty size gives no command', thrown(() => ruleCommand(GO_SETTING, ' ', null)),
     '"" is not a size, for example 15G. Harava did not change the setting.');
+
+// "Keep…" of an image row of the removal list.
+const IMAGE_ID = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const image = (names, reason) => ({
+    ...listed('image', 620000000, 'container_image', reason, 'image'),
+    action: {type: 'podman_image_rm', id: IMAGE_ID, names, repo_digests: []},
+});
+const namedImage = image(['registry.fedoraproject.org/fedora:44', 'localhost/fedora:mine'], 'pullable_image');
+const danglingImage = image([], 'dangling_image');
+const SKIPS = 'but a removal skips this image.';
+check('the keep question of a named image', keepImageQuestion(namedImage), {
+    title: 'Keep registry.fedoraproject.org/fedora:44?',
+    body: 'Harava never removes or suggests this image. The rule follows the name: a new pull of the name ' +
+        'moves the rule to the new image. You can remove the rule on the page Exceptions of the settings.',
+    value: 'registry.fedoraproject.org/fedora:44',
+    added: 'Harava keeps registry.fedoraproject.org/fedora:44 now. ' +
+        `The list is from the scan before this change, ${SKIPS}`,
+    already: `Harava keeps registry.fedoraproject.org/fedora:44 already. The list is from an earlier scan, ${SKIPS}`,
+});
+check('the keep question of a dangling image saves the full ID', keepImageQuestion(danglingImage), {
+    title: 'Keep image 0123456789ab?',
+    body: 'Harava never removes or suggests this image. ' +
+        'You can remove the rule on the page Exceptions of the settings.',
+    value: IMAGE_ID,
+    added: `Harava keeps image 0123456789ab now. The list is from the scan before this change, ${SKIPS}`,
+    already: `Harava keeps image 0123456789ab already. The list is from an earlier scan, ${SKIPS}`,
+});
+check('an ID with sha256: has a short ID with no prefix',
+    keepImageQuestion({...danglingImage, action: {...danglingImage.action, id: `sha256:${IMAGE_ID}`}}).title,
+    'Keep image 0123456789ab?');
+check('only an image has a keep question', [goCache, temporary, {...namedImage, action: {type: 'podman_volume_rm',
+    name: 'myapp-cache', created: '2026-11-20T12:00:00Z'}}, {...namedImage, action: null}].map(keepImageQuestion),
+[null, null, null, null]);
+check('Keep adds the value to the kept images of the time of the command',
+    keepImageCommand('fedora:44', ['quay.io/example/tool']),
+    ['config', 'set', 'keep_images', '["quay.io/example/tool","fedora:44"]']);
+check('Keep with no kept images', keepImageCommand(IMAGE_ID, []),
+    ['config', 'set', 'keep_images', `["${IMAGE_ID}"]`]);
+check('a value that is in the kept images gives no command',
+    keepImageCommand('fedora:44', ['quay.io/example/tool', 'fedora:44']), null);
 const dryRun = {...base, mode: 'dry-run', pending_count: 2, recent: base.recent.map(e => ({...e, dry_run: true}))};
 check('Show all of a dry run shows its list', showAllPage(dryRun), 'list');
 check('Show all with removals shows the history', showAllPage({...dryRun, recent: base.recent}), 'history');

@@ -15,6 +15,7 @@
   "exceptions": ["~/tmp/data-*"],
   "gh_accounts": [],
   "go_cache_limit": "15G",
+  "keep_images": [],
   "mode": "dry-run",
   "roots": [
     {

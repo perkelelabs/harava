@@ -1210,6 +1210,79 @@ async function runChecks(app) {
     await waitForCall('config set age_days.temporary 3');
     expect('the message of a group row', shows(root, `Temporary file age limit is 3 days now. ${STALE}`), true);
 
+    // "Keep…" of an image row adds the image to keep_images.
+    const IMAGE_NAME = 'registry.fedoraproject.org/fedora:44';
+    const DANGLING_ID = 'c0de'.repeat(16);
+    const DANGLING_NAME = DANGLING_ID.slice(0, 12);
+    const image = (id, name, names, reason) => ({
+        ...listed(id, 620000000, 'container_image', reason, 'unused image'),
+        name,
+        action: {type: 'podman_image_rm', id, names, repo_digests: []},
+    });
+    const imageList = async () => {
+        root = await open('dry-run', 'list');
+        current()._messages.forEach(toast => toast.dismiss());
+        writeList([
+            ...fixture('pending.json').entries,
+            image('f00d'.repeat(16), IMAGE_NAME, [IMAGE_NAME], 'pullable_image'),
+            image(DANGLING_ID, DANGLING_NAME, [], 'dangling_image'),
+        ]);
+        await current().reload();
+        await quiet();
+    };
+    const keepSet = values => `config set keep_images ${JSON.stringify(values)}`;
+    await imageList();
+    expect('only an image row has Keep…', [IMAGE_NAME, DANGLING_NAME, '/home/user/tmp/tmpk2j4h1x9']
+        .map(name => buttons(row(root, name)).map(buttonText)),
+    [['Remove…', 'Keep…', 'Rule…'], ['Remove…', 'Keep…', 'Rule…'], ['Remove…', 'Open', 'Rule…']]);
+    click(row(root, IMAGE_NAME), 'Keep…');
+    await waitForDialog();
+    expect('Keep… asks, and shows the value', [question(), shows(dialog(), IMAGE_NAME)],
+        [{title: `Keep ${IMAGE_NAME}?`, buttons: ['Cancel', 'Keep']}, true]);
+    await shot('keep-image-question');
+    await answer('Cancel');
+    await activate(window());
+    click(row(root, IMAGE_NAME), 'Keep…');
+    await waitForDialog();
+    await pressKey('Escape');
+    await waitFor('Escape closes the question', () => !dialog());
+    await quiet();
+    expect('Cancel and Escape keep nothing', actions(), []);
+    click(row(root, IMAGE_NAME), 'Keep…');
+    await waitForDialog();
+    await answer('Keep');
+    await waitForCall(keepSet([IMAGE_NAME]));
+    expect('Keep adds the first name to the kept images of the config', actions(),
+        ['config get keep_images', keepSet([IMAGE_NAME])]);
+    expect('the message tells that the list is old', messages(), [`Harava keeps ${IMAGE_NAME} now. ` +
+        'The list is from the scan before this change, but a removal skips this image.']);
+    expect('the window reads the list again', calls().slice(calls().indexOf(keepSet([IMAGE_NAME])))
+        .includes('pending --json'), true);
+    writeFake('calls.log', '');
+    click(row(root, DANGLING_NAME), 'Keep…');
+    await waitForDialog();
+    await answer('Keep');
+    await waitForCall(keepSet([IMAGE_NAME, DANGLING_ID]));
+    expect('a dangling image saves its full ID', actions(), ['config get keep_images',
+        keepSet([IMAGE_NAME, DANGLING_ID])]);
+    writeFake('calls.log', '');
+    click(row(root, IMAGE_NAME), 'Keep…');
+    await waitForDialog();
+    await answer('Keep');
+    await waitFor('the message', () => messages().length > 0);
+    await quiet();
+    expect('a kept image gives no config set', [actions(), messages()], [['config get keep_images'],
+        [`Harava keeps ${IMAGE_NAME} already. The list is from an earlier scan, but a removal skips this image.`]]);
+
+    await imageList();
+    writeFake('busy', '');
+    click(row(root, IMAGE_NAME), 'Keep…');
+    await waitForDialog();
+    await answer('Keep');
+    await waitForCall(keepSet([IMAGE_NAME]));
+    expect('a refused keep shows the reason, and the message stays',
+        [messages(), current()._messages.map(toast => toast.timeout)], [['another harava run is active'], [0]]);
+
     // Scan again.
     root = await open('dry-run', 'list');
     expect('the list page has Scan again next to Remove all…',

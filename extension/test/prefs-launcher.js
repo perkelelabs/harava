@@ -190,8 +190,8 @@ async function runChecks(window) {
     expect('no harava version while harava fails',
         row(page(window, 'about'), 'Harava version').subtitle, 'unknown');
 
-    // The fake copied its fixture config at the first call. The pages show
-    // it with one kept image.
+    // The pages show the fixture config with one kept image, which the
+    // checks of "Kept images" remove.
     const fixtureConfig = JSON.parse(readFile('config.json'));
     fixtureConfig.keep_images = ['fedora:44'];
 

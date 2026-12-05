@@ -420,6 +420,40 @@ export function ruleCommand(setting, value, roots) {
     };
 }
 
+export function isImage(entry) {
+    return entry.action?.type === 'podman_image_rm';
+}
+
+// The question of "Keep…" of an image row of the removal list, or null for
+// an entry that is not an image. `value` goes to keep_images: the first
+// name of the image, or the full ID of a dangling image, which has no name.
+// A name rule follows the name to a new pull (docs/containers.md).
+export function keepImageQuestion(entry) {
+    if (!isImage(entry))
+        return null;
+    const {id, names} = entry.action;
+    const named = names.length > 0;
+    const image = named ? names[0] : `image ${id.replace(/^sha256:/, '').slice(0, 12)}`;
+    const skips = 'but a removal skips this image.';
+    return {
+        title: `Keep ${image}?`,
+        body: [
+            'Harava never removes or suggests this image.',
+            ...named ? ['The rule follows the name: a new pull of the name moves the rule to the new image.'] : [],
+            'You can remove the rule on the page Exceptions of the settings.',
+        ].join(' '),
+        value: named ? names[0] : id,
+        added: `Harava keeps ${image} now. The list is from the scan before this change, ${skips}`,
+        already: `Harava keeps ${image} already. The list is from an earlier scan, ${skips}`,
+    };
+}
+
+// The arguments of `harava config set` that add the value to `current`, the
+// kept images at the time of the command, or null when it is there already.
+export function keepImageCommand(value, current) {
+    return current.includes(value) ? null : ['config', 'set', 'keep_images', JSON.stringify([...current, value])];
+}
+
 // One header for each group of the history, then its entries.
 export function historyRows(entries, now, home) {
     return groupHistory(entries, now).flatMap(group => [

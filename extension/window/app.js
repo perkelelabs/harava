@@ -14,10 +14,10 @@ import {details, formatAgo, formatBytes, plural, tildePath} from '../format.js';
 import {isCancelled, runHarava, runHaravaConfig, runHaravaJson} from '../harava.js';
 import {timerState} from '../timer.js';
 import {
-    approveGroup, approveOne, decide, groupRuleEntry, historyRows, itemIds, itemNames, listRows, notRemovedRows,
-    removalList, removalQuestion, removalResult, ruleCommand, ruleQuestion,
+    approveGroup, approveOne, decide, groupRuleEntry, historyRows, itemIds, itemNames, keepImageCommand,
+    keepImageQuestion, listRows, notRemovedRows, removalList, removalQuestion, removalResult, ruleCommand, ruleQuestion,
 } from './decide.js';
-import {ask, askRemoval, askRule} from './dialogs.js';
+import {ask, askKeepImage, askRemoval, askRule} from './dialogs.js';
 import {RowList, hbox, label, plainRow, planRow, sizeCss, suggestionRow, usageRow, vbox} from './rows.js';
 
 export const APP_ID = 'pet.repo.harava';
@@ -273,6 +273,7 @@ export class HaravaWindow {
             remove: item => this._removeListed(item),
             open: item => this._showInFileManager(item.path, true),
             rule: item => this._askRule(item),
+            keepImage: item => this._keepImage(item),
             removeGroup: group => this._removeGroup(group),
             openGroup: group => this._showInFileManager(group.directory, false),
             ruleGroup: group => this._askRule(groupRuleEntry(group, HOME)),
@@ -455,6 +456,22 @@ export class HaravaWindow {
             const {args, message} = ruleCommand(setting, value, roots);
             await runHarava(args, null, this._app.terminate);
             return {text: message, stays: false};
+        });
+    }
+
+    // "Keep…" of an image row. The kept images come from the config at the
+    // time of the command, so that a change after the question stays.
+    async _keepImage(entry) {
+        const question = keepImageQuestion(entry);
+        if (!await askKeepImage(this.window, question))
+            return;
+        await this._run(async () => {
+            const current = await runHaravaConfig(['config', 'get', 'keep_images'], null);
+            const args = keepImageCommand(question.value, current);
+            if (args === null)
+                return {text: question.already, stays: false};
+            await runHarava(args, null, this._app.terminate);
+            return {text: question.added, stays: false};
         });
     }
 
