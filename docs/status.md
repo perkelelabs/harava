@@ -291,7 +291,7 @@ harava makes `setting` at each output, from the reason, the action and the confi
 |---|---|---|
 | `key` | string | `go_cache_limit`, `age_days.<name>`, or `build_output_age_days` for a field of a root. `harava config get` and `harava config set` use the key as it is. For a field of a root, they use `roots.<INDEX>.build_output_age_days`, where `<INDEX>` is the position of `root` in `roots` of the config, from 0. For a root, `config get` gives `null` when the root uses the default of its policy. |
 | `root` | string or null | The `path` of the root as the config has it, also when the root is a symbolic link. `null` when the key is not a field of a root. |
-| `kind` | string | `days` (an integer, 1 or more) or `size` (a text with `K`, `M`, `G` or `T`). |
+| `kind` | string | `days` (an integer, 1 or more) or `size` (a text with `K`, `M`, `G` or `T`). A field of a root can also be `null`: the default of the policy of the root. `config get` gives `null` for it, and `config set` writes it with the value `null`. The window shows `null` as 0, and saves 0 as `null`. |
 | `title` | string | The name in English, for example `Go build cache limit`. |
 
 | Reason | Key |
