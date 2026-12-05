@@ -12,10 +12,12 @@ pub fn keeping_value<'a>(keep_images: &'a [String], image: &Image) -> Option<&'a
 }
 
 /// `sha256:<hex>` or `<hex>`: the start of the ID, 12 hex characters or
-/// more, as the short ID of podman.
+/// more, as the short ID of podman. Podman writes the ID in lowercase.
 fn matches_id(value: &str, id: &str) -> bool {
     let hex = value.strip_prefix("sha256:").unwrap_or(value);
-    hex.len() >= 12 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) && id.starts_with(hex)
+    hex.len() >= 12
+        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && id.starts_with(&hex.to_ascii_lowercase())
 }
 
 /// Podman names are complete: `registry/path:tag`. A value with a registry
@@ -174,6 +176,8 @@ mod tests {
         assert!(keeps(&ID[..12], &["docker.io/library/fedora:44"]));
         assert!(!keeps(&ID[..11], &[]));
         assert!(!keeps(&format!("sha256:{}", &ID[..11]), &[]));
+        // Podman writes the ID in lowercase, a person can type it in uppercase.
+        assert!(keeps(&ID[..12].to_ascii_uppercase(), &[]));
         assert!(!keeps("123456789abc", &[]), "not the start of the ID");
         assert!(!keeps(&format!("{ID}0"), &[]));
     }

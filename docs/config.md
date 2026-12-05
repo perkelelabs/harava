@@ -27,7 +27,7 @@ The window with the lists also does not write the file. It changes one value at 
 | `roots` | `[{"path": "~/tmp", "policy": "all", "build_output_age_days": null}]` | The directories whose top-level items harava examines. See "Roots". |
 | `age_days` | see "Age limits" | Age limits in days. |
 | `unknown_size_limit` | `"100M"` | An unknown item of this size or more is a "large unknown" suggestion. |
-| `go_cache_limit` | `"15G"` | `go clean -cache` runs when the Go build cache is larger than this. |
+| `go_cache_limit` | `"15G"` | `go clean -cache` runs when the Go build cache is larger than this. The value must be more than 0. |
 | `target_free_percent` | `15` | The free space target, 1 to 90. It changes only what the user sees (ADR 0003). |
 | `exceptions` | `[]` | Glob patterns of paths to keep always, for example `~/tmp/data-*`. A pattern must be absolute or start with `~/`, because harava compares absolute paths: a relative pattern never matches. |
 | `keep_images` | `[]` | Container images to keep always: an image name, for example `fedora:44`, or an image ID, for example `sha256:<hex>` or 12 or more hex characters of the ID. A value with no tag keeps all tags. A value cannot be empty or have whitespace. See "Kept images" in [containers.md](containers.md). |

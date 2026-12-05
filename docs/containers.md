@@ -44,7 +44,7 @@ A value matches when one of these conditions is true:
 - The value is equal to a name of the image in `podman image ls`, for example `registry.fedoraproject.org/fedora:44`.
 - The value has no registry part, and it is equal to a name without its registry. Thus `fedora:44` matches `registry.fedoraproject.org/fedora:44` and `docker.io/library/fedora:44`. For `docker.io`, `library/` can also be left out: `fedora:44`, `library/fedora:44` and `docker.io/fedora:44` match `docker.io/library/fedora:44`.
 - The value has no tag, and it is equal to the repository of a name. Thus `fedora` matches all tags of `fedora`.
-- The value is `sha256:<hex>` or `<hex>`, with 12 or more hex characters, and the image ID starts with the hex characters. This is how you keep a dangling image, which has no name.
+- The value is `sha256:<hex>` or `<hex>`, with 12 or more hex characters, and the image ID starts with the hex characters. Upper case and lower case letters are the same. This is how you keep a dangling image, which has no name.
 
 A value has a registry part when it has a `/`, and the part before the first `/` has a `.` or a `:`, or is `localhost`. This is the rule of Podman. A value is not a glob: `*` matches only `*`.
 

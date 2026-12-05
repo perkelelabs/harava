@@ -362,6 +362,10 @@ impl Config {
         for (name, days) in self.age_days.all() {
             ensure!(days >= 1, "age_days.{name} must be 1 or more");
         }
+        ensure!(
+            self.go_cache_limit.0 > 0,
+            "go_cache_limit must be more than 0"
+        );
         for root in &self.roots {
             validate_root(root, paths)?;
         }
@@ -675,6 +679,8 @@ mod tests {
                 .with_value("age_days.temporary", "0", &paths)
                 .is_err()
         );
+        // With a limit of 0, harava cleans the Go build cache at each run.
+        assert!(config.with_value("go_cache_limit", "0G", &paths).is_err());
         assert!(config.with_value("no_such_key", "1", &paths).is_err());
         assert!(
             config
