@@ -1210,6 +1210,89 @@ fn approve_skips_a_go_build_cache_that_is_not_the_one_in_the_list() {
 }
 
 #[test]
+fn approve_skips_the_go_build_cache_after_its_limit_is_raised() {
+    let w = World::new();
+    w.run("harava clean --dry-run").unwrap();
+    let pending = w.pending();
+    assert_eq!(pending.entries.len(), 1, "{:#?}", pending.entries);
+    let plan_id = pending.plan_id.unwrap();
+
+    // The Go build cache is 64K: more than 4K, less than 1M.
+    w.run("harava config set go_cache_limit 1M").unwrap();
+    let report = run_json(&w, &format!("harava approve --plan {plan_id}"));
+    assert_eq!((report.removed_count, report.removed_bytes), (0, 0));
+    assert_eq!(
+        ids(&report.skipped),
+        [pending.entries[0].subject.id.as_str()]
+    );
+    assert!(
+        report.skipped[0]
+            .why
+            .contains("no longer larger than its limit"),
+        "{report:?}"
+    );
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert!(!w.log("go.log").contains("clean -cache"));
+    assert!(w.exists(".cache/go-build/README"));
+    assert_eq!(w.pending().plan_id, Some(plan_id));
+}
+
+#[test]
+fn approve_only_with_1000_ids_removes_exactly_these_trees() {
+    let w = World::new();
+    for n in 0..1010 {
+        w.file(&format!("tmp/tmp{n:08}/x"), b"x");
+    }
+    w.run("harava clean --dry-run").unwrap();
+    let pending = w.pending();
+    let plan_id = pending.plan_id.clone().unwrap();
+    let mut trees: Vec<&PlanEntry> = pending
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry.action, Action::RemoveTree { .. }))
+        .collect();
+    assert_eq!(trees.len(), 1010);
+    trees.sort_by_key(|entry| entry.subject.path.clone());
+    let (selected, others) = trees.split_at(1000);
+
+    let only: String = selected
+        .iter()
+        .map(|entry| format!(" --only {}", entry.subject.id))
+        .collect();
+    let report = run_json(&w, &format!("harava approve --plan {plan_id}{only}"));
+    assert_eq!(report.removed_count, 1000, "{report:?}");
+    assert!(report.skipped.is_empty(), "{report:?}");
+    assert!(report.failed.is_empty(), "{report:?}");
+    for entry in selected {
+        let path = entry.subject.path.as_ref().unwrap();
+        assert!(fs::symlink_metadata(path).is_err(), "{path:?} must go");
+    }
+    for entry in others {
+        let path = entry.subject.path.as_ref().unwrap();
+        assert!(path.join("x").exists(), "{path:?} must stay");
+    }
+    assert!(!w.log("go.log").contains("clean -cache"));
+
+    // The other entries stay in the plan: the 10 trees and the Go build cache.
+    let mut rest: Vec<String> = w
+        .pending()
+        .entries
+        .iter()
+        .map(|entry| entry.subject.id.to_string())
+        .collect();
+    let mut expected: Vec<String> = pending
+        .entries
+        .iter()
+        .filter(|entry| !selected.contains(entry))
+        .map(|entry| entry.subject.id.to_string())
+        .collect();
+    rest.sort();
+    expected.sort();
+    assert_eq!(rest.len(), 11);
+    assert_eq!(rest, expected);
+}
+
+#[test]
 fn remove_json_gives_the_rule_as_a_note() {
     let w = World::new();
     w.file("tmp/scratch-a/x", b"x")
