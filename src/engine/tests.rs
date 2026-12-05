@@ -24,7 +24,7 @@ use crate::fsops::MountTable;
 use crate::model::{DiskState, Mode, Reason, Subject, Trigger, UsageKind};
 use crate::paths::Paths;
 use crate::podman::fake::{self, FakePodman};
-use crate::report::{NotRemoved, PendingReport, RemovalReport, Status};
+use crate::report::{NotRemoved, PendingEntry, PendingReport, RemovalReport, Status};
 use crate::run::Runner;
 use crate::testutil::{exec_tempdir, git, which, write_script};
 
@@ -427,12 +427,12 @@ const STANDARD_FILES: [&str; 13] = [
 ];
 
 /// The place of each entry: the path below home, or the name.
-fn places(w: &World, entries: &[PlanEntry]) -> Vec<String> {
+fn places(w: &World, entries: &[PendingEntry]) -> Vec<String> {
     let mut places: Vec<String> = entries
         .iter()
-        .map(|entry| match &entry.subject.path {
+        .map(|pending| match &pending.entry.subject.path {
             Some(path) => w.ctx.paths.display(path),
-            None => entry.subject.name.clone(),
+            None => pending.entry.subject.name.clone(),
         })
         .collect();
     places.sort();
@@ -458,7 +458,8 @@ fn dry_run_clean_lists_the_plan_and_approve_removes_exactly_the_planned_items() 
     let image = pending
         .entries
         .iter()
-        .find(|entry| matches!(entry.action, Action::PodmanImageRm { .. }))
+        .find(|pending| matches!(pending.entry.action, Action::PodmanImageRm { .. }))
+        .map(|pending| &pending.entry)
         .expect("the dangling image is planned");
     let mut expected = vec![
         "~/.cache/go-build".to_owned(),
@@ -637,7 +638,7 @@ fn apply_mode_removes_the_automatic_items_unless_paused_or_locked() {
         w.pending()
             .entries
             .iter()
-            .any(|e| e.subject.name == "tmpzzzzzzzz")
+            .any(|e| e.entry.subject.name == "tmpzzzzzzzz")
     );
 }
 
@@ -885,7 +886,7 @@ fn the_real_go_build_cache_in_a_root_goes_only_through_go() {
     );
     let pending = w.pending();
     assert_eq!(pending.entries.len(), 1, "{:#?}", pending.entries);
-    assert_eq!(pending.entries[0].action, Action::GoCleanCache);
+    assert_eq!(pending.entries[0].entry.action, Action::GoCleanCache);
     let scan = state::load_last_scan(&w.ctx.paths).unwrap().unwrap();
     assert_eq!(scan.items().count(), 0, "{:#?}", scan.suggestions);
 }
@@ -958,9 +959,9 @@ fn plan_of_three(w: &World) -> impl Fn(&str) -> String {
         let entry = pending
             .entries
             .iter()
-            .find(|entry| entry.subject.path.as_ref().unwrap().ends_with(name))
+            .find(|e| e.entry.subject.path.as_ref().unwrap().ends_with(name))
             .unwrap();
-        entry.subject.id.to_string()
+        entry.entry.subject.id.to_string()
     }
 }
 
@@ -1110,7 +1111,7 @@ fn approve_json_lists_a_removal_that_failed_and_the_item_stays_in_the_list() {
     assert_eq!((report.removed_count, report.skipped.len()), (2, 0));
     let rest = w.pending();
     assert_eq!(rest.entries.len(), 1, "{:#?}", rest.entries);
-    let image = &rest.entries[0];
+    let image = &rest.entries[0].entry;
     assert!(matches!(image.action, Action::PodmanImageRm { .. }));
     assert_eq!(ids(&report.failed), [image.subject.id.as_str()]);
     assert_eq!(report.failed[0].path, None);
@@ -1223,7 +1224,7 @@ fn approve_skips_the_go_build_cache_after_its_limit_is_raised() {
     assert_eq!((report.removed_count, report.removed_bytes), (0, 0));
     assert_eq!(
         ids(&report.skipped),
-        [pending.entries[0].subject.id.as_str()]
+        [pending.entries[0].entry.subject.id.as_str()]
     );
     assert!(
         report.skipped[0]
@@ -1246,9 +1247,10 @@ fn approve_only_with_1000_ids_removes_exactly_these_trees() {
     w.run("harava clean --dry-run").unwrap();
     let pending = w.pending();
     let plan_id = pending.plan_id.clone().unwrap();
-    let mut trees: Vec<&PlanEntry> = pending
-        .entries
+    let entries: Vec<&PlanEntry> = pending.entries.iter().map(|e| &e.entry).collect();
+    let mut trees: Vec<&PlanEntry> = entries
         .iter()
+        .copied()
         .filter(|entry| matches!(entry.action, Action::RemoveTree { .. }))
         .collect();
     assert_eq!(trees.len(), 1010);
@@ -1278,10 +1280,9 @@ fn approve_only_with_1000_ids_removes_exactly_these_trees() {
         .pending()
         .entries
         .iter()
-        .map(|entry| entry.subject.id.to_string())
+        .map(|e| e.entry.subject.id.to_string())
         .collect();
-    let mut expected: Vec<String> = pending
-        .entries
+    let mut expected: Vec<String> = entries
         .iter()
         .filter(|entry| !selected.contains(entry))
         .map(|entry| entry.subject.id.to_string())
@@ -1290,6 +1291,98 @@ fn approve_only_with_1000_ids_removes_exactly_these_trees() {
     expected.sort();
     assert_eq!(rest.len(), 11);
     assert_eq!(rest, expected);
+}
+
+/// The key and the root of a setting.
+type KeyAndRoot = Option<(String, Option<String>)>;
+
+/// The place of each pending entry with the key and the root of its
+/// setting.
+fn settings(w: &World) -> Vec<(String, KeyAndRoot)> {
+    let mut rows: Vec<_> = w
+        .pending()
+        .entries
+        .into_iter()
+        .map(|pending| {
+            let place = places(w, std::slice::from_ref(&pending)).remove(0);
+            (place, pending.setting.map(|s| (s.key, s.root)))
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+#[test]
+fn pending_json_gives_the_setting_of_each_entry_and_the_plan_file_has_none() {
+    let mut w = World::new();
+    w.standard_tree();
+    w.run("harava clean --dry-run").unwrap();
+
+    let image = fake::id('d');
+    let image_name = w
+        .pending()
+        .entries
+        .iter()
+        .find(|e| matches!(&e.entry.action, Action::PodmanImageRm { id, .. } if *id == image))
+        .map(|e| e.entry.subject.name.clone())
+        .unwrap();
+    let key = |key: &str| Some((key.to_owned(), None));
+    let tmp_root = Some(("build_output_age_days".to_owned(), Some("~/tmp".to_owned())));
+    let mut expected = vec![
+        ("~/.cache/go-build".to_owned(), key("go_cache_limit")),
+        ("~/tmp/feature-x".to_owned(), None),
+        ("~/tmp/myapp/target".to_owned(), tmp_root.clone()),
+        ("~/tmp/tmpk2j4h1x9".to_owned(), key("age_days.temporary")),
+        ("~/tmp/tmplink0001".to_owned(), key("age_days.temporary")),
+        ("~/tmp/venv1".to_owned(), tmp_root.clone()),
+        ("~/tmp/webapp/node_modules".to_owned(), tmp_root),
+        (image_name, key("age_days.image")),
+    ];
+    expected.sort();
+    assert_eq!(settings(&w), expected);
+
+    // pending.json has no setting, and its plan ID is the hash of the
+    // stored entries, as before.
+    let text = fs::read_to_string(w.ctx.paths.pending_file()).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let stored = file["entries"].as_array().unwrap();
+    assert_eq!(stored.len(), 8);
+    assert!(stored.iter().all(|e| e.get("setting").is_none()), "{text}");
+    let plan = Plan {
+        created: serde_json::from_value(file["created"].clone()).unwrap(),
+        entries: serde_json::from_value(file["entries"].clone()).unwrap(),
+    };
+    assert_eq!(file["plan_id"], plan.id().as_str());
+    assert_eq!(w.pending().plan_id, Some(plan.id()));
+}
+
+#[test]
+fn a_root_that_is_a_symbolic_link_gives_the_root_path_of_the_config() {
+    let w = World::new();
+    w.write_config(
+        r#"{"roots": [{"path": "~/tmp", "policy": "all"},
+            {"path": "~/linked", "policy": "build-output", "build_output_age_days": 2}],
+            "go_cache_limit": "1M"}"#,
+    );
+    w.cargo_target("real/app/target")
+        .file("real/app/src/main.rs", b"fn main() {}");
+    symlink(w.path("real"), w.path("linked")).unwrap();
+    w.run("harava clean --dry-run").unwrap();
+    let pending = w.pending();
+    assert_eq!(pending.entries.len(), 1, "{:#?}", pending.entries);
+    let entry = &pending.entries[0];
+    // The action has the resolved path of the root, the setting the path
+    // of the config.
+    assert!(
+        matches!(&entry.entry.action, Action::RemoveTree { root, .. } if *root == w.path("real")),
+        "{:?}",
+        entry.entry.action
+    );
+    let setting = entry.setting.as_ref().unwrap();
+    assert_eq!(setting.key, "build_output_age_days");
+    assert_eq!(setting.root.as_deref(), Some("~/linked"));
+    let value = w.run("harava config get roots.1.build_output_age_days");
+    assert_eq!(value.unwrap().trim(), "2");
 }
 
 #[test]
@@ -1601,7 +1694,7 @@ fn unreadable_processes_make_the_worktree_and_podman_removals_suggestions() {
         "{output}"
     );
     let pending = w.pending();
-    let actions: Vec<&Action> = pending.entries.iter().map(|entry| &entry.action).collect();
+    let actions: Vec<&Action> = pending.entries.iter().map(|e| &e.entry.action).collect();
     assert_eq!(actions, vec![&Action::GoCleanCache]);
     let worktree = suggested(&w, "feature-x");
     assert_eq!(worktree.reason, Reason::ProcessesUnknown);
@@ -1717,7 +1810,7 @@ fn a_dry_run_reports_the_parts_for_podman_unshare_as_a_failure_with_no_podman() 
         pending
             .entries
             .iter()
-            .all(|entry| entry.action == Action::GoCleanCache),
+            .all(|e| e.entry.action == Action::GoCleanCache),
         "{:#?}",
         pending.entries
     );

@@ -726,7 +726,8 @@ fn root_path(paths: &Paths, text: &str) -> anyhow::Result<PathBuf> {
 /// `pending [--json]`: the plan of the last dry run.
 pub fn pending(ctx: &Context, args: &JsonArgs, out: &mut dyn Write) -> anyhow::Result<()> {
     let plan = state::load_pending(&ctx.paths)?;
-    let report = PendingReport::new(plan.as_ref());
+    let config = Config::load(&ctx.paths)?;
+    let report = PendingReport::new(plan.as_ref(), &config, &ctx.paths);
     if args.json {
         return write_json(out, &report);
     }
@@ -740,7 +741,8 @@ pub fn pending(ctx: &Context, args: &JsonArgs, out: &mut dyn Write) -> anyhow::R
         ctx.local(plan.created),
         count_and_size(plan.entries.len(), plan.bytes())
     )?;
-    for entry in &report.entries {
+    for pending in &report.entries {
+        let entry = &pending.entry;
         writeln!(
             out,
             "{:>8}  {}  {}: {}",
@@ -1195,7 +1197,7 @@ mod tests {
         let pending: PendingReport = serde_json::from_value(example("pending")).unwrap();
         let plan = Plan {
             created: pending.created.unwrap(),
-            entries: pending.entries,
+            entries: pending.entries.into_iter().map(|e| e.entry).collect(),
         };
         state::save_pending(paths, &plan).unwrap();
         status
@@ -1459,7 +1461,10 @@ mod tests {
         let ctx = context(&home);
         let empty: PendingReport =
             serde_json::from_str(&run_line(&ctx, "harava pending --json").unwrap()).unwrap();
-        assert_eq!(empty, PendingReport::new(None));
+        assert_eq!(
+            empty,
+            PendingReport::new(None, &Config::default(), &ctx.paths)
+        );
         assert!(
             run_line(&ctx, "harava pending")
                 .unwrap()

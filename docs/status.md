@@ -281,6 +281,30 @@ The plan of the last dry run of `harava clean`, without the entries that `approv
 | `reason_text` | string | The reason in English. |
 | `trigger` | string | `auto` (a rule with a proof) or `manual` (a person selected it). |
 | `evidence` | string or null | What the proof found, for example the path of the `CACHEDIR.TAG` file. `null` for a manual entry. |
+| `setting` | setting or null | The config value that the rule of this entry uses. `null` for `merged_pull_request` and `standing_remove`, and when the root of the entry is not in the config now. |
+
+### Setting
+
+harava makes `setting` at each output, from the reason, the action and the config of that time. It is not in `pending.json`, thus it does not change the plan ID. A changed value does not change the list until the next dry run. `approve` examines each entry again with the config of its time, thus a larger limit protects an entry at once.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `key` | string | `go_cache_limit`, `age_days.<name>`, or `build_output_age_days` for a field of a root. `harava config get` and `harava config set` use the key as it is. For a field of a root, they use `roots.<INDEX>.build_output_age_days`, where `<INDEX>` is the position of `root` in `roots` of the config, from 0. For a root, `config get` gives `null` when the root uses the default of its policy. |
+| `root` | string or null | The `path` of the root as the config has it, also when the root is a symbolic link. `null` when the key is not a field of a root. |
+| `kind` | string | `days` (an integer, 1 or more) or `size` (a text with `K`, `M`, `G` or `T`). |
+| `title` | string | The name in English, for example `Go build cache limit`. |
+
+| Reason | Key |
+|---|---|
+| `temp_name` | `age_days.temporary` |
+| `cachedir_tag`, `cargo_target`, `node_modules`, `python_venv`, `go_build_cache`, `zig_cache` below a root | `build_output_age_days` of the root |
+| the same reasons in a volume | `age_days.volume` |
+| `package_cache` | `age_days.package_cache` |
+| `hugging_face_cache`, `hauler_store` | `age_days.model_cache` |
+| `dangling_image` | `age_days.image` |
+| `pullable_image` | `age_days.pullable_image` |
+| `empty_anonymous_volume` | `age_days.empty_volume` |
+| `go_cache_over_limit` | `go_cache_limit` |
 
 <!-- example: pending -->
 ```json
@@ -302,7 +326,8 @@ The plan of the last dry run of `harava clean`, without the entries that `approv
       "reason": "go_cache_over_limit",
       "reason_text": "Go build cache is larger than its limit",
       "trigger": "auto",
-      "evidence": "16G is more than the limit 15G"
+      "evidence": "16G is more than the limit 15G",
+      "setting": {"key": "go_cache_limit", "root": null, "kind": "size", "title": "Go build cache limit"}
     },
     {
       "id": "0d9c8b7a6f5e4d3c",
@@ -315,7 +340,8 @@ The plan of the last dry run of `harava clean`, without the entries that `approv
       "reason": "temp_name",
       "reason_text": "name of a temporary-file program",
       "trigger": "auto",
-      "evidence": "the name matches tmp followed by 8 characters"
+      "evidence": "the name matches tmp followed by 8 characters",
+      "setting": {"key": "age_days.temporary", "root": null, "kind": "days", "title": "Temporary file age limit"}
     }
   ]
 }

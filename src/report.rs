@@ -7,15 +7,16 @@
 //! increase [`FORMAT_VERSION`] when a field changes its meaning or goes away.
 
 use std::cmp::Reverse;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::config::StandingRule;
+use crate::config::{self, Config, Root, StandingRule};
 use crate::model::{
-    DiskState, HistoryEntry, ItemId, Mode, Plan, PlanEntry, Suggestion, UsageEntry,
+    Action, DiskState, HistoryEntry, ItemId, Mode, Plan, PlanEntry, Reason, Suggestion, UsageEntry,
 };
+use crate::paths::Paths;
 use crate::state::KeepDecision;
 
 /// The version of the output format.
@@ -67,13 +68,27 @@ pub struct PendingReport {
     pub bytes: u64,
     /// The largest first. The plan keeps its own order, because `approve`
     /// removes in that order and the ID is a hash of it.
-    pub entries: Vec<PlanEntry>,
+    pub entries: Vec<PendingEntry>,
 }
 
 impl PendingReport {
-    pub fn new(plan: Option<&Plan>) -> Self {
-        let mut entries = plan.map(|plan| plan.entries.clone()).unwrap_or_default();
-        entries.sort_by_key(|entry| Reverse(entry.subject.bytes));
+    /// `config` and `paths` give the [`Setting`] of each entry.
+    pub fn new(plan: Option<&Plan>, config: &Config, paths: &Paths) -> Self {
+        let roots: Vec<(&Root, PathBuf)> = config
+            .roots
+            .iter()
+            .filter_map(|root| Some((root, config::resolve_root(root, paths).ok()??)))
+            .collect();
+        let mut entries: Vec<PendingEntry> = plan
+            .map(|plan| plan.entries.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .map(|entry| PendingEntry {
+                setting: Setting::of(entry, &roots),
+                entry: entry.clone(),
+            })
+            .collect();
+        entries.sort_by_key(|pending| Reverse(pending.entry.subject.bytes));
         Self {
             version: FORMAT_VERSION,
             plan_id: plan.map(Plan::id),
@@ -82,6 +97,148 @@ impl PendingReport {
             bytes: plan.map_or(0, Plan::bytes),
             entries,
         }
+    }
+}
+
+/// An entry of `harava pending --json`: the plan entry and the setting of
+/// its rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingEntry {
+    #[serde(flatten)]
+    pub entry: PlanEntry,
+    /// harava makes it at each output. It is not in `pending.json`,
+    /// because the plan ID is a hash of the stored entries.
+    pub setting: Option<Setting>,
+}
+
+/// The config value that the rule of a plan entry uses, so that a person
+/// can change the rule from the removal list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Setting {
+    /// `go_cache_limit`, `age_days.<name>`, or `build_output_age_days` for
+    /// a field of [`Setting::root`].
+    pub key: String,
+    /// The `path` of the root as the config has it, when the key is a
+    /// field of a root.
+    pub root: Option<String>,
+    pub kind: SettingKind,
+    /// The name in English.
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingKind {
+    /// A number of days, 1 or more.
+    Days,
+    /// A size text with `K`, `M`, `G` or `T`.
+    Size,
+}
+
+impl Setting {
+    /// The setting of the rule that put `entry` in the plan. `roots` are
+    /// the roots of the config with their canonical paths, as the action of
+    /// an entry has them.
+    fn of(entry: &PlanEntry, roots: &[(&Root, PathBuf)]) -> Option<Self> {
+        use Reason::*;
+        // No wildcard: a new reason must get its setting here.
+        match entry.reason {
+            TempName => Some(Self::age("temporary", "Temporary file age limit")),
+            CachedirTag | CargoTarget | NodeModules | PythonVenv | GoBuildCache | ZigCache => {
+                match &entry.action {
+                    Action::PodmanVolumeRm { .. } => Some(Self::age(
+                        "volume",
+                        "Build output age limit in container volumes",
+                    )),
+                    Action::RemoveTree { root, .. } | Action::PodmanUnshareRm { root, .. } => {
+                        Self::root_age(root, roots)
+                    }
+                    _ => None,
+                }
+            }
+            PackageCache => Some(Self::age(
+                "package_cache",
+                "Package download cache age limit",
+            )),
+            HuggingFaceCache | HaulerStore => {
+                Some(Self::age("model_cache", "Model download cache age limit"))
+            }
+            DanglingImage => Some(Self::age("image", "Dangling image age limit")),
+            PullableImage => Some(Self::age("pullable_image", "Pullable image age limit")),
+            EmptyAnonymousVolume => Some(Self::age(
+                "empty_volume",
+                "Empty anonymous volume age limit",
+            )),
+            GoCacheOverLimit => Some(Self {
+                key: "go_cache_limit".to_owned(),
+                root: None,
+                kind: SettingKind::Size,
+                title: "Go build cache limit".to_owned(),
+            }),
+            // No one value decides: the policy of the root
+            // (docs/worktrees.md), or a standing rule that a person cancels.
+            MergedPullRequest | StandingRemove => None,
+            // A dry run plans only proofs.
+            KeepFile
+            | KeepUntil
+            | Exception
+            | StandingKeep
+            | KeepDecision
+            | LiveProcess
+            | ContainerMount
+            | ProtectedName
+            | NoRemote
+            | LocalRemote
+            | WorkFiles
+            | ModelFilesOutsideCache
+            | LargeUnknown
+            | SmallUnknown
+            | Old
+            | ClosedPullRequest
+            | NoPullRequest
+            | UncommittedChanges
+            | UnpushedCommits
+            | GitRefused
+            | PullRequestUnknown
+            | MergedOtherHead
+            | MainRepository
+            | LinkedWorktree
+            | ProcessesUnknown
+            | ContainersUnknown
+            | GoCacheUnknown
+            | IgnoredRepository
+            | HiddenChange
+            | GitRepository
+            | AgeUnknown
+            | NoSignature
+            | InPlaceVenv
+            | LocalOnlyImage
+            | StoppedContainer
+            | VolumeSuggest
+            | OrphanVolume
+            | KindNode => None,
+        }
+    }
+
+    fn age(name: &str, title: &str) -> Self {
+        Self {
+            key: format!("age_days.{name}"),
+            root: None,
+            kind: SettingKind::Days,
+            title: title.to_owned(),
+        }
+    }
+
+    /// The build output age of the root whose canonical path is
+    /// `canonical`. `None` when the config has no such root now.
+    fn root_age(canonical: &Path, roots: &[(&Root, PathBuf)]) -> Option<Self> {
+        let (root, _) = roots.iter().find(|(_, path)| path == canonical)?;
+        Some(Self {
+            key: "build_output_age_days".to_owned(),
+            root: Some(root.path.clone()),
+            kind: SettingKind::Days,
+            title: "Build output age limit".to_owned(),
+        })
     }
 }
 
@@ -120,9 +277,14 @@ pub struct RuleReport {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
     use super::*;
+    use crate::model::{Class, Proof, Subject};
     use serde::de::DeserializeOwned;
-    use serde_json::Value;
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
 
     const DOC: &str = include_str!("../docs/status.md");
 
@@ -175,28 +337,247 @@ mod tests {
         assert_eq!(history.version, FORMAT_VERSION);
     }
 
+    /// The plan of the example in docs/status.md, with the entries in
+    /// the order of `order`.
+    fn example_plan(pending: &PendingReport, order: impl Fn(&mut Vec<PlanEntry>)) -> Plan {
+        let mut entries = pending.entries.iter().map(|e| e.entry.clone()).collect();
+        order(&mut entries);
+        Plan {
+            created: pending.created.unwrap(),
+            entries,
+        }
+    }
+
+    fn example_paths() -> Paths {
+        Paths::for_home(Path::new("/home/user"))
+    }
+
     #[test]
     fn pending_example_matches_the_type() {
         let pending: PendingReport = round_trip("pending");
-        let plan = Plan {
-            created: pending.created.unwrap(),
-            entries: pending.entries.clone(),
-        };
-        assert_eq!(PendingReport::new(Some(&plan)), pending);
-        assert_eq!(PendingReport::new(None).count, 0);
+        let plan = example_plan(&pending, |_| {});
+        let (config, paths) = (Config::default(), example_paths());
+        assert_eq!(PendingReport::new(Some(&plan), &config, &paths), pending);
+        // The setting is not in the plan: the plan ID stays as it was.
+        assert_eq!(plan.id(), "8fd055ce95870d21");
+        assert_eq!(PendingReport::new(None, &config, &paths).count, 0);
     }
 
     #[test]
     fn pending_shows_the_largest_entry_first_and_keeps_the_plan_id() {
         let pending: PendingReport = round_trip("pending");
-        let plan = Plan {
-            created: pending.created.unwrap(),
-            entries: pending.entries.iter().rev().cloned().collect(),
-        };
-        let report = PendingReport::new(Some(&plan));
-        let sizes: Vec<u64> = report.entries.iter().map(|e| e.subject.bytes).collect();
+        let plan = example_plan(&pending, |entries| entries.reverse());
+        let report = PendingReport::new(Some(&plan), &Config::default(), &example_paths());
+        let sizes: Vec<u64> = report
+            .entries
+            .iter()
+            .map(|e| e.entry.subject.bytes)
+            .collect();
         assert!(sizes.is_sorted_by(|a, b| a >= b), "{sizes:?}");
         assert_eq!(report.plan_id, Some(plan.id()));
+    }
+
+    /// A home with the roots `~/tmp` and `~/link`. `~/link` is a symbolic
+    /// link to `~/real`. `~/other` exists, but is not a root.
+    fn home_with_roots() -> (TempDir, Paths, Config) {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        for name in ["tmp", "real", "other"] {
+            fs::create_dir(home.join(name)).unwrap();
+        }
+        symlink(home.join("real"), home.join("link")).unwrap();
+        let config: Config = serde_json::from_value(json!({"roots": [
+            {"path": "~/tmp", "policy": "all"},
+            {"path": "~/link", "policy": "build-output", "build_output_age_days": 5},
+        ]}))
+        .unwrap();
+        (dir, Paths::for_home(&home), config)
+    }
+
+    fn entry(reason: Reason, class: Class, action: Action) -> PlanEntry {
+        let subject = Subject {
+            id: ItemId::for_path(Path::new("/x"), 1, 1),
+            name: "x".to_owned(),
+            path: None,
+            bytes: 1,
+            newest_change: None,
+        };
+        let proof = Proof::new(reason, "evidence").expect("a proof reason");
+        PlanEntry::automatic(subject, action, class, proof)
+    }
+
+    /// The setting of the entry in `harava pending --json`, as `(key,
+    /// root, kind)`. Each setting has a title, and each key is in the
+    /// config.
+    fn setting_of(
+        entry: PlanEntry,
+        config: &Config,
+        paths: &Paths,
+    ) -> Option<(String, Option<String>, SettingKind)> {
+        let plan = Plan {
+            created: Timestamp::UNIX_EPOCH,
+            entries: vec![entry],
+        };
+        let mut report = PendingReport::new(Some(&plan), config, paths);
+        let setting = report.entries.remove(0).setting?;
+        assert!(!setting.title.is_empty(), "{setting:?}");
+        let key = match &setting.root {
+            None => setting.key.clone(),
+            Some(root) => {
+                let index = config.roots.iter().position(|r| &r.path == root).unwrap();
+                format!("roots.{index}.{}", setting.key)
+            }
+        };
+        config.get(&key).unwrap();
+        Some((setting.key, setting.root, setting.kind))
+    }
+
+    fn tree(paths: &Paths, root: &str) -> Action {
+        let root = paths.home().join(root).canonicalize().unwrap();
+        Action::RemoveTree {
+            path: root.join("x"),
+            root,
+        }
+    }
+
+    fn volume() -> Action {
+        Action::PodmanVolumeRm {
+            name: "cache".to_owned(),
+            created: String::new(),
+        }
+    }
+
+    fn image() -> Action {
+        Action::PodmanImageRm {
+            id: "0123".to_owned(),
+            names: Vec::new(),
+            repo_digests: Vec::new(),
+        }
+    }
+
+    fn days(name: &str) -> Option<(String, Option<String>, SettingKind)> {
+        Some((format!("age_days.{name}"), None, SettingKind::Days))
+    }
+
+    fn root_days(root: &str) -> Option<(String, Option<String>, SettingKind)> {
+        Some((
+            "build_output_age_days".to_owned(),
+            Some(root.to_owned()),
+            SettingKind::Days,
+        ))
+    }
+
+    #[test]
+    fn each_proof_reason_gives_the_setting_of_its_rule() {
+        use Reason::*;
+        let (_dir, paths, config) = home_with_roots();
+        let of = |reason, class, action| setting_of(entry(reason, class, action), &config, &paths);
+        let unshare = match tree(&paths, "tmp") {
+            Action::RemoveTree { path, root } => Action::PodmanUnshareRm { path, root },
+            _ => unreachable!(),
+        };
+
+        assert_eq!(
+            of(TempName, Class::Temporary, tree(&paths, "tmp")),
+            days("temporary")
+        );
+        assert_eq!(of(TempName, Class::Temporary, unshare), days("temporary"));
+        for reason in [
+            CachedirTag,
+            CargoTarget,
+            NodeModules,
+            PythonVenv,
+            GoBuildCache,
+            ZigCache,
+        ] {
+            assert_eq!(
+                of(reason, Class::BuildOutput, tree(&paths, "tmp")),
+                root_days("~/tmp"),
+                "{reason:?}"
+            );
+            assert_eq!(
+                of(reason, Class::Volume, volume()),
+                days("volume"),
+                "{reason:?}"
+            );
+        }
+        assert_eq!(
+            of(PackageCache, Class::BuildOutput, tree(&paths, "tmp")),
+            days("package_cache")
+        );
+        assert_eq!(
+            of(PackageCache, Class::Volume, volume()),
+            days("package_cache")
+        );
+        for reason in [HuggingFaceCache, HaulerStore] {
+            assert_eq!(
+                of(reason, Class::ModelCache, tree(&paths, "tmp")),
+                days("model_cache"),
+                "{reason:?}"
+            );
+        }
+        assert_eq!(
+            of(DanglingImage, Class::ContainerImage, image()),
+            days("image")
+        );
+        assert_eq!(
+            of(PullableImage, Class::ContainerImage, image()),
+            days("pullable_image")
+        );
+        assert_eq!(
+            of(EmptyAnonymousVolume, Class::Volume, volume()),
+            days("empty_volume")
+        );
+        assert_eq!(
+            of(GoCacheOverLimit, Class::GoCache, Action::GoCleanCache),
+            Some(("go_cache_limit".to_owned(), None, SettingKind::Size))
+        );
+    }
+
+    #[test]
+    fn a_merged_pull_request_and_a_standing_rule_have_no_setting() {
+        let (_dir, paths, config) = home_with_roots();
+        let worktree = Action::RemoveWorktree {
+            repository: paths.home().join("src/app"),
+            worktree: paths.home().join("tmp/feature"),
+            branch: "feature".to_owned(),
+            head: "0123".to_owned(),
+            delete_branch: true,
+        };
+        let merged = entry(Reason::MergedPullRequest, Class::Worktree, worktree);
+        assert_eq!(setting_of(merged, &config, &paths), None);
+        let standing = entry(Reason::StandingRemove, Class::Unknown, tree(&paths, "tmp"));
+        assert_eq!(setting_of(standing, &config, &paths), None);
+    }
+
+    #[test]
+    fn a_root_that_is_a_symbolic_link_gives_the_root_as_the_config_has_it() {
+        let (_dir, paths, config) = home_with_roots();
+        // The action has the canonical path of the root.
+        let action = tree(&paths, "link");
+        assert!(matches!(&action, Action::RemoveTree { root, .. } if root.ends_with("real")));
+        let target = entry(Reason::CargoTarget, Class::BuildOutput, action);
+        assert_eq!(setting_of(target, &config, &paths), root_days("~/link"));
+    }
+
+    #[test]
+    fn an_entry_whose_root_is_not_in_the_config_has_no_setting() {
+        let (_dir, paths, config) = home_with_roots();
+        let target = entry(
+            Reason::CargoTarget,
+            Class::BuildOutput,
+            tree(&paths, "other"),
+        );
+        assert_eq!(setting_of(target, &config, &paths), None);
+        let gone = Action::RemoveTree {
+            path: paths.home().join("gone/x"),
+            root: paths.home().join("gone"),
+        };
+        let target = entry(Reason::NodeModules, Class::BuildOutput, gone);
+        assert_eq!(setting_of(target, &config, &paths), None);
+        // A setting that does not depend on the root stays.
+        let temporary = entry(Reason::TempName, Class::Temporary, tree(&paths, "other"));
+        assert_eq!(setting_of(temporary, &config, &paths), days("temporary"));
     }
 
     #[test]
