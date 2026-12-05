@@ -269,6 +269,19 @@ function actionButtons(box) {
     return shownTexts(row).map(actor => actor.text);
 }
 
+// The list card has one text, its title. It is the menu item directly below
+// the rows of RECENT ACTIVITY and directly above the button row.
+function expectListCard(box, title) {
+    const card = ancestor(findLabel(box, title), actor => actor.has_style_class_name?.('harava-list'));
+    expect('the texts of the list card',
+        [...descendants(card)].filter(actor => actor instanceof St.Label).map(actor => actor.text), [title]);
+    expect('a text "Nothing is removed"', isShown(box, isLabel(/Nothing is removed/)), false);
+    const row = find(box, 'the button row', actor => actor.has_style_class_name?.('harava-actions'));
+    expectTrue('the list card is directly above the button row', row.get_previous_sibling() === card);
+    expectTrue('the list card is directly below the recent rows',
+        card.get_previous_sibling() === ind()._recentSection.actor);
+}
+
 // The texts of the buttons that do not show in full: they are ellipsized,
 // narrower than their text, or not completely in their button or in the menu.
 function cutButtonTexts(box) {
@@ -502,9 +515,7 @@ const TESTS = [
             setMode(mode);
             const box = await openMenu(driver);
             expect('buttons', actionButtons(box), ['Remove 2 listed items…', 'Scan again', 'Pause']);
-            const card = ancestor(findLabel(box, 'Removal list: 2 items, 18 GB'),
-                actor => actor.has_style_class_name?.('harava-card'));
-            findLabel(card, 'Nothing is removed yet. Examine the list.');
+            expectListCard(box, 'Removal list: 2 items, 18 GB');
             expect('the tag of the mode', modeTagShown(box), mode === 'dry-run');
             await shot(driver, `menu-list-${mode}`, ind().menu.actor);
 
@@ -682,7 +693,7 @@ const TESTS = [
             await shot(driver, `menu-below-target-${mode}`, ind().menu.actor);
             await showStatus({pending_count: 2, pending_bytes: 18228445184});
             findLabel(card, 'Examine the removal list, then remove the listed items.');
-            findLabel(box, 'Removal list: 2 items, 18 GB');
+            expectListCard(box, 'Removal list: 2 items, 18 GB');
             expect('no button', isShown(card, actor => actor instanceof St.Button), false);
             await shot(driver, `menu-below-target-list-${mode}`, ind().menu.actor);
         }]),

@@ -238,7 +238,7 @@ class HaravaIndicator extends PanelMenu.Button {
         this._targetChoices.visible = false;
         section.addMenuItem(this._targetChoices);
 
-        this._buildCards(section);
+        this._buildStatusCard(section);
 
         this._freedToday = new StatColumn('FREED TODAY');
         this._freedTotal = new StatColumn('TOTAL FREED');
@@ -265,10 +265,11 @@ class HaravaIndicator extends PanelMenu.Button {
         this._recentSection = new PopupMenu.PopupMenuSection();
         section.addMenuItem(this._recentSection);
 
+        this._buildListCard(section);
         this._buildActions(section);
     }
 
-    _buildCards(section) {
+    _buildStatusCard(section) {
         this._cardIcon = new St.Icon({style_class: 'harava-card-icon'});
         this._cardTitle = wrap(label('', 'harava-card-title'));
         this._cardBody = wrap(label('', 'harava-card-body'));
@@ -278,15 +279,16 @@ class HaravaIndicator extends PanelMenu.Button {
             vbox('harava-card-text', [this._cardTitle, this._cardBody]),
         ]));
         section.addMenuItem(this._cardItem);
+    }
 
-        this._listLabel = wrap(label('', 'harava-card-title'));
+    // Directly above the button row: the card opens the list, the main
+    // button opens the question that removes it.
+    _buildListCard(section) {
+        this._listLabel = wrap(label('', 'harava-card-title', {x_expand: true}));
         this._listItem = new PopupMenu.PopupBaseMenuItem({style_class: 'harava-card harava-list'});
         this._listItem.add_child(hbox('harava-card-box', [
             new St.Icon({icon_name: 'document-edit-symbolic', style_class: 'harava-card-icon'}),
-            vbox('harava-card-text', [
-                this._listLabel,
-                label('Nothing is removed yet. Examine the list.', 'harava-card-body'),
-            ]),
+            this._listLabel,
         ]));
         this._listItem.connect('activate', () => this._openWindow('list'));
         section.addMenuItem(this._listItem);
