@@ -104,11 +104,18 @@ function sizeLabel(bytesText, band = null) {
     });
 }
 
+function textColumn(texts) {
+    return vbox(2, texts, {hexpand: true, baseline_child: 0, valign: Gtk.Align.BASELINE_CENTER});
+}
+
+function listRow(texts, size, columns = [], band = null) {
+    return rowBox(textColumn(texts), size, columns, band);
+}
+
 // The first line of the texts, the size and the button labels are on one
 // baseline.
-function listRow(texts, size, columns = [], band = null) {
-    const textColumn = vbox(2, texts, {hexpand: true, baseline_child: 0, valign: Gtk.Align.BASELINE_CENTER});
-    return hbox(12, [textColumn, sizeLabel(size, band), ...columns], {
+function rowBox(start, size, columns, band) {
+    return hbox(12, [start, sizeLabel(size, band), ...columns], {
         margin_top: 8,
         margin_bottom: 8,
         margin_start: 12,
@@ -197,44 +204,54 @@ export function planRow(row, on) {
     return row.group ? planGroupRow(row, on) : planEntryRow(row, on);
 }
 
-// The arrow of a group row, or an empty place of the same width in the other
-// rows, so that the buttons have the same place in each row.
-const ARROW_WIDTH = 40;
+// The start padding of a flat button in Adwaita.
+const BUTTON_PADDING = 10;
+// The arrow of a group and the space after it.
+const ARROW_WIDTH = 16 + 6;
 
-// A member of an open group is indented.
+// A member of an open group starts under the title of the group.
 function planEntryRow({entry, canApprove, member}, on) {
     const widget = listRow(planTexts(entry), formatBytes(entry.bytes), [buttonColumns([
         canApprove ? rowButton('Remove…', () => on.remove(entry), ['error']) : null,
         entry.path !== null ? rowButton('Open', () => on.open(entry))
             : isImage(entry) ? rowButton('Keep…', () => on.keepImage(entry)) : null,
         rowButton('Rule…', () => on.rule(entry)),
-    ]), new Gtk.Box({width_request: ARROW_WIDTH})], sizeBand(entry.bytes));
+    ])], sizeBand(entry.bytes));
     if (member)
-        widget.margin_start = 36;
+        widget.margin_start += ARROW_WIDTH;
     return widget;
 }
 
+// The arrow and the texts of a group row are one button, so that a click on
+// the title opens the group too.
 function planGroupRow({group, canApprove, open}, on) {
     const [first] = group.entries;
-    const texts = [
+    const arrow = new Gtk.Image({
+        icon_name: open ? 'pan-down-symbolic' : 'pan-end-symbolic',
+        valign: Gtk.Align.BASELINE_CENTER,
+    });
+    const texts = textColumn([
         label(`${group.count} items in ${tildePath(group.directory, HOME)}`, ['heading'],
             {ellipsize: Pango.EllipsizeMode.MIDDLE}),
         label(details(classLabel(first.class), first.reason_text,
             `each smaller than ${formatBytes(GROUP_MAX_BYTES)}`), ['caption', 'dim-label']),
-    ];
-    const arrow = new Gtk.Button({
-        icon_name: open ? 'pan-down-symbolic' : 'pan-end-symbolic',
+    ]);
+    const header = new Gtk.Button({
+        child: hbox(6, [arrow, texts], {valign: Gtk.Align.BASELINE_CENTER}),
         tooltip_text: open ? 'Hide the items' : 'Show the items',
         css_classes: ['flat'],
-        width_request: ARROW_WIDTH,
-        valign: Gtk.Align.CENTER,
+        hexpand: true,
+        valign: Gtk.Align.BASELINE_CENTER,
     });
-    arrow.connect('clicked', () => on.toggle(group));
-    return listRow(texts, formatBytes(group.bytes), [buttonColumns([
+    header.connect('clicked', () => on.toggle(group));
+    const widget = rowBox(header, formatBytes(group.bytes), [buttonColumns([
         canApprove ? rowButton('Remove…', () => on.removeGroup(group), ['error']) : null,
         rowButton('Open', () => on.openGroup(group)),
         rowButton('Rule…', () => on.ruleGroup(group)),
-    ]), arrow], sizeBand(group.bytes));
+    ])], sizeBand(group.bytes));
+    // The arrow starts where the texts of the other rows start.
+    widget.margin_start -= BUTTON_PADDING;
+    return widget;
 }
 
 // {title, size, detail}, or {header, note} for the header of a group.

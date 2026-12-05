@@ -992,8 +992,8 @@ async function runChecks(app) {
     // fixture.
     const GROUP_TITLE = '1100 items in /home/user/tmp';
     const listView = () => current()._pages.get('list').view.list;
-    const groupArrow = () => find(row(root, GROUP_TITLE), 'the arrow of the group',
-        widget => widget instanceof Gtk.Button && /^pan-/.test(widget.icon_name ?? ''));
+    const groupHeader = () => find(row(root, GROUP_TITLE), 'the button of the group title',
+        widget => widget instanceof Gtk.Button && /^pan-/.test(widget.child?.get_first_child()?.icon_name ?? ''));
     const SINGLES = ['/home/user/.cache/go-build', '/home/user/tmp/large-0', '/home/user/tmp/large-1',
         '/home/user/tmp/tmpk2j4h1x9'];
     root = await open('dry-run', 'list');
@@ -1022,8 +1022,13 @@ async function runChecks(app) {
     // The messages of the earlier checks do not cover the rows.
     current()._messages.forEach(toast => toast.dismiss());
     await sleep(300);
+    const left = widget => Math.round(widget.compute_point(root, new Graphene.Point({x: 0, y: 0}))[1].x);
+    const titleLeft = name => left(find(row(root, name), `the title ${name}`, isLabel(name)));
+    expect('the arrow of a group starts where the titles of the other rows start',
+        left(groupHeader().child.get_first_child()), titleLeft(SINGLES[0]));
+    expect('the title of a group is after its arrow', titleLeft(GROUP_TITLE) > titleLeft(SINGLES[0]), true);
     await shot('list-group-closed');
-    groupArrow().emit('clicked');
+    groupHeader().emit('clicked');
     await waitFor('the members of the group', () => listView().length === 1105);
     await sleep(300);
     expect('the arrow shows the members after the group row, the largest first', rowNames(root).slice(4, 7),
@@ -1031,11 +1036,13 @@ async function runChecks(app) {
     expect('a member has its own buttons in the same places',
         buttonPlaces([...SINGLES, GROUP_TITLE, '/home/user/tmp/s1099']),
         [['Remove…', 1], ['Open', 1], ['Rule…', 1]]);
+    expect('a member starts under the title of its group', titleLeft('/home/user/tmp/s1099'),
+        titleLeft(GROUP_TITLE));
     await shot('list-group-open');
     await current().reload();
     await quiet();
     expect('an open group stays open when the window reads the list again', listView().length, 1105);
-    groupArrow().emit('clicked');
+    groupHeader().emit('clicked');
     await waitFor('the group closes', () => listView().length === 5);
 
     click(row(root, GROUP_TITLE), 'Remove…');
@@ -1079,7 +1086,7 @@ async function runChecks(app) {
     writeList(SMALL_LIST);
     await current().reload();
     await quiet();
-    groupArrow().emit('clicked');
+    groupHeader().emit('clicked');
     await waitFor('the members of the group', () => listView().length === 1105);
     await sleep(300);
     click(row(root, '/home/user/tmp/s1099'), 'Remove…');
@@ -1088,7 +1095,7 @@ async function runChecks(app) {
     await answer('Remove this item');
     await waitForCall(`approve --plan ${LONG_PLAN} --only s1099 --json`);
     expect('the removal of one member has one --only', actions(), [`approve --plan ${LONG_PLAN} --only s1099 --json`]);
-    groupArrow().emit('clicked');
+    groupHeader().emit('clicked');
     await waitFor('the group closes', () => listView().length === 5);
 
 
