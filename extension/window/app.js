@@ -205,7 +205,7 @@ export class HaravaWindow {
         this._stack.visible_child_name = this._pages.has(page) ? page : 'suggestions';
         this.window.present();
         if (name === 'remove')
-            this._removeList(false);
+            this._removeList();
     }
 
     // Reads the list of the page that shows. A list that the page cannot show
@@ -267,14 +267,9 @@ export class HaravaWindow {
             remove: item => this._removeListed(item),
             open: item => this._showInFileManager(item.path, true),
         }));
-        const button = (text, turnOn, cssClasses) => {
-            const widget = new Gtk.Button({label: text, css_classes: cssClasses});
-            widget.connect('clicked', () => this._removeList(turnOn));
-            view.actions.append(widget);
-            return widget;
-        };
-        button('Remove all', false, ['destructive-action']);
-        const turnOn = button('Remove all and turn on automatic removal', true, []);
+        const removeAll = new Gtk.Button({label: 'Remove all…', css_classes: ['destructive-action']});
+        removeAll.connect('clicked', () => this._removeList());
+        view.actions.append(removeAll);
         return {
             title: 'Removal list',
             icon: 'document-edit-symbolic',
@@ -286,7 +281,7 @@ export class HaravaWindow {
                 ]);
                 return {pending, status};
             },
-            show: ({pending, status}) => {
+            show: ({pending}) => {
                 // plan_id is null when there is no plan.
                 if (pending.plan_id === null || pending.count === 0) {
                     view.showText('object-select-symbolic', 'The removal list is empty',
@@ -295,7 +290,6 @@ export class HaravaWindow {
                 }
                 const {summary, detail, canApprove} = removalList(pending, new Date());
                 view.actions.visible = canApprove;
-                turnOn.visible = status.mode === 'dry-run';
                 view.showRows(summary, detail, pending.entries.map(entry => ({entry, canApprove})));
             },
         };
@@ -359,7 +353,7 @@ export class HaravaWindow {
 
     // Asks about the newest list, and removes only that list: harava refuses
     // the plan ID of the question when the list changed meanwhile.
-    async _removeList(turnOn) {
+    async _removeList() {
         if (this._asking || this.window.visible_dialog !== null)
             return;
         this._asking = true;
@@ -369,13 +363,12 @@ export class HaravaWindow {
             // The page shows the same list as the question.
             page.load++;
             page.show(list);
-            const question = removalQuestion(list.pending,
-                {status: list.status, timer, turnOn, now: new Date()});
+            const question = removalQuestion(list.pending, {status: list.status, timer, now: new Date()});
             if (question === null || this.window.visible_dialog !== null)
                 return;
-            const groups = await askRemoval(this.window, question);
-            if (groups !== null)
-                this._remove(question.command(groups), true);
+            const answer = await askRemoval(this.window, question);
+            if (answer !== null)
+                this._remove(question.command(answer.groups, answer.turnOn), true);
         } catch (error) {
             if (!isCancelled(error))
                 this._showToast({text: `Cannot read the list. ${error.reason ?? error.message}`, stays: true});

@@ -146,7 +146,7 @@ export function suggestionRow(suggestion, on) {
         texts.push(label(`and ${hinted.length - MEMBER_HINTS} more hints`, ['caption', 'dim-label']));
 
     return listRow(texts, formatBytes(suggestion.bytes), [buttonColumns([
-        removable ? rowButton(isGroup ? 'Remove all' : 'Remove', () => on.remove(suggestion), ['error']) : null,
+        removable ? rowButton(isGroup ? 'Remove all…' : 'Remove…', () => on.remove(suggestion), ['error']) : null,
         rowButton('Keep 7d', () => on.keepDays(suggestion, 7)),
         rowButton(isGroup ? 'Keep all' : 'Keep', () => on.keep(suggestion)),
         suggestion.path !== null ? rowButton('Open', () => on.open(suggestion)) : null,
@@ -168,7 +168,7 @@ export function usageRow(entry, on) {
     }
     return listRow(texts, formatBytes(entry.bytes), [buttonColumns([
         isDirectory ? rowButton('Open', () => on.open(entry)) : null,
-        isDirectory ? rowButton('Add as path', () => on.addRoot(entry)) : null,
+        isDirectory ? rowButton('Add as path…', () => on.addRoot(entry)) : null,
     ])], sizeBand(entry.bytes));
 }
 
@@ -192,7 +192,7 @@ export function plainPlanRow(entry) {
 // ID has no removal.
 export function planRow({entry, canApprove}, on) {
     return listRow(planTexts(entry), formatBytes(entry.bytes), [buttonColumns([
-        canApprove ? rowButton('Remove', () => on.remove(entry), ['error']) : null,
+        canApprove ? rowButton('Remove…', () => on.remove(entry), ['error']) : null,
         entry.path !== null ? rowButton('Open', () => on.open(entry)) : null,
     ])], sizeBand(entry.bytes));
 }

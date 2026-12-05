@@ -142,36 +142,42 @@ export function automaticText(status, timer, turnOn, now) {
 }
 
 // The question before the removal of the list, or null when the list is
-// empty or has no plan ID. `button` gives the text of the button that
-// removes the selected groups, `command` the arguments of harava. With
-// turnOn, the mode changes to apply, and the person cannot select groups,
-// because harava does this only for the full plan.
-export function removalQuestion(pending, {status, timer, turnOn, now}) {
+// empty or has no plan ID. `canTurnOn` tells if the question offers the check
+// box "Turn on automatic removal": only in the mode dry-run. `next(turnOn)`
+// gives the lines of "What happens next", `button` the text of the button
+// that removes the selected groups, `command` the arguments of harava. With
+// turnOn, the mode changes to apply. harava does this only for the full plan.
+export function removalQuestion(pending, {status, timer, now}) {
     if (typeof pending.plan_id !== 'string' || pending.entries.length === 0)
         return null;
-    const apply = turnOn && status.mode !== 'apply';
+    const canTurnOn = status.mode === 'dry-run';
     const groups = removalGroups(pending.entries);
     const button = selected => `Remove ${itemsText(
         selected.reduce((sum, group) => sum + group.count, 0),
         selected.reduce((sum, group) => sum + group.bytes, 0))}`;
     return {
-        title: `${button(groups)}${apply ? ', and turn on automatic removal' : ''}?`,
+        title: `${button(groups)}?`,
         detail: scanText(pending, now),
         groups,
-        canSelect: !apply,
-        next: [
+        canTurnOn,
+        next: turnOn => [
             'Harava examines each item again and skips an item that changed.',
             'The removal is final. There is no trash.',
-            apply ? 'Suggestions stay.' : 'Suggestions and unselected items stay.',
-            automaticText(status, timer, apply, now),
+            'Suggestions and unselected items stay.',
+            automaticText(status, timer, turnOn, now),
         ],
         button,
-        command: selected => {
+        command: (selected, turnOn) => {
             // A command with no --only removes all.
             if (selected.length === 0)
                 throw new Error('No group is selected.');
-            const only = selected.length === groups.length ? [] : selected.flatMap(group => group.entries);
-            return ['approve', '--plan', pending.plan_id, ...apply ? ['--apply'] : [],
+            if (turnOn && !canTurnOn)
+                throw new Error('The mode is apply already.');
+            const all = selected.length === groups.length;
+            if (turnOn && !all)
+                throw new Error('Automatic removal turns on only with all groups.');
+            const only = all ? [] : selected.flatMap(group => group.entries);
+            return ['approve', '--plan', pending.plan_id, ...turnOn ? ['--apply'] : [],
                 ...only.flatMap(entry => ['--only', entry.id]), '--json'];
         },
     };

@@ -52,14 +52,9 @@ function scrollTo(viewport, widget) {
     });
 }
 
-// The row of a group: a check box or a title, the count, the size, and an
-// arrow that opens the list of the items. `onToggle` is null for a row with
-// no check box.
-function groupRow(group, columns, onToggle) {
-    const title = label(group.title, [], {hexpand: true});
-    const check = onToggle === null ? title : new Gtk.CheckButton({active: true, child: title, hexpand: true});
-    if (onToggle !== null)
-        check.connect('toggled', () => onToggle(check.active));
+// The row of a group: a check box, the count, the size, and an arrow that
+// opens the list of the items.
+function groupRow(group, columns, check) {
     const count = label(plural(group.count, 'item', 'items'), ['numeric', 'dim-label'], {xalign: 1});
     const size = label(formatBytes(group.bytes), ['numeric'], {xalign: 1});
     columns.count.add_widget(count);
@@ -92,17 +87,40 @@ function groupRow(group, columns, onToggle) {
     return row;
 }
 
-// The question of removalQuestion(). Gives the selected groups, or null for
-// "Cancel" and Escape. "Cancel" is the default and has the focus.
+// The question of removalQuestion(). Gives {groups, turnOn}: the selected
+// groups and the state of the check box "Turn on automatic removal", or null
+// for "Cancel" and Escape. "Cancel" is the default and has the focus. harava
+// turns on automatic removal only with the full list, thus the box is active
+// only while all groups are selected, and the groups cannot change while
+// the box is on.
 export function askRemoval(parent, question) {
-    const selected = new Set(question.groups);
-    const inOrder = () => question.groups.filter(group => selected.has(group));
+    const checks = new Map(question.groups.map(group => [group,
+        new Gtk.CheckButton({active: true, child: label(group.title, [], {hexpand: true}), hexpand: true})]));
+    const inOrder = () => question.groups.filter(group => checks.get(group).active);
     const cancel = new Gtk.Button({label: 'Cancel'});
     const remove = new Gtk.Button({css_classes: ['destructive-action']});
+    const turnOn = new Gtk.CheckButton({label: 'Turn on automatic removal'});
+    const allGroups = label('Select all groups to turn on automatic removal.', ['caption', 'dim-label'],
+        {margin_start: 28});
+    const nextLines = question.next(false).map(line => label(`• ${line}`, [], WRAPPED));
     const update = () => {
-        remove.label = question.button(inOrder());
-        remove.sensitive = selected.size > 0;
+        const selected = inOrder();
+        const all = selected.length === question.groups.length;
+        if (!all)
+            turnOn.active = false;
+        turnOn.sensitive = all;
+        allGroups.visible = !all;
+        checks.forEach(check => {
+            check.sensitive = !turnOn.active;
+        });
+        question.next(turnOn.active).forEach((line, i) => {
+            nextLines[i].label = `• ${line}`;
+        });
+        remove.label = question.button(selected);
+        remove.sensitive = selected.length > 0;
     };
+    checks.forEach(check => check.connect('toggled', update));
+    turnOn.connect('toggled', update);
     update();
     // Enter never removes, also when the button has the focus.
     const keys = new Gtk.EventControllerKey({propagation_phase: Gtk.PropagationPhase.CAPTURE});
@@ -122,15 +140,8 @@ export function askRemoval(parent, question) {
         margin_end: 2,
     });
     for (const group of question.groups) {
-        const onToggle = active => {
-            if (active)
-                selected.add(group);
-            else
-                selected.delete(group);
-            update();
-        };
         groups.append(new Gtk.ListBoxRow({
-            child: groupRow(group, columns, question.canSelect ? onToggle : null),
+            child: groupRow(group, columns, checks.get(group)),
             activatable: false,
             focusable: false,
         }));
@@ -152,10 +163,8 @@ export function askRemoval(parent, question) {
                 min_content_height: 80,
                 vexpand: true,
             }),
-            vbox(4, [
-                label('What happens next:', ['heading']),
-                ...question.next.map(line => label(`• ${line}`, [], WRAPPED)),
-            ]),
+            vbox(4, [label('What happens next:', ['heading']), ...nextLines]),
+            ...question.canTurnOn ? [vbox(2, [turnOn, allGroups])] : [],
             hbox(12, [cancel, remove], {homogeneous: true}),
         ], {width_request: 660, margin_top: 24, margin_bottom: 24, margin_start: 24, margin_end: 24}),
     });
@@ -169,7 +178,7 @@ export function askRemoval(parent, question) {
         let answer = null;
         cancel.connect('clicked', () => dialog.close());
         remove.connect('clicked', () => {
-            answer = inOrder();
+            answer = {groups: inOrder(), turnOn: turnOn.active};
             dialog.close();
         });
         dialog.connect('closed', () => resolve(answer));

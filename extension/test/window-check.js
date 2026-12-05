@@ -36,6 +36,8 @@ const TEMPORARY = '0d9c8b7a6f5e4d3c';
 const WORKTREES = '0a1b2c3d4e5f6071 1b2c3d4e5f607182';
 const LONG_PLAN = 'c0ffeec0ffeec0ff';
 const STAYS = 'An item that was not removed stays in the list until the next scan.';
+const TURN_ON = 'Turn on automatic removal';
+const ALL_GROUPS = 'Select all groups to turn on automatic removal.';
 
 let failures = 0;
 
@@ -332,8 +334,12 @@ async function runChecks(app) {
         title: dialog().heading ?? dialog().title,
         buttons: buttons(dialog()).map(buttonText),
     });
-    // The question of the removal list.
-    const checks = () => [...widgets(dialog())].filter(widget => widget instanceof Gtk.CheckButton);
+    // The question of the removal list: the check boxes of the groups, and
+    // the check box that turns on automatic removal.
+    const checks = () => [...widgets(dialog())]
+        .filter(widget => widget instanceof Gtk.CheckButton && widget.label !== TURN_ON);
+    const turnOnBox = () => [...widgets(dialog())]
+        .find(widget => widget instanceof Gtk.CheckButton && widget.label === TURN_ON) ?? null;
     const check = title => {
         const found = checks().find(widget => widget.child.label === title);
         if (!found)
@@ -365,6 +371,7 @@ async function runChecks(app) {
     await waitForDialog();
     expect('a start with remove shows the list and its question', [current()._stack.visible_child_name, question()],
         ['list', {title: 'Remove 2 items, 18 GB?', buttons: ['Cancel', 'Remove 2 items, 18 GB']}]);
+    expect('the question of the menu has the check box, off', turnOnBox()?.active, false);
     expect('Cancel has the focus after the start', hasFocus(button(dialog(), 'Cancel')), true);
     await answer('Cancel');
     expect('the start removes nothing', actions(), []);
@@ -435,7 +442,7 @@ async function runChecks(app) {
             const text = buttonText(button);
             expect(`the text of ${text} of ${name} is complete`, button.child.get_layout().is_ellipsized(), false);
             const [, point] = button.compute_point(content, new Graphene.Point({x: 0, y: 0}));
-            const column = text.replace(/ all$/, '');
+            const column = text.replace(/…$/, '').replace(/ all$/, '');
             const place = [point.x, point.y, button.get_width()].map(Math.round);
             places.set(column, [...places.get(column) ?? [], JSON.stringify(place)]);
         }
@@ -451,7 +458,7 @@ async function runChecks(app) {
     expect('a suggestion of 1 GB or more is brown', sizeClasses(root, '8.3 GB').includes('harava-size-brown'), true);
     expect('a suggestion below 100 MB has no color',
         sizeClasses(root, '60 MB').some(c => c.startsWith('harava-size-')), false);
-    click(row(root, 'myapp-* (2)'), 'Remove all');
+    click(row(root, 'myapp-* (2)'), 'Remove all…');
     await waitForDialog();
     expect('remove a group asks', question(), {
         title: 'Remove 2 similar items, 4.4 GB?',
@@ -463,7 +470,7 @@ async function runChecks(app) {
     expect('Cancel runs nothing', actions(), []);
 
     GLib.file_set_contents(`${SHELL_FAKE}/calls.log`, '');
-    click(row(root, 'myapp-* (2)'), 'Remove all');
+    click(row(root, 'myapp-* (2)'), 'Remove all…');
     await waitForDialog();
     await answer('Remove these 2');
     await waitForCall(`remove ${MEMBERS} --json`);
@@ -472,7 +479,7 @@ async function runChecks(app) {
     await waitFor('the menu reads the status', () => readFile(`${SHELL_FAKE}/calls.log`).includes('status'));
 
     await open('ok', 'suggestions');
-    click(row(root, 'myapp-* (2)'), 'Remove all');
+    click(row(root, 'myapp-* (2)'), 'Remove all…');
     await waitForDialog();
     await answer('Remove now and later');
     await waitForCall(`remove --standing ${GROUP} ${MEMBERS} --json`);
@@ -481,7 +488,7 @@ async function runChecks(app) {
 
     await open('ok', 'suggestions');
     writeFake('skipped', '1a2b3c4d5e6f7081');
-    click(row(root, 'myapp-* (2)'), 'Remove all');
+    click(row(root, 'myapp-* (2)'), 'Remove all…');
     await waitForDialog();
     await answer('Remove these 2');
     await waitFor('the result with a skipped item', () => shows(root, 'Removed 1 item, 1.2 GB. Skipped 1. ' +
@@ -537,7 +544,7 @@ async function runChecks(app) {
 
     root = await open('many', 'suggestions');
     expect('a long list has all rows', current()._pages.get('suggestions').view.list.length, 34);
-    click(row(root, 'run-* (120)'), 'Remove all');
+    click(row(root, 'run-* (120)'), 'Remove all…');
     await waitForDialog();
     expect('the question of a long group', question().title, 'Remove 120 similar items, 120 MB?');
     await answer('Cancel');
@@ -564,16 +571,16 @@ async function runChecks(app) {
 
     // One entry. The plan is new when the command runs.
     expect('the buttons of a list entry', buttons(row(root, '/home/user/tmp/tmpk2j4h1x9')).map(buttonText),
-        ['Remove', 'Open']);
+        ['Remove…', 'Open']);
     expect('a list entry shows its proof', shows(root, 'the name matches tmp followed by 8 characters'), true);
-    click(row(root, '/home/user/tmp/tmpk2j4h1x9'), 'Remove');
+    click(row(root, '/home/user/tmp/tmpk2j4h1x9'), 'Remove…');
     await waitForDialog();
     expect('the removal of one entry asks', question(),
         {title: 'Remove /home/user/tmp/tmpk2j4h1x9, 1.0 GB?', buttons: ['Cancel', 'Remove this item']});
     await answer('Cancel');
     await quiet();
     expect('Cancel removes no entry', actions(), []);
-    click(row(root, '/home/user/tmp/tmpk2j4h1x9'), 'Remove');
+    click(row(root, '/home/user/tmp/tmpk2j4h1x9'), 'Remove…');
     await waitForDialog();
     writeFake('plan_id', 'feedfacecafebeef');
     writeFake('skipped', TEMPORARY);
@@ -588,7 +595,7 @@ async function runChecks(app) {
     const GO = 'Go build cache is larger than its limit · go cache';
     const NAMES = 'Name of a temporary-file program';
     await open('dry-run', 'list');
-    click(root, 'Remove all');
+    click(root, 'Remove all…');
     await waitForDialog();
     expect('the removal of the list asks', question(),
         {title: 'Remove 2 items, 18 GB?', buttons: ['Cancel', 'Remove 2 items, 18 GB']});
@@ -621,7 +628,7 @@ async function runChecks(app) {
     await waitFor('Enter closes the question', () => !dialog());
     await quiet();
     expect('Enter removes nothing', actions(), []);
-    click(root, 'Remove all');
+    click(root, 'Remove all…');
     await waitForDialog();
     button(dialog(), /^Remove /).grab_focus();
     for (const key of ['Return', 'KP_Enter', 'ISO_Enter'])
@@ -633,13 +640,13 @@ async function runChecks(app) {
     await waitFor('Escape closes the question', () => !dialog());
     await quiet();
     expect('Escape removes nothing', actions(), []);
-    click(root, 'Remove all');
+    click(root, 'Remove all…');
     await waitForDialog();
     await answer('Cancel');
     await quiet();
     expect('Cancel removes nothing', actions(), []);
 
-    click(root, 'Remove all');
+    click(root, 'Remove all…');
     await waitForDialog();
     check(GO).active = false;
     expect('the button has the selection', redButton(), ['Remove 1 item, 1.0 GB', true]);
@@ -656,7 +663,7 @@ async function runChecks(app) {
     await waitFor('the history', () => current()._stack.visible_child_name === 'history');
 
     await open('dry-run', 'list');
-    click(root, 'Remove all');
+    click(root, 'Remove all…');
     await waitForDialog();
     check(GO).active = false;
     await answer('Remove 1 item, 1.0 GB');
@@ -734,7 +741,7 @@ async function runChecks(app) {
     await current().reload();
     writeFake('skipped', 'd1\nd2');
     writeFake('failed', 't5');
-    click(root, 'Remove all');
+    click(root, 'Remove all…');
     await waitForDialog();
     await answer('Remove 950 items, 108 GB');
     await waitForCall(`approve --plan ${LONG_PLAN} --json`);
@@ -754,7 +761,7 @@ async function runChecks(app) {
     const notes = Array.from({length: 12}, (_, i) =>
         `/home/user/src/worktrees/feature-${i}: the branch feature-${i} stays`);
     writeFake('notes', notes.join('\n'));
-    click(root, 'Remove all');
+    click(root, 'Remove all…');
     await waitForDialog();
     await answer('Remove 2 items, 18 GB');
     const noted = await waitFor('the notes', () => [...widgets(root)].find(isLabel(
@@ -768,7 +775,7 @@ async function runChecks(app) {
 
     // A list that changed while the question was open.
     await open('dry-run', 'list');
-    click(root, 'Remove all');
+    click(root, 'Remove all…');
     await waitForDialog();
     writeFake('plan_id', 'feedfacecafebeef');
     await current().reload();
@@ -779,7 +786,7 @@ async function runChecks(app) {
     expect('only one command for a refused list', actions(), [`approve --plan ${PLAN} --json`]);
 
     await open('dry-run', 'list');
-    click(root, 'Remove all');
+    click(root, 'Remove all…');
     await waitForDialog();
     writeFake('plan_id', 'null');
     await answer('Remove 2 items, 18 GB');
@@ -790,7 +797,7 @@ async function runChecks(app) {
     ], [true, true]);
 
     await open('dry-run', 'list');
-    click(root, 'Remove all');
+    click(root, 'Remove all…');
     await waitForDialog();
     window().close();
     await waitFor('the close of the window cancels the question', () => !dialog());
@@ -813,7 +820,7 @@ async function runChecks(app) {
     await answer('Cancel');
     await quiet();
     expect('only one question was open', [dialog(), actions()], [null, []]);
-    click(row(root, '/home/user/tmp/tmpk2j4h1x9'), 'Remove');
+    click(row(root, '/home/user/tmp/tmpk2j4h1x9'), 'Remove…');
     await waitForDialog();
     current().showPage('remove');
     await quiet();
@@ -831,22 +838,65 @@ async function runChecks(app) {
     await waitFor('the error', () => shows(root, /^Cannot read the list\. .*permission denied \(fake error\)$/));
     expect('with an error, remove opens no question', dialog(), null);
 
-    // Automatic removal.
+    // Automatic removal: the check box of the question.
     const automatic = () => [...widgets(dialog())].filter(isLabel(/^• /)).at(-1).label;
-    const TURN_ON = 'Remove all and turn on automatic removal';
-    await open('dry-run', 'list');
-    click(root, TURN_ON);
+    const groupsActive = () => checks().map(widget => widget.is_sensitive());
+    const boxState = () => [turnOnBox().active, turnOnBox().is_sensitive(), shows(dialog(), ALL_GROUPS)];
+    const STAYS_OFF = '• Automatic removal stays off.';
+    const NO_TIMER = '• The mode changes to apply. Harava removes nothing automatically until the timer runs.';
+    root = await open('dry-run', 'list');
+    expect('one button removes the list', buttons(root).map(buttonText).filter(text => /^Remove all/.test(text)),
+        ['Remove all…']);
+    click(root, 'Remove all…');
     await waitForDialog();
-    expect('the question that turns on automatic removal', question(), {
-        title: 'Remove 2 items, 18 GB, and turn on automatic removal?',
-        buttons: ['Cancel', 'Remove 2 items, 18 GB'],
-    });
-    expect('it has no check boxes and the groups', [checks().length, shows(dialog(), GO), shows(dialog(), NAMES)],
-        [0, true, true]);
-    expect('with no timer, harava removes nothing automatically', automatic(),
-        '• The mode changes to apply. Harava removes nothing automatically until the timer runs.');
+    expect('the box is off and active at the start', boxState(), [false, true, false]);
+    expect('with the box off, automatic removal stays off', automatic(), STAYS_OFF);
+    turnOnBox().active = true;
+    expect('the box changes no title and no button', question(),
+        {title: 'Remove 2 items, 18 GB?', buttons: ['Cancel', 'Remove 2 items, 18 GB']});
+    expect('with the box on, the groups cannot change', groupsActive(), [false, false]);
+    expect('with the box on and no timer, harava removes nothing automatically', automatic(), NO_TIMER);
+    await sleep(300);
+    await shot('question-turn-on');
+    turnOnBox().active = false;
+    expect('with the box off again, the groups can change', [groupsActive(), automatic()],
+        [[true, true], STAYS_OFF]);
+    check(GO).active = false;
+    expect('a cleared group makes the box not active', boxState(), [false, false, true]);
+    await sleep(300);
+    await shot('question-turn-on-inactive');
+    check(GO).active = true;
+    expect('all groups make the box active again', boxState(), [false, true, false]);
+    turnOnBox().active = true;
+    check(GO).active = false;
+    expect('a cleared group makes the box off', [boxState(), automatic()], [[false, false, true], STAYS_OFF]);
+    check(GO).active = true;
+    turnOnBox().active = true;
+    await answer('Cancel');
+    await quiet();
+    expect('Cancel with the box on gives no command, and the mode stays',
+        [actions(), JSON.parse(readFile(`${FAKE}/config.json`)).mode], [[], 'dry-run']);
+    click(root, 'Remove all…');
+    await waitForDialog();
+    expect('the box is off at the start of each question', turnOnBox().active, false);
+    turnOnBox().active = true;
+    await pressKey('Escape');
+    await waitFor('Escape closes the question', () => !dialog());
+    await quiet();
+    expect('Escape with the box on gives no command, and the mode stays',
+        [actions(), JSON.parse(readFile(`${FAKE}/config.json`)).mode], [[], 'dry-run']);
+    click(root, 'Remove all…');
+    await waitForDialog();
+    await answer('Remove 2 items, 18 GB');
+    await waitForCall(`approve --plan ${PLAN} --json`);
+    expect('with the box off, the command has no --apply', actions(), [`approve --plan ${PLAN} --json`]);
+    await open('dry-run', 'list');
+    click(root, 'Remove all…');
+    await waitForDialog();
+    turnOnBox().active = true;
     await answer('Remove 2 items, 18 GB');
     await waitForCall(`approve --plan ${PLAN} --apply --json`);
+    expect('with the box on, the command has --apply', actions(), [`approve --plan ${PLAN} --apply --json`]);
     expect('the result tells the mode', shows(root, 'Removed 2 items, 18 GB.\nThe mode is now apply.'), true);
 
     const PAUSED = `• Automatic removal is paused until ${formatClock('2026-11-26T15:00:00Z', new Date())}.`;
@@ -871,22 +921,30 @@ async function runChecks(app) {
         await current().reload();
         const stop = states === null ? () => {} : await startSystemd(...states);
         const what = `mode ${mode}, timer ${states ?? 'unknown'}, ${scenario}`;
-        expect(`${what}: the buttons of the list`, [TURN_ON, 'Remove all']
-            .map(text => buttons(root).some(widget => buttonText(widget) === text)), [mode === 'dry-run', true]);
-        click(root, 'Remove all');
+        expect(`${what}: one button removes the list`,
+            buttons(root).map(buttonText).filter(other => /^Remove all/.test(other)), ['Remove all…']);
+        click(root, 'Remove all…');
         await waitForDialog();
+        expect(`${what}: the question has the box only in the mode dry-run`, turnOnBox() !== null,
+            mode === 'dry-run');
         expect(`${what}: the text of the question`, automatic(), text);
         await answer('Cancel');
         stop();
     }
-    await open('dry-run', 'list');
-    const stopSystemd = await startSystemd('active', 'enabled');
-    click(root, TURN_ON);
-    await waitForDialog();
-    expect('with a timer, automatic removal turns on', automatic(),
-        '• Automatic removal turns on: the timer makes its own list and removes it with no question.');
-    await answer('Cancel');
-    stopSystemd();
+    for (const [states, text] of [
+        [['active', 'enabled'], '• Automatic removal turns on: the timer makes its own list and removes it with no question.'],
+        [['inactive', 'disabled'], NO_TIMER],
+        [null, NO_TIMER],
+    ]) {
+        await open('dry-run', 'list');
+        const stop = states === null ? () => {} : await startSystemd(...states);
+        click(root, 'Remove all…');
+        await waitForDialog();
+        turnOnBox().active = true;
+        expect(`with the box on, timer ${states ?? 'unknown'}`, automatic(), text);
+        await answer('Cancel');
+        stop();
+    }
 
     root = await open('dry-run', 'list');
     writeFake('plan_id', 'missing');
@@ -914,7 +972,7 @@ async function runChecks(app) {
     expect('the usage shows', rowNames(root), ['Podman volumes', 'Podman images', '/home/user/.cache',
         '/home/user/.cache/example-tool']);
     expect('podman has no buttons', buttons(row(root, 'Podman volumes')).length, 0);
-    click(row(root, '/home/user/.cache'), 'Add as path');
+    click(row(root, '/home/user/.cache'), 'Add as path…');
     await waitForDialog();
     expect('a new path asks', question().title, 'Add /home/user/.cache as a cleaning path?');
     await answer('Add');
@@ -980,7 +1038,7 @@ async function runChecks(app) {
     // The window closes while a removal runs: the removal runs to its end.
     root = await open('ok', 'suggestions');
     writeFake('slow', '');
-    click(row(root, 'myapp-cache'), 'Remove');
+    click(row(root, 'myapp-cache'), 'Remove…');
     await waitForDialog();
     await answer('Remove this item');
     await waitFor('the removal starts', () => actions().includes(`remove ${VOLUME} --json`));
@@ -1021,7 +1079,7 @@ async function runQuitChecks(app) {
     await waitFor('the suggestions', () => shows(root, 'myapp-cache'));
     click(row(root, 'myapp-cache'), 'Keep');
     await waitFor('the keep starts', () => calls().includes(`keep ${VOLUME}`));
-    click(row(root, 'myapp-cache'), 'Remove');
+    click(row(root, 'myapp-cache'), 'Remove…');
     await waitFor('the question', () => root.visible_dialog && buttons(root.visible_dialog).length > 0);
     await sleep(300);
     click(root.visible_dialog, 'Remove this item');

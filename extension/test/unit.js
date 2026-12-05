@@ -200,52 +200,68 @@ check('one reason in two classes gives two groups', removalGroups([
     listed('b', 1, 'package_cache', 'package_cache', 'package download cache'),
 ]).map(g => g.title), ['Package download cache · build output', 'Package download cache · package cache']);
 
+// The message of the error that `run` throws, or its result.
+const thrown = run => {
+    try {
+        return run();
+    } catch (error) {
+        return error.message;
+    }
+};
+
 const statusOf = mode => ({...base, mode});
-const ask = (mode, timer, turnOn = false) => removalQuestion(four, {status: statusOf(mode), timer, turnOn, now});
+const ask = (mode, timer) => removalQuestion(four, {status: statusOf(mode), timer, now});
 const removeList = ask('dry-run', 'off');
-check('the question of the list', [removeList.title, removeList.detail, removeList.canSelect],
+check('the question of the list', [removeList.title, removeList.detail, removeList.canTurnOn],
     ['Remove 5 items, 15 GB?', 'The list is from the scan at 11:42.', true]);
-check('the question tells what happens next', removeList.next, [
+check('the question tells what happens next', removeList.next(false), [
     'Harava examines each item again and skips an item that changed.',
     'The removal is final. There is no trash.',
     'Suggestions and unselected items stay.',
     'Automatic removal stays off.',
 ]);
 check('the button for all groups', removeList.button(removeList.groups), 'Remove 5 items, 15 GB');
-check('all groups: the plan with no --only', removeList.command(removeList.groups),
+check('all groups: the plan with no --only', removeList.command(removeList.groups, false),
     ['approve', '--plan', four.plan_id, '--json']);
 const [dangling, temporaryNames] = removeList.groups;
 check('the button for two groups', removeList.button([dangling, temporaryNames]), 'Remove 3 items, 12 GB');
-check('some groups: --only for each item', removeList.command([dangling, temporaryNames]),
+check('some groups: --only for each item', removeList.command([dangling, temporaryNames], false),
     ['approve', '--plan', four.plan_id, '--only', 'b', '--only', 'c', '--only', 'a', '--json']);
 check('the button for one item', removeList.button([temporaryNames]), 'Remove 1 item, 5.0 GB');
 check('the button for no group', removeList.button([]), 'Remove 0 items, 0 B');
-let noGroup = null;
-try {
-    noGroup = removeList.command([]);
-} catch (error) {
-    noGroup = error.message;
-}
-check('no group has no command, because a command with no --only removes all', noGroup, 'No group is selected.');
+check('no group has no command, because a command with no --only removes all',
+    thrown(() => removeList.command([], false)), 'No group is selected.');
 
-const turnOn = ask('dry-run', 'on', true);
-check('the question that turns on automatic removal', [turnOn.title, turnOn.canSelect, turnOn.next.slice(2)], [
-    'Remove 5 items, 15 GB, and turn on automatic removal?', false, [
-        'Suggestions stay.',
-        'Automatic removal turns on: the timer makes its own list and removes it with no question.',
-    ],
-]);
-check('the command that turns on automatic removal', turnOn.command(turnOn.groups),
+// The check box "Turn on automatic removal".
+check('in mode apply, the question cannot turn on automatic removal', ask('apply', 'on').canTurnOn, false);
+check('all groups and the box on: --apply and no --only', removeList.command(removeList.groups, true),
     ['approve', '--plan', four.plan_id, '--apply', '--json']);
-const alreadyOn = ask('apply', 'on', true);
-check('in mode apply, there is nothing to turn on',
-    [alreadyOn.title, alreadyOn.canSelect, alreadyOn.command(alreadyOn.groups)],
-    ['Remove 5 items, 15 GB?', true, ['approve', '--plan', four.plan_id, '--json']]);
+const ONLY_ALL = 'Automatic removal turns on only with all groups.';
+check('some groups and the box on is an error', thrown(() => removeList.command([dangling], true)), ONLY_ALL);
+check('no group and the box on is an error', thrown(() => removeList.command([], true)), 'No group is selected.');
+check('in mode apply, the box on is an error',
+    thrown(() => ask('apply', 'on').command(removeList.groups, true)), 'The mode is apply already.');
+for (const selected of [removeList.groups, [dangling], [temporaryNames, dangling]]) {
+    check(`the box off never gives --apply: ${selected.length} groups`,
+        removeList.command(selected, false).includes('--apply'), false);
+}
+for (const [timer, text] of [
+    ['on', 'Automatic removal turns on: the timer makes its own list and removes it with no question.'],
+    ['off', 'The mode changes to apply. Harava removes nothing automatically until the timer runs.'],
+    ['unknown', 'The mode changes to apply. Harava removes nothing automatically until the timer runs.'],
+]) {
+    const question = ask('dry-run', timer);
+    check(`line 4 with the box on, timer ${timer}`, question.next(true)[3], text);
+    check(`line 4 with the box off, timer ${timer}`, question.next(false)[3], 'Automatic removal stays off.');
+    check(`the box changes only line 4, timer ${timer}`, question.next(true).slice(0, 3),
+        question.next(false).slice(0, 3));
+}
+check('the title does not change with the box', ask('dry-run', 'on').title, 'Remove 5 items, 15 GB?');
 
 check('a list with no ID has no question',
-    removalQuestion({...four, plan_id: undefined}, {status: base, timer: 'off', turnOn: false, now}), null);
+    removalQuestion({...four, plan_id: undefined}, {status: base, timer: 'off', now}), null);
 check('an empty list has no question', removalQuestion({...four, plan_id: null, count: 0, entries: []},
-    {status: base, timer: 'off', turnOn: false, now}), null);
+    {status: base, timer: 'off', now}), null);
 
 const automatic = (mode, timer, pause = {}) => automaticText({...statusOf(mode), ...pause}, timer, false, now);
 const pauseUntil = {state: 'paused', paused_until: local(2026, 11, 26, 14, 5)};
