@@ -189,13 +189,13 @@ The preferences window reads the config with `harava config get` and `harava rul
 | Page | Content and commands |
 |---|---|
 | Paths | The roots. For each root: the policy (`config set roots.N.policy`), the build output age (`config set roots.N.build_output_age_days`, 0 is the default of the policy) and "Remove" (`harava root remove <PATH>`, with the path as the config has it). Before a change of the policy or the age, the window reads `config get roots` and finds `N` from the path, because the list can change after the window read it. When the path is gone, a message shows and the window reads the config again. "Add a path" runs `harava root add --policy suggest-only -- <PATH>`. The `--` ends the options, so that harava reads a typed path that starts with `-` as a path and refuses it. |
-| Exceptions | The glob patterns (`config set exceptions`), the standing rules with "Cancel" (`harava rule cancel <ID>`), and the keep decisions with "Cancel" (`harava unkeep <ID>`). |
+| Exceptions | The glob patterns (`config set exceptions`), the kept container images with "Remove" and "Add" (`config set keep_images`), the standing rules with "Cancel" (`harava rule cancel <ID>`), and the keep decisions with "Cancel" (`harava unkeep <ID>`). |
 | Limits | One age limit for each key of `age_days`, the size limits, and the free space target. |
 | Volumes | "suggest" or "auto" for each class of container volume. |
 | Mode | "Automatic removal": "Off (dry run)" is the mode `dry-run`, "On (apply)" is the mode `apply`. The page tells what the timer does in each mode, and that the buttons of the menu and the window work in the same way in the two modes. The row "Timer" shows if the timer is on or off. When it is off, the row has the command that starts it. The window does not start the timer. |
 | About | The version of the extension and of harava (`harava --version`), and "Show history file", which opens the history file in its default application. This page also shows when harava fails. |
 
-The changes run one after the other, in the order of the clicks. When harava refuses a change, a message shows the reason and the window reads the config again. For example, during a long `clean` harava refuses each change of the config with "another harava run is active". The newest message shows first. After a change of a list (paths, exceptions, rules, keep decisions), the window reads the config again.
+The changes run one after the other, in the order of the clicks. When harava refuses a change, a message shows the reason and the window reads the config again. For example, during a long `clean` harava refuses each change of the config with "another harava run is active". The newest message shows first. After a change of a list (paths, exceptions, kept images, rules, keep decisions), the window reads the config again.
 
 ## Tests
 

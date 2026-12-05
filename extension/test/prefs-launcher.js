@@ -190,6 +190,11 @@ async function runChecks(window) {
     expect('no harava version while harava fails',
         row(page(window, 'about'), 'Harava version').subtitle, 'unknown');
 
+    // The fake copied its fixture config at the first call. The pages show
+    // it with one kept image.
+    const fixtureConfig = JSON.parse(readFile('config.json'));
+    fixtureConfig.keep_images = ['fedora:44'];
+
     // A config that the pages cannot show gives the error page, not the
     // loading page.
     GLib.file_set_contents(`${FAKE}/scenario`, 'ok');
@@ -199,7 +204,7 @@ async function runChecks(window) {
         [...widgets(window)].find(w => w instanceof Adw.PreferencesRow && w.title === 'config.roots is undefined'));
     expect('a config with no roots shows the error page', pageNames(window), ['error', 'about']);
 
-    GLib.unlink(`${FAKE}/config.json`);
+    GLib.file_set_contents(`${FAKE}/config.json`, JSON.stringify(fixtureConfig));
     tryAgain(pageError);
     await waitFor('the pages', () => PAGES.every(name => pageNames(window).includes(name)));
     expect('pages', pageNames(window), PAGES);
@@ -255,6 +260,22 @@ async function runChecks(window) {
     clearCalls();
     rowButton(page(window, 'exceptions'), 'Keep unknown items: work files', 'Cancel').emit('clicked');
     await waitForCall('rule cancel 7e6d5c4b3a291807', true);
+
+    expect('the kept images show the config', hasRow(page(window, 'exceptions'), 'fedora:44'), true);
+    clearCalls();
+    const addImage = row(page(window, 'exceptions'), 'Add an image name or ID, for example fedora:44');
+    addImage.text = ' quay.io/example/tool ';
+    addImage.emit('apply');
+    const added = 'config set keep_images ["fedora:44","quay.io/example/tool"]';
+    await waitForCall(added, true);
+    expect('Add reads the list, then sets the new list', calls().slice(0, 2),
+        ['config get keep_images', added]);
+    expect('the new image shows after the change', hasRow(page(window, 'exceptions'), 'quay.io/example/tool'), true);
+
+    clearCalls();
+    rowButton(page(window, 'exceptions'), 'fedora:44', 'Remove').emit('clicked');
+    await waitForCall('config set keep_images ["quay.io/example/tool"]', true);
+    expect('the removed image is gone', hasRow(page(window, 'exceptions'), 'fedora:44'), false);
 
     clearCalls();
     const add = row(page(window, 'paths'), 'Add a path, for example ~/src/worktrees');

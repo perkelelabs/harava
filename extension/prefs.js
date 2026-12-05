@@ -291,6 +291,19 @@ class PreferencesController {
             this._editList('exceptions', list => [...list, pattern])));
         page.add(globs);
 
+        const images = new Adw.PreferencesGroup({
+            title: 'Kept images',
+            description: 'Harava never removes or suggests the container images with these ' +
+                'names or IDs. A name with no tag, for example fedora, keeps all tags.',
+        });
+        for (const image of config.keep_images) {
+            images.add(this._buttonRow(image, null, 'Remove',
+                () => this._editList('keep_images', list => list.filter(i => i !== image))));
+        }
+        images.add(this._addRow('Add an image name or ID, for example fedora:44', image =>
+            this._editList('keep_images', list => [...list, image])));
+        page.add(images);
+
         const standing = new Adw.PreferencesGroup({
             title: 'Standing rules',
             description: 'Decisions from the menu for similar suggestions: the same ' +
