@@ -10,9 +10,9 @@ import {
     suggestedItems, targetBytes, tildePath,
 } from '../format.js';
 import {
-    GROUP_MAX_BYTES, GROUP_MIN_COUNT, approveGroup, approveOne, automaticText, decide, historyRows, itemIds, listRows,
-    mergeRows, notRemovedRows, removalGroups, removalList, removalQuestion,
-    removalResult,
+    GROUP_MAX_BYTES, GROUP_MIN_COUNT, approveGroup, approveOne, automaticText, decide, groupRuleEntry, historyRows,
+    itemIds, listRows, mergeRows, notRemovedRows, removalGroups, removalList, removalQuestion, removalResult,
+    ruleCommand, ruleQuestion,
 } from '../window/decide.js';
 
 let failures = 0;
@@ -439,6 +439,82 @@ check('a plan with no ID is refused', refusedGroup(groupRow, {...groupPlan, plan
 check('no plan is refused', refusedGroup(groupRow, {...groupPlan, plan_id: null, entries: []}), GROUP_CHANGED);
 check('a group with no members never gives a command with no --only',
     refusedGroup({...groupRow, entries: [], count: 0}, groupPlan), GROUP_CHANGED);
+
+// From a list row to the rule setting.
+const GO_SETTING = {key: 'go_cache_limit', root: null, kind: 'size', title: 'Go build cache limit'};
+const TEMPORARY_SETTING = {key: 'age_days.temporary', root: null, kind: 'days', title: 'Temporary file age limit'};
+const ROOT_SETTING = {key: 'build_output_age_days', root: '~/tmp', kind: 'days', title: 'Build output age limit'};
+check('the fixture has the setting field', pending.entries.map(entry => entry.setting),
+    [GO_SETTING, TEMPORARY_SETTING]);
+const ruleOf = (entry, setting) => ruleQuestion({...entry, setting}, '/home/user');
+check('the rule question of a size', ruleOf(goCache, GO_SETTING), {
+    title: 'Rule for ~/.cache/go-build',
+    body: 'Go build cache is larger than its limit: 16G is more than the limit 15G.\n\n' +
+        'A new value does not change the list until the next scan.',
+    setting: GO_SETTING,
+    name: 'Go build cache limit',
+    hint: 'A size with K, M, G or T, for example 15G.',
+});
+check('the rule question of days', ruleOf(temporary, TEMPORARY_SETTING), {
+    title: 'Rule for ~/tmp/tmpk2j4h1x9',
+    body: 'Name of a temporary-file program: the name matches tmp followed by 8 characters.\n\n' +
+        'A new value does not change the list until the next scan.',
+    setting: TEMPORARY_SETTING,
+    name: 'Temporary file age limit',
+    hint: 'A number of days, 1 or more.',
+});
+check('the rule question of the days of a root', [ruleOf(temporary, ROOT_SETTING).name,
+    ruleOf(temporary, ROOT_SETTING).hint], [
+    'Build output age limit of ~/tmp',
+    'A number of days. 0 uses the default of the policy of the cleaning path.',
+]);
+const noSetting = reason => ruleQuestion({...temporary, reason, setting: null}, '/home/user');
+check('a standing rule has no setting', [noSetting('standing_remove').setting,
+    noSetting('standing_remove').body.split('\n\n')[1]],
+[null, 'A standing rule puts this item in the list. Cancel the rule on the page Exceptions of the settings.']);
+check('a merged pull request has no limit', noSetting('merged_pull_request').body.split('\n\n')[1],
+    'This rule has no limit. Only the policy of the cleaning path decides it. ' +
+    'Change the policy on the page Paths of the settings.');
+check('an entry of an older harava has no setting', ruleQuestion({...temporary, setting: undefined}, '/home/user'),
+    {
+        title: 'Rule for ~/tmp/tmpk2j4h1x9',
+        body: 'Name of a temporary-file program: the name matches tmp followed by 8 characters.\n\n' +
+            'The window does not know the setting of this rule. Change it in the settings.',
+        setting: null,
+        name: null,
+        hint: null,
+    });
+const ruleGroup = groupRuleEntry({...groupRow, entries: groupRow.entries.map(entry =>
+    ({...entry, setting: TEMPORARY_SETTING}))}, '/home/user');
+check('the rule question of a group row', [ruleQuestion(ruleGroup, '/home/user').title, ruleGroup.evidence,
+    ruleGroup.setting], ['Rule for 12 items in ~/tmp', 'each smaller than 100 MB', TEMPORARY_SETTING]);
+
+const STALE = 'The list is from the scan before this change.';
+check('the command of a size', ruleCommand(GO_SETTING, '20G', null),
+    {args: ['config', 'set', 'go_cache_limit', '20G'], message: `Go build cache limit is 20G now. ${STALE}`});
+check('the command of days', ruleCommand(TEMPORARY_SETTING, 2, null),
+    {args: ['config', 'set', 'age_days.temporary', '2'], message: `Temporary file age limit is 2 days now. ${STALE}`});
+check('one day', ruleCommand(TEMPORARY_SETTING, 1, null).message, `Temporary file age limit is 1 day now. ${STALE}`);
+const rootsNow = [{path: '~/src/worktrees'}, {path: '~/tmp'}];
+check('the command of a root uses the index of the roots at the time of the command',
+    ruleCommand(ROOT_SETTING, 5, rootsNow), {
+        args: ['config', 'set', 'roots.1.build_output_age_days', '5'],
+        message: `Build output age limit of ~/tmp is 5 days now. ${STALE}`,
+    });
+check('0 days of a root saves null', ruleCommand(ROOT_SETTING, 0, rootsNow), {
+    args: ['config', 'set', 'roots.1.build_output_age_days', 'null'],
+    message: `Build output age limit of ~/tmp is the default of the policy now. ${STALE}`,
+});
+check('a root that is gone gives no command', thrown(() => ruleCommand(ROOT_SETTING, 5, [{path: '~/src'}])),
+    '~/tmp is not a cleaning path now. Harava did not change the setting.');
+check('days below 1 give no command', thrown(() => ruleCommand(TEMPORARY_SETTING, 0, null)),
+    '0 is not a number of days of 1 or more. Harava did not change the setting.');
+check('days below 0 of a root give no command', thrown(() => ruleCommand(ROOT_SETTING, -1, rootsNow)),
+    '-1 is not a number of days of 0 or more. Harava did not change the setting.');
+check('a size with no unit gives no command', thrown(() => ruleCommand(GO_SETTING, '20', null)),
+    '"20" is not a size, for example 15G. Harava did not change the setting.');
+check('an empty size gives no command', thrown(() => ruleCommand(GO_SETTING, ' ', null)),
+    '"" is not a size, for example 15G. Harava did not change the setting.');
 const dryRun = {...base, mode: 'dry-run', pending_count: 2, recent: base.recent.map(e => ({...e, dry_run: true}))};
 check('Show all of a dry run shows its list', showAllPage(dryRun), 'list');
 check('Show all with removals shows the history', showAllPage({...dryRun, recent: base.recent}), 'history');

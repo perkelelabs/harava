@@ -11,13 +11,13 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import {details, formatAgo, formatBytes, plural, tildePath} from '../format.js';
-import {isCancelled, runHarava, runHaravaJson} from '../harava.js';
+import {isCancelled, runHarava, runHaravaConfig, runHaravaJson} from '../harava.js';
 import {timerState} from '../timer.js';
 import {
-    approveGroup, approveOne, decide, historyRows, itemIds, itemNames, listRows, notRemovedRows, removalList,
-    removalQuestion, removalResult,
+    approveGroup, approveOne, decide, groupRuleEntry, historyRows, itemIds, itemNames, listRows, notRemovedRows,
+    removalList, removalQuestion, removalResult, ruleCommand, ruleQuestion,
 } from './decide.js';
-import {ask, askRemoval} from './dialogs.js';
+import {ask, askRemoval, askRule} from './dialogs.js';
 import {RowList, hbox, label, plainRow, planRow, sizeCss, suggestionRow, usageRow, vbox} from './rows.js';
 
 export const APP_ID = 'pet.repo.harava';
@@ -188,14 +188,16 @@ export class HaravaWindow {
             tooltip_text: 'Settings',
             css_classes: ['flat'],
         });
-        button.connect('clicked', async () => {
-            try {
-                await openPreferences();
-            } catch (error) {
-                this._showToast({text: `Cannot open the settings. ${error.message}`, stays: true});
-            }
-        });
+        button.connect('clicked', () => this._openSettings());
         return button;
+    }
+
+    async _openSettings() {
+        try {
+            await openPreferences();
+        } catch (error) {
+            this._showToast({text: `Cannot open the settings. ${error.message}`, stays: true});
+        }
     }
 
     // A page, or 'remove' for the removal list and its question. A name that
@@ -270,8 +272,10 @@ export class HaravaWindow {
         const view = new ListPage(row => planRow(row, {
             remove: item => this._removeListed(item),
             open: item => this._showInFileManager(item.path, true),
+            rule: item => this._askRule(item),
             removeGroup: group => this._removeGroup(group),
             openGroup: group => this._showInFileManager(group.directory, false),
+            ruleGroup: group => this._askRule(groupRuleEntry(group, HOME)),
             toggle: group => {
                 if (!openGroups.delete(group.key))
                     openGroups.add(group.key);
@@ -287,9 +291,14 @@ export class HaravaWindow {
                 return;
             }
             const {summary, detail, canApprove} = removalList(pending, new Date());
-            view.actions.visible = canApprove;
+            removeAll.visible = canApprove;
             view.showRows(summary, detail, listRows(pending, openGroups));
         };
+        // A new list replaces the list that the page shows. The scan removes
+        // nothing in any mode (ADR 0007).
+        const scan = new Gtk.Button({label: 'Scan again'});
+        scan.connect('clicked', () => this._command(['clean', '--dry-run'], 'The scan is done. Nothing was removed.'));
+        view.actions.append(scan);
         const removeAll = new Gtk.Button({label: 'Remove all…', css_classes: ['destructive-action']});
         removeAll.connect('clicked', () => this._removeList());
         view.actions.append(removeAll);
@@ -403,6 +412,50 @@ export class HaravaWindow {
         const {question, command} = approveGroup(group, HOME);
         if (await ask(this.window, question) !== null)
             await this._remove(async () => command(await runHaravaJson(['pending', '--json'], null)), true);
+    }
+
+    // "Rule…" of a row: the question shows the value of the setting in the
+    // config, and "Save" changes it with harava config set.
+    async _askRule(entry) {
+        const question = ruleQuestion(entry, HOME);
+        let value = null;
+        if (question.setting !== null) {
+            try {
+                value = await this._readSetting(question.setting);
+            } catch (error) {
+                if (!isCancelled(error))
+                    this._showToast({text: `Cannot read the setting. ${error.reason ?? error.message}`, stays: true});
+                return;
+            }
+        }
+        const answer = await askRule(this.window, question, value);
+        if (answer === 'settings')
+            await this._openSettings();
+        else if (answer !== null)
+            await this._setRule(question.setting, answer);
+    }
+
+    // For a root, null is the default of its policy, which the question
+    // shows as 0.
+    async _readSetting(setting) {
+        if (setting.root === null)
+            return runHaravaConfig(['config', 'get', setting.key], this._cancellable);
+        const roots = await runHaravaConfig(['config', 'get', 'roots'], this._cancellable);
+        const root = roots.find(other => other.path === setting.root);
+        if (root === undefined)
+            throw new Error(`${setting.root} is not a cleaning path now.`);
+        return root[setting.key] ?? 0;
+    }
+
+    // The index of a root comes from the config at the time of the command,
+    // because the list of roots can change after the question opened.
+    _setRule(setting, value) {
+        return this._run(async () => {
+            const roots = setting.root === null ? null : await runHaravaConfig(['config', 'get', 'roots'], null);
+            const {args, message} = ruleCommand(setting, value, roots);
+            await runHarava(args, null, this._app.terminate);
+            return {text: message, stays: false};
+        });
     }
 
     // harava refuses a path in the tool storage.

@@ -326,6 +326,100 @@ export function approveGroup(group, home) {
     };
 }
 
+// The texts of the rules that have no setting: where a person changes the
+// rule. The rules of the other reasons have a `setting`.
+const NO_SETTING = {
+    standing_remove: 'A standing rule puts this item in the list. Cancel the rule on the page Exceptions ' +
+        'of the settings.',
+    merged_pull_request: 'This rule has no limit. Only the policy of the cleaning path decides it. ' +
+        'Change the policy on the page Paths of the settings.',
+};
+
+// The entry of the rule question of a group row: its members have the same
+// directory, class, reason and setting.
+export function groupRuleEntry(group, home) {
+    const [first] = group.entries;
+    return {
+        name: `${group.count} items in ${tildePath(group.directory, home)}`,
+        path: null,
+        reason: first.reason,
+        reason_text: first.reason_text,
+        evidence: `each smaller than ${formatBytes(GROUP_MAX_BYTES)}`,
+        setting: first.setting ?? null,
+    };
+}
+
+// The question of "Rule…" of a list row: the item, why it is in the list,
+// and the setting of its rule. `setting` is null when harava does not tell a
+// setting (an older harava, or a rule with no limit): then the person
+// changes the rule in the settings. `name` and `hint` are the texts of the
+// editor.
+export function ruleQuestion(entry, home) {
+    const setting = entry.setting ?? null;
+    const place = entry.path ? tildePath(entry.path, home) : entry.name;
+    const reason = entry.reason_text.charAt(0).toUpperCase() + entry.reason_text.slice(1);
+    const why = entry.evidence ? `${reason}: ${entry.evidence}.` : `${reason}.`;
+    if (setting === null) {
+        return {
+            title: `Rule for ${place}`,
+            body: `${why}\n\n${NO_SETTING[entry.reason] ??
+                'The window does not know the setting of this rule. Change it in the settings.'}`,
+            setting,
+            name: null,
+            hint: null,
+        };
+    }
+    const hints = {
+        days: setting.root === null ? 'A number of days, 1 or more.'
+            : 'A number of days. 0 uses the default of the policy of the cleaning path.',
+        size: 'A size with K, M, G or T, for example 15G.',
+    };
+    return {
+        title: `Rule for ${place}`,
+        body: `${why}\n\nA new value does not change the list until the next scan.`,
+        setting,
+        name: settingName(setting),
+        hint: hints[setting.kind],
+    };
+}
+
+function settingName(setting) {
+    return setting.root === null ? setting.title : `${setting.title} of ${setting.root}`;
+}
+
+// The arguments of `harava config set` for a new value of the setting, and
+// the message for the end of the command. `roots` is the output of `harava
+// config get roots` at the time of the command, because the list of roots
+// can change after the window read it: a setting of a root has the index of
+// the root in the config. For a root, 0 days saves null, the default of its
+// policy. Throws for a value that harava must not get.
+export function ruleCommand(setting, value, roots) {
+    let text;
+    if (setting.kind === 'days') {
+        const least = setting.root === null ? 1 : 0;
+        if (!Number.isInteger(value) || value < least)
+            throw new Error(`${value} is not a number of days of ${least} or more. Harava did not change the setting.`);
+        text = setting.root !== null && value === 0 ? 'null' : String(value);
+    } else {
+        text = String(value).trim();
+        if (!/^[0-9]+[KMGT]$/i.test(text))
+            throw new Error(`"${text}" is not a size, for example 15G. Harava did not change the setting.`);
+    }
+    let key = setting.key;
+    if (setting.root !== null) {
+        const index = roots.findIndex(root => root.path === setting.root);
+        if (index === -1)
+            throw new Error(`${setting.root} is not a cleaning path now. Harava did not change the setting.`);
+        key = `roots.${index}.${setting.key}`;
+    }
+    const shown = text === 'null' ? 'the default of the policy'
+        : setting.kind === 'days' ? plural(value, 'day', 'days') : text;
+    return {
+        args: ['config', 'set', key, text],
+        message: `${settingName(setting)} is ${shown} now. The list is from the scan before this change.`,
+    };
+}
+
 // One header for each group of the history, then its entries.
 export function historyRows(entries, now, home) {
     return groupHistory(entries, now).flatMap(group => [

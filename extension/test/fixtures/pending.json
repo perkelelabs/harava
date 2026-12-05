@@ -18,7 +18,13 @@
       "reason": "go_cache_over_limit",
       "reason_text": "Go build cache is larger than its limit",
       "trigger": "auto",
-      "evidence": "16G is more than the limit 15G"
+      "evidence": "16G is more than the limit 15G",
+      "setting": {
+        "key": "go_cache_limit",
+        "root": null,
+        "kind": "size",
+        "title": "Go build cache limit"
+      }
     },
     {
       "id": "0d9c8b7a6f5e4d3c",
@@ -35,7 +41,13 @@
       "reason": "temp_name",
       "reason_text": "name of a temporary-file program",
       "trigger": "auto",
-      "evidence": "the name matches tmp followed by 8 characters"
+      "evidence": "the name matches tmp followed by 8 characters",
+      "setting": {
+        "key": "age_days.temporary",
+        "root": null,
+        "kind": "days",
+        "title": "Temporary file age limit"
+      }
     }
   ]
 }

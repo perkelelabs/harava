@@ -185,3 +185,54 @@ export function askRemoval(parent, question) {
         dialog.present(parent);
     });
 }
+
+// The question of ruleQuestion(), with an editor for `value`: a number of
+// days or a size text. Gives the new value, 'settings' for "Open Settings"
+// when the question has no setting, or null for "Cancel" and Escape.
+export function askRule(parent, question, value) {
+    const dialog = new Adw.AlertDialog({
+        heading: question.title,
+        body: question.body,
+        close_response: 'cancel',
+        default_response: 'cancel',
+    });
+    dialog.add_response('cancel', 'Cancel');
+    let read = null;
+    if (question.setting === null) {
+        dialog.add_response('settings', 'Open Settings');
+    } else {
+        dialog.add_response('save', 'Save');
+        dialog.set_response_appearance('save', Adw.ResponseAppearance.SUGGESTED);
+        let editor;
+        if (question.setting.kind === 'days') {
+            editor = new Gtk.SpinButton({
+                adjustment: new Gtk.Adjustment({
+                    lower: question.setting.root === null ? 1 : 0,
+                    upper: 3650,
+                    step_increment: 1,
+                    page_increment: 7,
+                }),
+                numeric: true,
+            });
+            editor.value = value;
+            read = () => {
+                editor.update();
+                return editor.get_value_as_int();
+            };
+        } else {
+            editor = new Gtk.Entry({text: String(value)});
+            read = () => editor.text;
+        }
+        dialog.extra_child = vbox(6, [
+            label(question.name, ['heading']),
+            editor,
+            label(question.hint, ['caption', 'dim-label'], WRAPPED),
+        ]);
+    }
+    return new Promise(resolve => {
+        dialog.choose(parent, null, (_dialog, result) => {
+            const response = dialog.choose_finish(result);
+            resolve(response === 'save' ? read() : response === 'settings' ? 'settings' : null);
+        });
+    });
+}

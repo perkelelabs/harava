@@ -189,8 +189,9 @@ export function plainPlanRow(entry) {
 }
 
 // A row of the removal list (listRows): an entry, or a group of small
-// entries with an arrow that shows its members. `on` has: remove, open,
-// removeGroup, openGroup, toggle. A list with no plan ID has no removal.
+// entries with an arrow that shows its members. `on` has: remove, open, rule,
+// removeGroup, openGroup, ruleGroup, toggle. A list with no plan ID has no
+// removal.
 export function planRow(row, on) {
     return row.group ? planGroupRow(row, on) : planEntryRow(row, on);
 }
@@ -204,6 +205,7 @@ function planEntryRow({entry, canApprove, member}, on) {
     const widget = listRow(planTexts(entry), formatBytes(entry.bytes), [buttonColumns([
         canApprove ? rowButton('Remove…', () => on.remove(entry), ['error']) : null,
         entry.path !== null ? rowButton('Open', () => on.open(entry)) : null,
+        rowButton('Rule…', () => on.rule(entry)),
     ]), new Gtk.Box({width_request: ARROW_WIDTH})], sizeBand(entry.bytes));
     if (member)
         widget.margin_start = 36;
@@ -229,6 +231,7 @@ function planGroupRow({group, canApprove, open}, on) {
     return listRow(texts, formatBytes(group.bytes), [buttonColumns([
         canApprove ? rowButton('Remove…', () => on.removeGroup(group), ['error']) : null,
         rowButton('Open', () => on.openGroup(group)),
+        rowButton('Rule…', () => on.ruleGroup(group)),
     ]), arrow], sizeBand(group.bytes));
 }
 

@@ -38,6 +38,7 @@ const LONG_PLAN = 'c0ffeec0ffeec0ff';
 const STAYS = 'An item that was not removed stays in the list until the next scan.';
 const TURN_ON = 'Turn on automatic removal';
 const ALL_GROUPS = 'Select all groups to turn on automatic removal.';
+const TEMPORARY_SETTING = {key: 'age_days.temporary', root: null, kind: 'days', title: 'Temporary file age limit'};
 
 let failures = 0;
 
@@ -258,6 +259,7 @@ function listed(id, bytes, itemClass, reason, reasonText, path = null) {
         id, name: `name-${id}`, path, bytes, newest_change: '2026-11-20T12:00:00Z',
         action: path === null ? {type: 'podman_image_rm', id} : {type: 'remove_tree', path, root: '/home/user/tmp'},
         class: itemClass, reason, reason_text: reasonText, trigger: 'auto', evidence: `the proof of ${id}`,
+        setting: reason === 'temp_name' ? TEMPORARY_SETTING : null,
     };
 }
 
@@ -588,7 +590,7 @@ async function runChecks(app) {
 
     // One entry. The plan is new when the command runs.
     expect('the buttons of a list entry', buttons(row(root, '/home/user/tmp/tmpk2j4h1x9')).map(buttonText),
-        ['Remove…', 'Open']);
+        ['Remove…', 'Open', 'Rule…']);
     expect('a list entry shows its proof', shows(root, 'the name matches tmp followed by 8 characters'), true);
     click(row(root, '/home/user/tmp/tmpk2j4h1x9'), 'Remove…');
     await waitForDialog();
@@ -1002,7 +1004,8 @@ async function runChecks(app) {
         [5, [...SINGLES, GROUP_TITLE]]);
     expect('the group row tells what it has', shows(row(root, GROUP_TITLE),
         'temporary · name of a temporary-file program · each smaller than 100 MB'), true);
-    expect('the buttons of a group row', buttons(row(root, GROUP_TITLE)).map(buttonText), ['Remove…', 'Open']);
+    expect('the buttons of a group row', buttons(row(root, GROUP_TITLE)).map(buttonText), ['Remove…', 'Open',
+        'Rule…']);
     const buttonPlaces = names => {
         const places = new Map();
         for (const name of names) {
@@ -1015,7 +1018,7 @@ async function runChecks(app) {
         return [...places].map(([text, xs]) => [text, xs.size]);
     };
     expect('a button of the list has the same place in each row', buttonPlaces([...SINGLES, GROUP_TITLE]),
-        [['Remove…', 1], ['Open', 1]]);
+        [['Remove…', 1], ['Open', 1], ['Rule…', 1]]);
     // The messages of the earlier checks do not cover the rows.
     current()._messages.forEach(toast => toast.dismiss());
     await sleep(300);
@@ -1026,7 +1029,8 @@ async function runChecks(app) {
     expect('the arrow shows the members after the group row, the largest first', rowNames(root).slice(4, 7),
         [GROUP_TITLE, '/home/user/tmp/s1099', '/home/user/tmp/s1098']);
     expect('a member has its own buttons in the same places',
-        buttonPlaces([...SINGLES, GROUP_TITLE, '/home/user/tmp/s1099']), [['Remove…', 1], ['Open', 1]]);
+        buttonPlaces([...SINGLES, GROUP_TITLE, '/home/user/tmp/s1099']),
+        [['Remove…', 1], ['Open', 1], ['Rule…', 1]]);
     await shot('list-group-open');
     await current().reload();
     await quiet();
@@ -1086,6 +1090,139 @@ async function runChecks(app) {
     expect('the removal of one member has one --only', actions(), [`approve --plan ${LONG_PLAN} --only s1099 --json`]);
     groupArrow().emit('clicked');
     await waitFor('the group closes', () => listView().length === 5);
+
+
+    // From a list row to the rule setting.
+    const GO_PATH = '/home/user/.cache/go-build';
+    const CARGO_PATH = '/home/user/tmp/myapp/target';
+    const STANDING_PATH = '/home/user/tmp/old-run';
+    const MERGED_PATH = '/home/user/src/worktrees/feature-x';
+    const STALE = 'The list is from the scan before this change.';
+    const ruleEditor = () => find(dialog(), 'the editor of the setting',
+        widget => widget instanceof Gtk.SpinButton || widget instanceof Gtk.Entry);
+    const RULE_LIST = [
+        ...fixture('pending.json').entries,
+        {
+            ...listed('cargo', 300000000, 'build_output', 'cargo_target', 'Cargo build output', CARGO_PATH),
+            setting: {key: 'build_output_age_days', root: '~/tmp', kind: 'days', title: 'Build output age limit'},
+        },
+        {...listed('standing', 200000000, 'temporary', 'standing_remove', 'a standing rule removes it',
+            STANDING_PATH), setting: null},
+        {...listed('merged', 150000000, 'worktree', 'merged_pull_request', 'the pull request is merged',
+            MERGED_PATH), setting: null},
+    ];
+    const ruleList = async () => {
+        root = await open('dry-run', 'list');
+        // The messages of the earlier checks do not cover the questions.
+        current()._messages.forEach(toast => toast.dismiss());
+        writeList(RULE_LIST);
+        await current().reload();
+        await quiet();
+    };
+    await ruleList();
+    expect('each row has Rule…', [GO_PATH, CARGO_PATH, STANDING_PATH]
+        .map(name => buttons(row(root, name)).map(buttonText)), Array(3).fill(['Remove…', 'Open', 'Rule…']));
+    click(row(root, GO_PATH), 'Rule…');
+    await waitForDialog();
+    expect('Rule… shows the setting with its value in the config', [question(), ruleEditor().text,
+        shows(dialog(), 'Go build cache limit'), actions()], [
+        {title: `Rule for ${GO_PATH}`, buttons: ['Cancel', 'Save']}, '15G', true, ['config get go_cache_limit'],
+    ]);
+    await sleep(300);
+    await shot('rule-question');
+    await answer('Cancel');
+    await quiet();
+    expect('Cancel saves nothing', actions(), ['config get go_cache_limit']);
+    writeFake('calls.log', '');
+    click(row(root, GO_PATH), 'Rule…');
+    await waitForDialog();
+    ruleEditor().text = '20G';
+    await answer('Save');
+    await waitForCall('config set go_cache_limit 20G');
+    expect('Save runs config set', actions(), ['config get go_cache_limit', 'config set go_cache_limit 20G']);
+    expect('the message tells the new value and that the list is old',
+        shows(root, `Go build cache limit is 20G now. ${STALE}`), true);
+    expect('the list does not change', rowNames(root).includes(GO_PATH), true);
+
+    await ruleList();
+    writeFake('busy', '');
+    click(row(root, GO_PATH), 'Rule…');
+    await waitForDialog();
+    ruleEditor().text = '25G';
+    await answer('Save');
+    await waitForCall('config set go_cache_limit 25G');
+    await sleep(6000);
+    expect('a refused config set shows the reason, and the message stays', messages(),
+        ['another harava run is active']);
+
+    await ruleList();
+    click(row(root, CARGO_PATH), 'Rule…');
+    await waitForDialog();
+    expect('a root that uses the default of its policy shows 0', [ruleEditor().value, actions()],
+        [0, ['config get roots']]);
+    await sleep(300);
+    await shot('rule-question-root');
+    ruleEditor().value = 5;
+    await answer('Save');
+    await waitForCall('config set roots.0.build_output_age_days 5');
+    expect('a root setting reads the roots at the time of the command', actions(),
+        ['config get roots', 'config get roots', 'config set roots.0.build_output_age_days 5']);
+    expect('the message of a root setting', shows(root, `Build output age limit of ~/tmp is 5 days now. ${STALE}`),
+        true);
+
+    for (const [name, text] of [
+        [STANDING_PATH, 'Cancel the rule on the page Exceptions of the settings.'],
+        [MERGED_PATH, 'This rule has no limit. Only the policy of the cleaning path decides it. ' +
+            'Change the policy on the page Paths of the settings.'],
+    ]) {
+        await ruleList();
+        click(row(root, name), 'Rule…');
+        await waitForDialog();
+        expect(`${name}: no setting, only Open Settings`, [question().buttons, dialog().body.endsWith(text),
+            [...widgets(dialog())].some(widget => widget instanceof Gtk.SpinButton || widget instanceof Gtk.Entry)],
+        [['Cancel', 'Open Settings'], true, false]);
+        await answer('Cancel');
+        await quiet();
+        expect(`${name}: Cancel runs nothing`, actions(), []);
+    }
+    await ruleList();
+    click(row(root, STANDING_PATH), 'Rule…');
+    await waitForDialog();
+    await sleep(300);
+    await shot('rule-question-no-setting');
+    await answer('Open Settings');
+    expect('Open Settings opens the preferences window', await waitForPrefs(), {count: 1, focus: true});
+    await closePrefs();
+    await activate(window());
+
+    root = await open('dry-run', 'list');
+    writeList(SMALL_LIST);
+    await current().reload();
+    await quiet();
+    expect('a group row has Rule…', buttons(row(root, GROUP_TITLE)).map(buttonText), ['Remove…', 'Open', 'Rule…']);
+    click(row(root, GROUP_TITLE), 'Rule…');
+    await waitForDialog();
+    expect('Rule… of a group row uses the setting of its members',
+        [question().title, ruleEditor().value, actions()],
+        [`Rule for ${GROUP_TITLE}`, 1, ['config get age_days.temporary']]);
+    ruleEditor().value = 3;
+    await answer('Save');
+    await waitForCall('config set age_days.temporary 3');
+    expect('the message of a group row', shows(root, `Temporary file age limit is 3 days now. ${STALE}`), true);
+
+    // Scan again.
+    root = await open('dry-run', 'list');
+    expect('the list page has Scan again next to Remove all…',
+        buttons(root).map(buttonText).filter(text => ['Scan again', 'Remove all…'].includes(text)),
+        ['Scan again', 'Remove all…']);
+    click(root, 'Scan again');
+    await waitForCall('clean --dry-run');
+    expect('Scan again runs clean only with --dry-run', calls().filter(line => /^clean/.test(line)),
+        ['clean --dry-run']);
+    await waitFor('the end of the scan', () => shows(root, 'The scan is done. Nothing was removed.'));
+    writeFake('busy', '');
+    click(root, 'Scan again');
+    await waitFor('the refused scan', () => shows(root, 'another harava run is active'));
 
     // Where is the rest?
     root = await open('ok', 'usage');
