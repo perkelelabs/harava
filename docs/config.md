@@ -15,6 +15,8 @@ harava config set keep_images '["fedora:44"]'
 
 A key is a dotted path. A number selects an item of a list (`roots.0.policy`). The value is read as JSON when it is valid JSON, else as a string. `set` checks the complete new config, and writes nothing when it is not valid.
 
+The window with the lists also does not write the file. It changes one value at a time with `harava config set`: "Rule…" of the removal list changes the setting of a rule, and "Keep…" adds an image to `keep_images` (see [extension.md](extension.md)).
+
 `config set`, `root add` and `root remove` hold the run lock while they read and write the file, so that a parallel change is not lost. During a long `clean`, they stop with "another harava run is active".
 
 ## Keys

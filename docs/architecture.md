@@ -3,7 +3,7 @@
 ## Two parts
 
 - `harava`, one Rust binary, has all the logic: it classifies, plans, removes and writes the state files. A systemd user timer runs `harava clean` one time each day.
-- The GNOME Shell extension in `extension/` only shows the output of `harava status` and calls `harava` commands (ADR 0001). It never removes a file, and it does not write `config.json`. Its menu opens a window with the lists, which runs in its own process and follows the same rules (ADR 0006). The menu makes the pending plan only with `harava clean --dry-run`, and the window removes a plan only with `harava approve` (ADR 0007). The window and the preferences also read the state of the timer from systemd.
+- The GNOME Shell extension in `extension/` only shows the output of `harava status` and calls `harava` commands (ADR 0001). It never removes a file, and it does not write `config.json`. Its menu opens a window with the lists, which runs in its own process and follows the same rules (ADR 0006). The menu and the window make the pending plan only with `harava clean --dry-run`, and the window removes a plan only with `harava approve` (ADR 0007). The window changes the config only with `harava` commands, for example `harava config set` for one value. The window and the preferences also read the state of the timer from systemd.
 
 The JSON of `harava status`, `harava history --json`, `harava pending --json`, `harava rule list --json`, `harava approve --json` and `harava remove --json` is the contract between the two parts. [status.md](status.md) defines it.
 
