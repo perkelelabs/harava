@@ -1078,7 +1078,8 @@ fn history_line(ctx: &Context, entry: &HistoryEntry) -> String {
 /// `config get [KEY]` prints the JSON value. `config set KEY VALUE` checks
 /// the new config and writes it. Each command that writes the config holds
 /// the lock, so that a parallel change (for example a cancelled standing
-/// rule) is not lost.
+/// rule) is not lost. The pending plan loses the images that the new
+/// `keep_images` keeps, so that the removal list does not show them.
 pub fn config(ctx: &Context, command: &ConfigCommand, out: &mut dyn Write) -> anyhow::Result<()> {
     match command {
         ConfigCommand::Get { key } => {
@@ -1087,12 +1088,34 @@ pub fn config(ctx: &Context, command: &ConfigCommand, out: &mut dyn Write) -> an
         }
         ConfigCommand::Set { key, value } => {
             let _lock = RunLock::acquire(&ctx.paths)?;
-            Config::load(&ctx.paths)?
-                .with_value(key, value, &ctx.paths)?
-                .save(&ctx.paths)?;
+            let config = Config::load(&ctx.paths)?.with_value(key, value, &ctx.paths)?;
+            config.save(&ctx.paths)?;
+            drop_from_pending(&ctx.paths, |entry| match &entry.action {
+                model::Action::PodmanImageRm { id, names, .. } => {
+                    podman::keeps_image(&config.keep_images, id, names)
+                }
+                _ => false,
+            })?;
         }
     }
     Ok(())
+}
+
+/// Removes the entries that `drop` selects from the pending plan. With no
+/// entry left, it removes the plan.
+fn drop_from_pending(paths: &Paths, drop: impl Fn(&PlanEntry) -> bool) -> anyhow::Result<()> {
+    let Some(mut plan) = state::load_pending(paths)? else {
+        return Ok(());
+    };
+    let count = plan.entries.len();
+    plan.entries.retain(|entry| !drop(entry));
+    if plan.entries.is_empty() {
+        state::clear_pending(paths)
+    } else if plan.entries.len() < count {
+        state::save_pending(paths, &plan)
+    } else {
+        Ok(())
+    }
 }
 
 fn write_json(out: &mut dyn Write, value: &impl Serialize) -> anyhow::Result<()> {
@@ -1528,6 +1551,77 @@ mod tests {
         let _other_run = RunLock::acquire(&ctx.paths).unwrap();
         let error = run_line(&ctx, "harava config set mode dry-run").unwrap_err();
         assert!(error.to_string().contains("another harava run is active"));
+    }
+
+    /// The plan of the example in docs/status.md, and an image entry for
+    /// each list of names. The image with no names is dangling.
+    fn plan_with_images(images: &[&[&str]]) -> Plan {
+        let pending: PendingReport = serde_json::from_value(example("pending")).unwrap();
+        let mut entries: Vec<PlanEntry> = pending.entries.into_iter().map(|e| e.entry).collect();
+        for (index, names) in images.iter().enumerate() {
+            let mut entry = entries[0].clone();
+            entry.subject.id = ItemId::from(format!("image{index}").as_str());
+            entry.action = model::Action::PodmanImageRm {
+                id: image_id(index),
+                names: names.iter().map(|name| name.to_string()).collect(),
+                repo_digests: Vec::new(),
+            };
+            entries.push(entry);
+        }
+        Plan {
+            created: pending.created.unwrap(),
+            entries,
+        }
+    }
+
+    fn image_id(index: usize) -> String {
+        format!("{index}{}", "a".repeat(63))
+    }
+
+    fn pending_ids(paths: &Paths) -> Option<Vec<String>> {
+        state::load_pending(paths).unwrap().map(|plan| {
+            plan.entries
+                .iter()
+                .map(|entry| entry.subject.id.to_string())
+                .collect()
+        })
+    }
+
+    #[test]
+    fn config_set_removes_the_kept_images_from_the_pending_plan() {
+        let home = TempDir::new().unwrap();
+        let ctx = context(&home);
+        let plan = plan_with_images(&[&["docker.io/library/ubuntu:26.04"], &[]]);
+        state::save_pending(&ctx.paths, &plan).unwrap();
+
+        run_line(&ctx, r#"harava config set keep_images ["fedora:44"]"#).unwrap();
+        assert_eq!(
+            state::load_pending(&ctx.paths).unwrap(),
+            Some(plan),
+            "a rule that keeps no image of the plan does not change it"
+        );
+
+        run_line(&ctx, r#"harava config set keep_images ["ubuntu:26.04"]"#).unwrap();
+        assert_eq!(pending_ids(&ctx.paths).unwrap()[2..], ["image1".to_owned()]);
+
+        let line = format!(r#"harava config set keep_images ["{}"]"#, image_id(1));
+        run_line(&ctx, &line).unwrap();
+        assert_eq!(
+            pending_ids(&ctx.paths).unwrap().len(),
+            2,
+            "the ID keeps the dangling image"
+        );
+    }
+
+    #[test]
+    fn config_set_removes_the_pending_plan_when_the_plan_has_only_kept_images() {
+        let home = TempDir::new().unwrap();
+        let ctx = context(&home);
+        let mut plan = plan_with_images(&[&["docker.io/library/ubuntu:26.04"]]);
+        plan.entries.drain(..2);
+        state::save_pending(&ctx.paths, &plan).unwrap();
+        run_line(&ctx, r#"harava config set keep_images ["ubuntu"]"#).unwrap();
+        assert_eq!(pending_ids(&ctx.paths), None);
     }
 
     #[test]

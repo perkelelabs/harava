@@ -460,18 +460,16 @@ export class HaravaWindow {
     }
 
     // "Keep…" of an image row. The kept images come from the config at the
-    // time of the command, so that a change after the question stays.
+    // time of the command, so that a change after the question stays. The
+    // message stays until a person closes it.
     async _keepImage(entry) {
         const question = keepImageQuestion(entry);
         if (!await askKeepImage(this.window, question))
             return;
         await this._run(async () => {
             const current = await runHaravaConfig(['config', 'get', 'keep_images'], null);
-            const args = keepImageCommand(question.value, current);
-            if (args === null)
-                return {text: question.already, stays: false};
-            await runHarava(args, null, this._app.terminate);
-            return {text: question.added, stays: false};
+            await runHarava(keepImageCommand(question.value, current), null, this._app.terminate);
+            return {text: current.includes(question.value) ? question.already : question.added, stays: true};
         });
     }
 

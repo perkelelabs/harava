@@ -31,6 +31,7 @@ mod rules;
 pub(crate) mod fake;
 
 pub use inventory::{Container, Image, Inventory, KIND_LABEL, Mount, MountKind, Volume, usage};
+pub use keep::keeps_image;
 pub use remove::{
     INTERNAL_REMOVE, execute, internal_remove, remove_container, remove_image, remove_unshare,
     remove_volume,

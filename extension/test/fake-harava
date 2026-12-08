@@ -162,6 +162,15 @@ case "${1:-} ${2:-}" in
   "config set")
     value=$(jq -n --arg value "$4" 'try ($value | fromjson) catch $value')
     edit_config --arg key "$3" --argjson value "$value" "setpath($jq_path; \$value)"
+    # As harava, the removal list loses the kept images. The fake compares
+    # only the full name and the full ID.
+    if [[ $3 == keep_images && -f $state/pending.json ]]; then
+      jq --argjson kept "$value" '.entries |= map(select(
+          (.action.type == "podman_image_rm" and ([.action.id] + .action.names | any(IN($kept[])))) | not))
+        | .count = (.entries | length) | .bytes = ([.entries[].bytes] | add // 0)' \
+        "$state/pending.json" > "$state/pending.json.new"
+      mv "$state/pending.json.new" "$state/pending.json"
+    fi
     ;;
   "root add")
     # root add [--policy POLICY] [--] PATH, as the extension calls it

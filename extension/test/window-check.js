@@ -1226,9 +1226,8 @@ async function runChecks(app) {
         name,
         action: {type: 'podman_image_rm', id, names, repo_digests: []},
     });
-    const imageList = async () => {
-        root = await open('dry-run', 'list');
-        current()._messages.forEach(toast => toast.dismiss());
+    // A list from a scan before the rules.
+    const writeImageList = async () => {
         writeList([
             ...fixture('pending.json').entries,
             image('f00d'.repeat(16), IMAGE_NAME, [IMAGE_NAME], 'pullable_image'),
@@ -1236,6 +1235,11 @@ async function runChecks(app) {
         ]);
         await current().reload();
         await quiet();
+    };
+    const imageList = async () => {
+        root = await open('dry-run', 'list');
+        current()._messages.forEach(toast => toast.dismiss());
+        await writeImageList();
     };
     const keepSet = values => `config set keep_images ${JSON.stringify(values)}`;
     await imageList();
@@ -1261,10 +1265,12 @@ async function runChecks(app) {
     await waitForCall(keepSet([IMAGE_NAME]));
     expect('Keep adds the first name to the kept images of the config', actions(),
         ['config get keep_images', keepSet([IMAGE_NAME])]);
-    expect('the message tells that the list is old', messages(), [`Harava keeps ${IMAGE_NAME} now. ` +
-        'The list is from the scan before this change, but a removal skips this image.']);
+    await quiet();
+    expect('the message stays until a person closes it', [messages(), current()._messages.map(toast => toast.timeout)],
+        [[`Harava keeps ${IMAGE_NAME} now. The removal list does not show it.`], [0]]);
     expect('the window reads the list again', calls().slice(calls().indexOf(keepSet([IMAGE_NAME])))
         .includes('pending --json'), true);
+    expect('the list does not show the kept image', rowNames(root).includes(IMAGE_NAME), false);
     writeFake('calls.log', '');
     click(row(root, DANGLING_NAME), 'Keep…');
     await waitForDialog();
@@ -1272,14 +1278,18 @@ async function runChecks(app) {
     await waitForCall(keepSet([IMAGE_NAME, DANGLING_ID]));
     expect('a dangling image saves its full ID', actions(), ['config get keep_images',
         keepSet([IMAGE_NAME, DANGLING_ID])]);
+    await writeImageList();
     writeFake('calls.log', '');
     click(row(root, IMAGE_NAME), 'Keep…');
     await waitForDialog();
     await answer('Keep');
-    await waitFor('the message', () => messages().length > 0);
+    await waitForCall(keepSet([IMAGE_NAME, DANGLING_ID]));
     await quiet();
-    expect('a kept image gives no config set', [actions(), messages()], [['config get keep_images'],
-        [`Harava keeps ${IMAGE_NAME} already. The list is from an earlier scan, but a removal skips this image.`]]);
+    expect('Keep of a kept image in an old list sets the same list', [actions(), messages()],
+        [['config get keep_images', keepSet([IMAGE_NAME, DANGLING_ID])],
+            [`Harava keeps ${IMAGE_NAME} already. The removal list does not show it now.`]]);
+    expect('the old list loses the kept images', [IMAGE_NAME, DANGLING_NAME]
+        .map(name => rowNames(root).includes(name)), [false, false]);
 
     await imageList();
     writeFake('busy', '');

@@ -6,9 +6,20 @@ use super::inventory::Image;
 
 /// The value of `keep_images` that keeps the image, if a value does.
 pub fn keeping_value<'a>(keep_images: &'a [String], image: &Image) -> Option<&'a str> {
-    keep_images.iter().map(String::as_str).find(|value| {
-        matches_id(value, &image.id) || image.names.iter().any(|name| matches_name(value, name))
-    })
+    keep_images
+        .iter()
+        .map(String::as_str)
+        .find(|value| keeps(value, &image.id, &image.names))
+}
+
+/// Whether a value of `keep_images` keeps the image with this ID and these
+/// names, for example the image of a plan entry.
+pub fn keeps_image(keep_images: &[String], id: &str, names: &[String]) -> bool {
+    keep_images.iter().any(|value| keeps(value, id, names))
+}
+
+fn keeps(value: &str, id: &str, names: &[String]) -> bool {
+    matches_id(value, id) || names.iter().any(|name| matches_name(value, name))
 }
 
 /// `sha256:<hex>` or `<hex>`: the start of the ID, 12 hex characters or

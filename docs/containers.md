@@ -49,6 +49,7 @@ A value matches when one of these conditions is true:
 A value has a registry part when it has a `/`, and the part before the first `/` has a `.` or a `:`, or is `localhost`. This is the rule of Podman. A value is not a glob: `*` matches only `*`.
 
 - A name rule follows the name, not the image. When a new pull moves `fedora:44` to a new image, harava keeps the new image. When the old image has no other name, it is dangling now: harava does not keep it, and the dangling rule applies to it. To keep an image after a new pull, keep its ID.
+- `harava config set` takes the images that `keep_images` keeps now out of the pending plan, so that the removal list does not show them. It changes the plan ID. When no entry stays, it removes the plan.
 - `approve` and `remove` examine the config again. Before the removal of an image, and in its dry run, harava reads the image again with `podman image ls`. It does not remove the image when a value of `keep_images` now matches its names or its ID.
 
 ## Containers

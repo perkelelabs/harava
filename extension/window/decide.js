@@ -434,7 +434,6 @@ export function keepImageQuestion(entry) {
     const {id, names} = entry.action;
     const named = names.length > 0;
     const image = named ? names[0] : `image ${id.replace(/^sha256:/, '').slice(0, 12)}`;
-    const skips = 'but a removal skips this image.';
     return {
         title: `Keep ${image}?`,
         body: [
@@ -443,15 +442,18 @@ export function keepImageQuestion(entry) {
             'You can remove the rule on the page Exceptions of the settings.',
         ].join(' '),
         value: named ? names[0] : id,
-        added: `Harava keeps ${image} now. The list is from the scan before this change, ${skips}`,
-        already: `Harava keeps ${image} already. The list is from an earlier scan, ${skips}`,
+        added: `Harava keeps ${image} now. The removal list does not show it.`,
+        already: `Harava keeps ${image} already. The removal list does not show it now.`,
     };
 }
 
 // The arguments of `harava config set` that add the value to `current`, the
-// kept images at the time of the command, or null when it is there already.
+// kept images at the time of the command. When `current` has the value, the
+// list stays the same, but the command takes the image out of a removal list
+// from before the rule.
 export function keepImageCommand(value, current) {
-    return current.includes(value) ? null : ['config', 'set', 'keep_images', JSON.stringify([...current, value])];
+    const values = current.includes(value) ? current : [...current, value];
+    return ['config', 'set', 'keep_images', JSON.stringify(values)];
 }
 
 // One header for each group of the history, then its entries.

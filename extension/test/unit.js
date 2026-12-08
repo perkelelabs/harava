@@ -524,23 +524,21 @@ const image = (names, reason) => ({
 });
 const namedImage = image(['registry.fedoraproject.org/fedora:44', 'localhost/fedora:mine'], 'pullable_image');
 const danglingImage = image([], 'dangling_image');
-const SKIPS = 'but a removal skips this image.';
 check('the keep question of a named image', keepImageQuestion(namedImage), {
     title: 'Keep registry.fedoraproject.org/fedora:44?',
     body: 'Harava never removes or suggests this image. The rule follows the name: a new pull of the name ' +
         'moves the rule to the new image. You can remove the rule on the page Exceptions of the settings.',
     value: 'registry.fedoraproject.org/fedora:44',
-    added: 'Harava keeps registry.fedoraproject.org/fedora:44 now. ' +
-        `The list is from the scan before this change, ${SKIPS}`,
-    already: `Harava keeps registry.fedoraproject.org/fedora:44 already. The list is from an earlier scan, ${SKIPS}`,
+    added: 'Harava keeps registry.fedoraproject.org/fedora:44 now. The removal list does not show it.',
+    already: 'Harava keeps registry.fedoraproject.org/fedora:44 already. The removal list does not show it now.',
 });
 check('the keep question of a dangling image saves the full ID', keepImageQuestion(danglingImage), {
     title: 'Keep image 0123456789ab?',
     body: 'Harava never removes or suggests this image. ' +
         'You can remove the rule on the page Exceptions of the settings.',
     value: IMAGE_ID,
-    added: `Harava keeps image 0123456789ab now. The list is from the scan before this change, ${SKIPS}`,
-    already: `Harava keeps image 0123456789ab already. The list is from an earlier scan, ${SKIPS}`,
+    added: 'Harava keeps image 0123456789ab now. The removal list does not show it.',
+    already: 'Harava keeps image 0123456789ab already. The removal list does not show it now.',
 });
 check('an ID with sha256: has a short ID with no prefix',
     keepImageQuestion({...danglingImage, action: {...danglingImage.action, id: `sha256:${IMAGE_ID}`}}).title,
@@ -553,8 +551,9 @@ check('Keep adds the value to the kept images of the time of the command',
     ['config', 'set', 'keep_images', '["quay.io/example/tool","fedora:44"]']);
 check('Keep with no kept images', keepImageCommand(IMAGE_ID, []),
     ['config', 'set', 'keep_images', `["${IMAGE_ID}"]`]);
-check('a value that is in the kept images gives no command',
-    keepImageCommand('fedora:44', ['quay.io/example/tool', 'fedora:44']), null);
+check('a value that is in the kept images keeps the list',
+    keepImageCommand('fedora:44', ['quay.io/example/tool', 'fedora:44']),
+    ['config', 'set', 'keep_images', '["quay.io/example/tool","fedora:44"]']);
 const dryRun = {...base, mode: 'dry-run', pending_count: 2, recent: base.recent.map(e => ({...e, dry_run: true}))};
 check('Show all of a dry run shows its list', showAllPage(dryRun), 'list');
 check('Show all with removals shows the history', showAllPage({...dryRun, recent: base.recent}), 'history');

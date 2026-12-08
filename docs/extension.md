@@ -189,7 +189,7 @@ With no list, `remove` shows only the page, which tells that the list is empty. 
 - The value that "Keep" adds: the name, or the full ID of a dangling image.
 - "Cancel" is the default. Escape also cancels.
 
-"Keep" runs `harava config get keep_images` at the time of the command, so that a change after the question stays. Then it runs `harava config set keep_images <JSON list>` with the value added. When the list has the value already, no `config set` runs, and the message tells that harava keeps the image already. Else the message is "Harava keeps NAME now. The list is from the scan before this change, but a removal skips this image." The row stays in the list until the next scan.
+"Keep" runs `harava config get keep_images` at the time of the command, so that a change after the question stays. Then it runs `harava config set keep_images <JSON list>` with the value added. `config set` takes the kept images out of the removal list (see "Kept images" in [containers.md](containers.md)), and the window reads the list again: the row goes. The message is "Harava keeps NAME now. The removal list does not show it." It stays until you close it or start a different command. When the list has the value already, `config set` runs with the same list, so that a list from before the rule also loses the image. Then the message is "Harava keeps NAME already. The removal list does not show it now."
 
 ## Messages
 
