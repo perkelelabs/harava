@@ -176,7 +176,7 @@ With no list, `remove` shows only the page, which tells that the list is empty. 
 
 - The editor is a number of days, 1 or more, or for a root 0 or more. For a size, it is a text with `K`, `M`, `G` or `T`, for example `15G`.
 - "Save" runs `harava config set <KEY> <VALUE>`. For a root, the window reads `config get roots` again at the time of the command and uses the key `roots.<INDEX>.build_output_age_days`, because the list of roots can change. 0 saves `null`, the default of the policy. When the root is gone, or the value is not correct, no `config set` runs and the message tells why.
-- After "Save", the message is, for example, "Go build cache limit is 20G now. The list is from the scan before this change." The window does not scan again. "Scan again" makes a list with the new value. `approve` examines each item with the config of its time, thus a larger limit protects an item at once.
+- After "Save", the message is, for example, "Go build cache limit is 20G now. The list is from the scan before this change." The window does not scan again. "Scan again" makes a list with the new value. `approve` examines each item with the config of its time, thus a larger age limit protects an item at once. A larger Go build cache limit does not: "Remove…" removes the cache also below the limit.
 - When `setting` is `null`, the question has no editor and offers "Open Settings", which opens the preferences window. For `standing_remove`, the text tells to cancel the standing rule on the page Exceptions. For `merged_pull_request`, it tells that only the policy of the path decides, on the page Paths. For a different reason, for example from an older harava, it tells that the window does not know the setting.
 - "Cancel" is the default. Escape also cancels.
 

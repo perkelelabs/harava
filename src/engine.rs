@@ -10,7 +10,8 @@
 //!   worktree module, and classifies the podman objects and the Go build
 //!   cache. The result is the automatic plan entries and the suggestions.
 //!   A failure of podman, `gh` or `go` is a note, not a failed run.
-//! - [`Engine::recheck_planned`] (for `clean` and `approve`) and
+//! - [`Engine::recheck_planned`] (for `clean`), [`Engine::recheck_approved`]
+//!   (for `approve`) and
 //!   [`Engine::recheck_suggestion`] (for `remove`) examine one entry again
 //!   with the current config, keep rules, processes and container mounts.
 //!   [`Engine::refresh`] reads these inputs again after a long plan.
@@ -565,12 +566,31 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Examines an entry of the pending plan again, for `approve`. It gives
-    /// the current entry when the same rule still removes the same item,
-    /// and the item is not newer than in the plan. The Go build cache must
-    /// only be the same directory and still be larger than its limit: it
-    /// changes at each build.
-    /// The error text tells why the entry is skipped.
+    /// Examines an entry of the pending plan again, for `approve`. A person
+    /// approved the removal, so the Go build cache needs no size limit: it
+    /// must only be the same directory. The limit is the proof of the
+    /// automatic removal (ADR 0002). The other entries get
+    /// [`Engine::recheck_planned`].
+    pub fn recheck_approved(&self, planned: &PlanEntry) -> Result<PlanEntry, String> {
+        if planned.action != Action::GoCleanCache {
+            return self.recheck_planned(planned);
+        }
+        match gocache::find(&self.ctx.runner, &self.ctx.mounts) {
+            Ok(Some(subject)) if subject.id == planned.subject.id => Ok(PlanEntry {
+                subject,
+                ..planned.clone()
+            }),
+            Ok(Some(_)) => Err("the Go build cache is a different directory now".into()),
+            Ok(None) => Err("the Go build cache is off or empty now".into()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// Examines a plan entry again, for `clean`. It gives the current entry
+    /// when the same rule still removes the same item, and the item is not
+    /// newer than in the plan. The Go build cache must only be the same
+    /// directory and still be larger than its limit: it changes at each
+    /// build. The error text tells why the entry is skipped.
     pub fn recheck_planned(&self, planned: &PlanEntry) -> Result<PlanEntry, String> {
         let fresh = match &planned.action {
             Action::GoCleanCache => {

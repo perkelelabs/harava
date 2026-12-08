@@ -1211,31 +1211,26 @@ fn approve_skips_a_go_build_cache_that_is_not_the_one_in_the_list() {
 }
 
 #[test]
-fn approve_skips_the_go_build_cache_after_its_limit_is_raised() {
+fn approve_cleans_the_go_build_cache_also_below_its_limit() {
     let w = World::new();
     w.run("harava clean --dry-run").unwrap();
     let pending = w.pending();
     assert_eq!(pending.entries.len(), 1, "{:#?}", pending.entries);
     let plan_id = pending.plan_id.unwrap();
 
-    // The Go build cache is 64K: more than 4K, less than 1M.
+    // The Go build cache is 64K: more than 4K, less than 1M. The limit is
+    // the proof of the automatic removal, a person needs no proof.
     w.run("harava config set go_cache_limit 1M").unwrap();
     let report = run_json(&w, &format!("harava approve --plan {plan_id}"));
-    assert_eq!((report.removed_count, report.removed_bytes), (0, 0));
     assert_eq!(
-        ids(&report.skipped),
-        [pending.entries[0].entry.subject.id.as_str()]
-    );
-    assert!(
-        report.skipped[0]
-            .why
-            .contains("no longer larger than its limit"),
+        (report.removed_count, report.removed_bytes),
+        (1, pending.bytes),
         "{report:?}"
     );
-    assert!(report.failed.is_empty(), "{report:?}");
-    assert!(!w.log("go.log").contains("clean -cache"));
-    assert!(w.exists(".cache/go-build/README"));
-    assert_eq!(w.pending().plan_id, Some(plan_id));
+    assert!(w.log("go.log").contains("clean -cache"));
+    assert_eq!(w.pending().plan_id, None);
+    let newest = &w.history()[0];
+    assert_eq!((newest.dry_run, newest.trigger), (false, Trigger::Manual));
 }
 
 #[test]

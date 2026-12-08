@@ -298,7 +298,7 @@ pub fn approve(ctx: &Context, args: &ApproveArgs, out: &mut dyn Write) -> anyhow
     let config = Config::load(&ctx.paths)?;
     let engine = Engine::new(ctx, &config, &lock)?;
     let checked = plan.entries.iter().filter(is_selected).map(|planned| {
-        match engine.recheck_planned(planned) {
+        match engine.recheck_approved(planned) {
             // A person approved the list.
             Ok(fresh) => Checked::Execute(PlanEntry {
                 trigger: Trigger::Manual,

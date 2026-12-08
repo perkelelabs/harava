@@ -69,6 +69,29 @@ pub fn plan(
     config: &Config,
     mounts: &MountTable,
 ) -> Result<Option<PlanEntry>, GoCacheError> {
+    let Some(subject) = find(runner, mounts)? else {
+        return Ok(None);
+    };
+    let limit = config.go_cache_limit;
+    if subject.bytes <= limit.0 {
+        return Ok(None);
+    }
+    let evidence = format!(
+        "{} is more than the limit {limit}",
+        human_size(subject.bytes)
+    );
+    let proof = Proof::new(Reason::GoCacheOverLimit, evidence).expect("a proof reason");
+    Ok(Some(PlanEntry::automatic(
+        subject,
+        Action::GoCleanCache,
+        Class::GoCache,
+        proof,
+    )))
+}
+
+/// The Go build cache that `go` uses now, with its size. `None` when the
+/// cache is off or not made yet.
+pub fn find(runner: &Runner, mounts: &MountTable) -> Result<Option<Subject>, GoCacheError> {
     let Some(path) = locate(runner)? else {
         return Ok(None);
     };
@@ -84,20 +107,9 @@ pub fn plan(
         Ok(item) => item,
         Err(source) => return Err(GoCacheError::Io { path, source }),
     };
-    let limit = config.go_cache_limit;
-    if item.bytes <= limit.0 {
-        return Ok(None);
-    }
-    let evidence = format!("{} is more than the limit {limit}", human_size(item.bytes));
-    let proof = Proof::new(Reason::GoCacheOverLimit, evidence).expect("a proof reason");
     let mut subject = Subject::from_item(&item);
     subject.name = "Go build cache".to_owned();
-    Ok(Some(PlanEntry::automatic(
-        subject,
-        Action::GoCleanCache,
-        Class::GoCache,
-        proof,
-    )))
+    Ok(Some(subject))
 }
 
 /// Runs `go clean -cache` for a `go_clean_cache` plan entry, for the
