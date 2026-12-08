@@ -149,6 +149,18 @@ export function tildePath(path, home) {
     return path;
 }
 
+// An image name from a pull by digest with 8 characters of the digest, as
+// harava names the image in a list.
+export function shortImageName(name) {
+    return name.replace(/@sha256:([0-9a-f]{8})[0-9a-f]+$/, '@sha256:$1');
+}
+
+// The name of a history entry: its path, or the name of an object. The
+// history of an older harava has the full digest of an image.
+export function historyName(entry, home) {
+    return entry.path ? tildePath(entry.path, home) : shortImageName(entry.name);
+}
+
 // The tags of the "RECENT ACTIVITY" header. They tell what the icons of the
 // rows mean. When all rows are removals, there is no tag.
 export function recentTags(entries) {

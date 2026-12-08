@@ -6,7 +6,7 @@ import System from 'system';
 
 import {
     crossedBelowTarget, formatAgeDays, formatAgo, formatBytes, formatClock,
-    freePercent, groupHistory, haravaVersion, isBelowTarget, recentTags, scanMessage, showAllPage, sizeBand, spaceLevel,
+    freePercent, groupHistory, haravaVersion, historyName, isBelowTarget, recentTags, scanMessage, showAllPage, sizeBand, spaceLevel,
     suggestedItems, targetBytes, tildePath,
 } from '../format.js';
 import {
@@ -97,6 +97,15 @@ check('clock on another day', formatClock(local(2026, 11, 27, 0, 0), now), 'Nov 
 check('age unknown', formatAgeDays(null), 'age unknown');
 check('age one day', formatAgeDays(1), '1 day old');
 check('tilde path', tildePath('/home/user/tmp/x', '/home/user'), '~/tmp/x');
+const DIGEST = `32dac941${'0'.repeat(56)}`;
+check('a history name shows 8 characters of a digest',
+    historyName({path: null, name: `ghcr.io/team/lint@sha256:${DIGEST}`}, '/home/user'),
+    'ghcr.io/team/lint@sha256:32dac941');
+check('a history name of a path has a tilde',
+    historyName({path: '/home/user/tmp/x', name: 'x'}, '/home/user'), '~/tmp/x');
+check('a history name with no digest stays',
+    ['docker.io/library/alpine:3.20', '0123456789ab'].map(name => historyName({path: null, name}, '/home/user')),
+    ['docker.io/library/alpine:3.20', '0123456789ab']);
 check('tilde path of a sibling home', tildePath('/home/user2/x', '/home/user'), '/home/user2/x');
 
 // 2026-11-26 is a Thursday, so "This week" starts on Monday 2026-11-23.
@@ -532,6 +541,9 @@ check('the keep question of a named image', keepImageQuestion(namedImage), {
     added: 'Harava keeps registry.fedoraproject.org/fedora:44 now. The removal list does not show it.',
     already: 'Harava keeps registry.fedoraproject.org/fedora:44 already. The removal list does not show it now.',
 });
+check('the keep question of an image from a pull by digest saves the full name', (({title, value}) => [title, value])(
+    keepImageQuestion(image([`ghcr.io/team/lint@sha256:${DIGEST}`], 'pullable_image'))),
+['Keep ghcr.io/team/lint@sha256:32dac941?', `ghcr.io/team/lint@sha256:${DIGEST}`]);
 check('the keep question of a dangling image saves the full ID', keepImageQuestion(danglingImage), {
     title: 'Keep image 0123456789ab?',
     body: 'Harava never removes or suggests this image. ' +

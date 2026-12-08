@@ -51,7 +51,7 @@ A suggestion is one item, or a group of similar items. Similar items have the sa
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | string | Stable ID, 16 hex characters. For an item: a hash of the path, device and inode. For a group: a hash of the parent directory, class and reason. A standing rule made from the group has the same ID. |
-| `name` | string | Short name for the menu. For an item: the file name, the image name or the volume name. For a group: the common name prefix of the members, then `*`, for example `myapp-*`. |
+| `name` | string | Short name for the menu. For an item: the file name, the image name or the volume name. The name of an image from a pull by digest has only 8 hex characters of the digest, for example `ghcr.io/team/lint@sha256:32dac941`. A dangling image has the first 12 characters of its ID. For a group: the common name prefix of the members, then `*`, for example `myapp-*`. |
 | `path` | string or null | For an item: its path, or `null` for an object with no path (an image, a container, a volume). For a group: the parent directory. |
 | `bytes` | integer | Size. For a group: the sum of the members. |
 | `newest_change` | time or null | The newest change time of the files (ADR 0005). `null` when the age is unknown, for example because a part cannot be read. For a group: the newest of the members, or `null` when one member has an unknown age. |

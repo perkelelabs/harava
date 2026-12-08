@@ -8,7 +8,7 @@ import St from 'gi://St';
 
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {formatAgo, formatBytes, formatClock, tildePath} from './format.js';
+import {formatAgo, formatBytes, formatClock, historyName} from './format.js';
 
 const HOME = GLib.get_home_dir();
 
@@ -195,11 +195,10 @@ export function recentTag(dryRun) {
 
 // One line of "Recent activity".
 export function recentRow(entry, now) {
-    const name = entry.path !== null ? tildePath(entry.path, HOME) : entry.name;
     const item = staticItem('harava-recent');
     item.add_child(hbox('harava-row-line', [
         recentIcon(entry.dry_run, 'popup-menu-icon harava-recent-icon'),
-        label(name, 'harava-recent-name', {x_expand: true}),
+        label(historyName(entry, HOME), 'harava-recent-name', {x_expand: true}),
         label(formatBytes(entry.bytes), 'harava-row-size harava-recent-size'),
         label(formatAgo(entry.time, now), 'harava-recent-time'),
     ]));

@@ -140,6 +140,11 @@
   font-weight: bold;
 }
 
+/* A long name ends with "…", so that the menu stays narrow. */
+.harava-recent-name {
+  max-width: 200px;
+}
+
 /* The sizes and the times are columns, also when their texts differ in length. */
 .harava-recent-size,
 .harava-recent-time {

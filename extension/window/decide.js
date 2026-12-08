@@ -4,7 +4,8 @@
 import GLib from 'gi://GLib';
 
 import {
-    classLabel, details, formatAgeDays, formatBytes, formatClock, groupHistory, plural, sizeBand, tildePath,
+    classLabel, details, formatAgeDays, formatBytes, formatClock, groupHistory, historyName, plural,
+    shortImageName, sizeBand, tildePath,
 } from '../format.js';
 
 export function itemIds(suggestion) {
@@ -433,7 +434,7 @@ export function keepImageQuestion(entry) {
         return null;
     const {id, names} = entry.action;
     const named = names.length > 0;
-    const image = named ? names[0] : `image ${id.replace(/^sha256:/, '').slice(0, 12)}`;
+    const image = named ? shortImageName(names[0]) : `image ${id.replace(/^sha256:/, '').slice(0, 12)}`;
     return {
         title: `Keep ${image}?`,
         body: [
@@ -465,7 +466,7 @@ export function historyRows(entries, now, home) {
                 group.dryRunBytes > 0 ? `${formatBytes(group.dryRunBytes)} in dry run` : null),
         },
         ...group.entries.map(entry => ({
-            title: entry.path ? tildePath(entry.path, home) : entry.name,
+            title: historyName(entry, home),
             size: formatBytes(entry.bytes),
             band: sizeBand(entry.bytes),
             detail: details(formatClock(entry.time, now), classLabel(entry.class),

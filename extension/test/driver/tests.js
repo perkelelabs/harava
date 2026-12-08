@@ -592,6 +592,17 @@ const TESTS = [
         await waitFor('the end of the scan', () => isShown(box, isLabel('Scan now')), 6000);
     }],
 
+    ['a long name of a recent row ends with an ellipsis, and the menu stays narrow', async driver => {
+        const box = await openMenu(driver);
+        const long = `ghcr.io/team/${'lint'.repeat(20)}@sha256:${'0'.repeat(64)}`;
+        await showStatus({recent: [{...ind()._status.recent[0], path: null, name: long}]});
+        const name = find(box, 'the recent name', actor => actor.has_style_class_name?.('harava-recent-name'));
+        expect('the name is shown', name.text, `ghcr.io/team/${'lint'.repeat(20)}@sha256:00000000`);
+        expectTrue('the name ends with an ellipsis', name.clutter_text.get_layout().is_ellipsized());
+        expectTrue(`the menu stays narrow: it is ${box.width} px wide`, box.width < 480);
+        await shot(driver, 'menu-long-recent-name', ind().menu.actor);
+    }],
+
     ['Change sets the free space target', async driver => {
         const box = await openMenu(driver);
         await clickButton(driver, box, 'Change');

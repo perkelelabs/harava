@@ -55,11 +55,17 @@ impl Image {
             .find(|digest| !digest.starts_with("localhost/"))
     }
 
-    /// The first name, or the short ID of a dangling image.
+    /// The first name, or the short ID of a dangling image. A name from a
+    /// pull by digest shows only 8 hex characters of the digest.
     pub fn display_name(&self) -> String {
-        match self.names.first() {
-            Some(name) => name.clone(),
-            None => self.id.chars().take(12).collect(),
+        let Some(name) = self.names.first() else {
+            return self.id.chars().take(12).collect();
+        };
+        match name.split_once("@sha256:") {
+            Some((repository, digest)) => {
+                format!("{repository}@sha256:{}", digest.get(..8).unwrap_or(digest))
+            }
+            None => name.clone(),
         }
     }
 }
@@ -561,6 +567,28 @@ mod tests {
                 "ps --all --quiet --no-trunc",
             ]
         );
+    }
+
+    #[test]
+    fn the_display_name_shows_8_characters_of_a_digest() {
+        let image = |names: &[&str]| Image {
+            id: fake::id('b'),
+            names: names.iter().map(|name| name.to_string()).collect(),
+            repo_digests: Vec::new(),
+            dangling: names.is_empty(),
+            containers: 0,
+            bytes: 1,
+        };
+        let digest = format!("ghcr.io/team/lint@sha256:32dac941{}", "0".repeat(56));
+        assert_eq!(
+            image(&[&digest, "ghcr.io/team/lint:2"]).display_name(),
+            "ghcr.io/team/lint@sha256:32dac941"
+        );
+        assert_eq!(
+            image(&["docker.io/library/alpine:3.20"]).display_name(),
+            "docker.io/library/alpine:3.20"
+        );
+        assert_eq!(image(&[]).display_name(), "bbbbbbbbbbbb");
     }
 
     #[test]
