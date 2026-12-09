@@ -619,6 +619,143 @@ fn a_keep_decision_keeps_the_item_with_that_id() {
     );
 }
 
+impl Fixture {
+    /// Keeps the directory at `relative` with a keep decision.
+    fn keep_decision(&mut self, relative: &str) {
+        let (device, inode) = self.key(relative);
+        let id = ItemId::for_path(&self.path(relative), device, inode);
+        self.keep_ids.insert(id);
+    }
+}
+
+impl Fixture {
+    fn venv(&self, relative: &str) -> &Self {
+        self.file(&format!("{relative}/pyvenv.cfg"), b"home = /usr/bin\n")
+            .dir(&format!("{relative}/bin"))
+            .dir(&format!("{relative}/lib/python3.12"))
+    }
+
+    /// The text of an item suggestion that holds a kept directory.
+    fn kept_hint(&self, relative: &str) -> String {
+        format!(
+            "a keep decision keeps {}, thus harava does not remove the item that holds it",
+            self.paths.display(&self.path(relative))
+        )
+    }
+}
+
+#[test]
+fn a_keep_decision_below_an_item_keeps_the_item() {
+    let mut f = fixture(Policy::All);
+    f.cargo_target("tmpk2j4h1x9/target");
+    f.venv("tmpaaaaaaaa/.venv");
+    let scan = f.scan(30);
+    assert_eq!(
+        scan.automatic_paths(),
+        vec![f.path("tmpaaaaaaaa"), f.path("tmpk2j4h1x9")]
+    );
+
+    f.keep_decision("tmpk2j4h1x9/target");
+    f.keep_decision("tmpaaaaaaaa/.venv");
+    // The venv loses its signature: a file that a venv does not have.
+    f.file("tmpaaaaaaaa/.venv/LICENSE", b"x");
+    let scan = f.scan(30);
+    assert!(scan.automatic.is_empty(), "{:#?}", scan.automatic);
+    for item in ["tmpk2j4h1x9", "tmpaaaaaaaa"] {
+        assert_eq!(
+            scan.kept_reason(&f.path(item)),
+            Some(Reason::KeepDecision),
+            "{item}"
+        );
+    }
+    let Verdict::Kept(kept) = f.recheck("tmpk2j4h1x9", 30) else {
+        panic!("the check before a removal keeps it too");
+    };
+    assert_eq!(kept.reason, Reason::KeepDecision);
+}
+
+#[test]
+fn a_directory_with_a_new_proof_that_holds_a_kept_directory_is_kept() {
+    for policy in [Policy::All, Policy::BuildOutput] {
+        let mut f = fixture(policy);
+        f.file("proj/README.md", b"x").cargo_target("proj/a/target");
+        f.keep_decision("proj/a/target");
+        f.file("proj/a/CACHEDIR.TAG", TAG);
+        let scan = f.scan(30);
+        assert!(
+            scan.automatic.is_empty(),
+            "{policy:?}: {:#?}",
+            scan.automatic
+        );
+        assert_eq!(
+            scan.kept_reason(&f.path("proj/a")),
+            Some(Reason::KeepDecision),
+            "{policy:?}"
+        );
+    }
+}
+
+#[test]
+fn an_item_suggestion_that_holds_a_kept_directory_has_no_action() {
+    for policy in [Policy::All, Policy::SuggestOnly] {
+        let mut f = fixture(policy);
+        f.file("notes/todo.txt", b"x").cargo_target("notes/target");
+        // A standing remove rule does not remove it either.
+        standing_remove(&mut f, Class::Unknown, Reason::SmallUnknown);
+        f.keep_decision("notes/target");
+        let scan = f.scan(30);
+        assert!(
+            scan.automatic.is_empty(),
+            "{policy:?}: {:#?}",
+            scan.automatic
+        );
+        let found = scan
+            .suggestions
+            .iter()
+            .find(|s| s.subject.path.as_deref() == Some(&f.path("notes")))
+            .unwrap_or_else(|| panic!("{policy:?}: {:#?}", scan.suggestions));
+        assert_eq!(found.action, None, "{policy:?}");
+        assert_eq!(found.hint, Some(f.kept_hint("notes/target")), "{policy:?}");
+    }
+}
+
+#[test]
+fn a_keep_decision_below_a_worktree_keeps_the_worktree() {
+    for policy in [Policy::All, Policy::Worktrees] {
+        let worktree = if policy == Policy::All {
+            "feature-a"
+        } else {
+            "myapp/feature-a"
+        };
+        // A target, a venv that loses its signature, and a model cache that
+        // the policy `worktrees` does not examine.
+        for kept in ["target", ".venv", "models--org--m"] {
+            let mut f = fixture(policy);
+            linked_worktree(&f, "myapp/main", worktree);
+            f.cargo_target(&format!("{worktree}/target"))
+                .cargo_target(&format!("{worktree}/tool/target"))
+                .venv(&format!("{worktree}/.venv"))
+                .dir(&format!("{worktree}/models--org--m/snapshots/abc"));
+            assert_eq!(f.scan(30).worktrees.len(), 1, "{policy:?} {kept}");
+
+            f.keep_decision(&format!("{worktree}/{kept}"));
+            f.file(&format!("{worktree}/.venv/LICENSE"), b"x");
+            let scan = f.scan(30);
+            assert!(scan.worktrees.is_empty(), "{policy:?} {kept}");
+            assert_eq!(
+                scan.kept_reason(&f.path(worktree)),
+                Some(Reason::KeepDecision),
+                "{policy:?} {kept}"
+            );
+            assert!(
+                scan.automatic_paths()
+                    .contains(&f.path(&format!("{worktree}/tool/target"))),
+                "{policy:?} {kept}: the other build output goes"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_protected_prefix_keeps_the_item() {
     let f = fixture(Policy::All);

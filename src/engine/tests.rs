@@ -1234,6 +1234,44 @@ fn approve_cleans_the_go_build_cache_also_below_its_limit() {
 }
 
 #[test]
+fn a_kept_build_output_keeps_its_worktree_also_after_the_merge() {
+    let w = World::new();
+    let main = w.repository();
+    let head = w.worktree(&main, "feature-x");
+    w.cargo_target("tmp/feature-x/target");
+    // The pull request is open: the plan has only the build output.
+    w.gh_prs(&[("feature-x", "OPEN", &head)]);
+    w.run("harava clean --dry-run").unwrap();
+    let pending = w.pending();
+    assert_eq!(
+        places(&w, &pending.entries),
+        ["~/.cache/go-build", "~/tmp/feature-x/target"]
+    );
+    let target = pending
+        .entries
+        .iter()
+        .map(|pending| &pending.entry)
+        .find(|entry| entry.subject.name == "target")
+        .unwrap();
+    let decision = state::KeepDecision {
+        id: target.subject.id.clone(),
+        name: target.subject.name.clone(),
+        path: target.subject.path.clone(),
+        until: None,
+        created: w.ctx.now,
+    };
+    state::save_keeps(&w.ctx.paths, &[decision]).unwrap();
+
+    w.gh(&[("feature-x", &head)]);
+    w.run("harava clean --dry-run").unwrap();
+    assert_eq!(places(&w, &w.pending().entries), ["~/.cache/go-build"]);
+    w.run("harava config set mode apply").unwrap();
+    w.run("harava clean").unwrap();
+    assert!(w.exists("tmp/feature-x/target/debug/app"));
+    assert!(w.branch_exists(&main, "feature-x"));
+}
+
+#[test]
 fn approve_only_with_1000_ids_removes_exactly_these_trees() {
     let w = World::new();
     for n in 0..1010 {

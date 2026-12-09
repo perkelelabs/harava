@@ -66,7 +66,15 @@ A keep rule protects the whole item, also the build output in it. harava examine
 | `protected_name` | The name starts with `claude-`. A coding agent uses this prefix for the temporary directories of a session that runs now. |
 | `standing_keep` | A standing "keep" rule matches the item. harava examines this rule last, because it needs the class and the reason of the suggestion (see "Standing rules"). |
 
-The rules `exception`, `keep_decision` and `protected_name` also apply to a directory with a proof in an item. Then harava keeps only that directory.
+The rules `exception`, `keep_decision` and `protected_name` also apply to a directory with a proof in an item. Then harava keeps that directory. For `protected_name`, harava keeps only that directory. For `exception`, see "Exceptions" below.
+
+A directory with a keep decision also protects the item or the linked worktree that holds it, because a removal of the item or of the worktree would remove the kept directory. The walk finds the kept directory by its ID. Thus this is also true when the directory has no proof now (for example a venv with a new file in it), and when the policy of the root does not examine its class. The protection needs the kept directory within the walk depth of the current root. A root that is replaced by its parent, or a new linked worktree above a worktree, can put the kept directory deeper.
+
+- A linked worktree, or an item with a proof (a temporary name or a signature), is kept with the reason `keep_decision`. Thus a merged pull request or an old temporary name does not remove it.
+- An item suggestion has no action, and its hint tells the kept path. A standing "remove" rule does not apply to it.
+- The other build output in the worktree or in the item suggestion goes as usual.
+
+The ID of a keep decision comes from the path, the device and the inode of the item. After a rename, or after `cargo clean` and a new build make a new `target` at the same path, the decision no longer matches the item and has no effect. It stays on the page Exceptions until a person cancels it.
 
 The rule `live_process` needs the processes in `/proc`. When harava cannot read `/proc`, or can read the open files of no process other than its own (for example with `hidepid`, `ProtectProc` or a PID namespace), it cannot know which items are in use. Then no removal is automatic: each removal that a proof or a standing rule allows is a suggestion with the reason `processes_unknown`, and its hint tells the problem.
 

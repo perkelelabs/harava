@@ -11,6 +11,7 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::git;
@@ -176,7 +177,8 @@ pub fn match_dir(dir: &DirVisit<'_>) -> Option<DirMatch> {
 /// data directory of a volume. A path that is not a directory, also a
 /// symbolic link to a directory, has no match.
 pub fn match_path(path: &Path) -> io::Result<Option<DirMatch>> {
-    if !fs::symlink_metadata(path)?.is_dir() {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
         return Ok(None);
     }
     let mut entries = Vec::new();
@@ -199,6 +201,8 @@ pub fn match_path(path: &Path) -> io::Result<Option<DirMatch>> {
     }
     Ok(match_dir(&DirVisit {
         path,
+        device: meta.dev(),
+        inode: meta.ino(),
         depth: 0,
         entries: &entries,
     }))

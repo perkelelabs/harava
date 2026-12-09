@@ -424,7 +424,19 @@ impl<'a> Scanner<'a> {
         } else {
             2 * SIGNATURE_DEPTH
         };
-        let walk = match fsops::walk(path, self.inputs.mounts, depth, |dir| survey.visit(dir)) {
+        let keep_ids = self.inputs.keep_ids;
+        let visit = |dir: &DirVisit<'_>| {
+            // A kept directory keeps the item that holds it, also when it
+            // is not a directory with a proof now.
+            if dir.depth > 0
+                && !keep_ids.is_empty()
+                && keep_ids.contains(&ItemId::for_path(dir.path, dir.device, dir.inode))
+            {
+                survey.kept.push(dir.path.to_owned());
+            }
+            survey.visit(dir)
+        };
+        let walk = match fsops::walk(path, self.inputs.mounts, depth, visit) {
             Ok(walk) => walk,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return,
             Err(error) => {
@@ -454,6 +466,7 @@ impl<'a> Scanner<'a> {
     fn decide_item(&self, name: &str, walk: Walk, survey: Survey, result: &mut ItemResult) {
         let item = walk.item;
         let top = survey.units.first();
+        let kept = &survey.kept;
         if let Some(reason) = self.keep_reason(&item, top.map(|unit| &unit.facts), true) {
             result.keep(&item, reason);
             return;
@@ -463,7 +476,7 @@ impl<'a> Scanner<'a> {
         for proven in &survey.proven {
             if let Some(dir) = marked.remove(&proven.path) {
                 let source = ProofSource::Signature(proven.signature.clone());
-                self.decide_proven(&dir, &source, false, &proven.git, &mut nested);
+                self.decide_proven(&dir, &source, false, &proven.git, kept, &mut nested);
             }
         }
 
@@ -475,6 +488,11 @@ impl<'a> Scanner<'a> {
         {
             if self.exception_below(&item.path).is_some() {
                 result.keep(&item, Reason::Exception);
+                result.append(nested);
+                return;
+            }
+            if kept_below(&item.path, kept).is_some() {
+                result.keep(&item, Reason::KeepDecision);
                 result.append(nested);
                 return;
             }
@@ -510,7 +528,7 @@ impl<'a> Scanner<'a> {
             && (!git.repository || self.policy() == Policy::BuildOutput)
         {
             let mut whole = ItemResult::default();
-            self.decide_proven(&item, own, unshare, git, &mut whole);
+            self.decide_proven(&item, own, unshare, git, kept, &mut whole);
             if whole.automatic.is_empty() && whole.kept.is_empty() {
                 result.append(nested);
             }
@@ -528,7 +546,7 @@ impl<'a> Scanner<'a> {
         let kind = self.suggestion_reason(name, top, &survey, remaining, own_class);
         let mut subject = Subject::from_item(&item);
         subject.bytes = remaining;
-        let removal = self.removal(&item.path, unshare, git);
+        let removal = self.removal(&item.path, unshare, git, kept);
         let mut whole = ItemResult::default();
         self.decide_suggestion(&item, subject, kind, removal, &mut whole);
         if whole.kept.is_empty() {
@@ -568,13 +586,18 @@ impl<'a> Scanner<'a> {
             for proven in survey.proven.iter().filter(|p| p.unit == index) {
                 if let Some(dir) = marked.remove(&proven.path) {
                     let source = ProofSource::Signature(proven.signature.clone());
-                    self.decide_proven(&dir, &source, false, &proven.git, result);
+                    self.decide_proven(&dir, &source, false, &proven.git, &survey.kept, result);
                 }
             }
             // A `worktrees` root gives no item suggestions, thus a worktree
             // that the worktree module cannot examine only keeps its build
             // output rules.
             if self.inputs.unreadable_worktrees.contains(&worktree.path) {
+                continue;
+            }
+            // `git worktree remove` would delete the kept directory.
+            if kept_below(&worktree.path, &survey.kept).is_some() {
+                result.keep(&worktree, Reason::KeepDecision);
                 continue;
             }
             // `git worktree remove` would delete the excepted path.
@@ -599,6 +622,7 @@ impl<'a> Scanner<'a> {
         source: &ProofSource,
         unshare: bool,
         git: &GitSummary,
+        kept: &[PathBuf],
         result: &mut ItemResult,
     ) {
         if !self.allows(source.class()) {
@@ -612,9 +636,13 @@ impl<'a> Scanner<'a> {
             result.keep(dir, Reason::Exception);
             return;
         }
+        if kept_below(&dir.path, kept).is_some() {
+            result.keep(dir, Reason::KeepDecision);
+            return;
+        }
         let subject = Subject::from_item(dir);
         if let Some(kind) = git.suggestion() {
-            let removal = self.removal(&dir.path, unshare, git);
+            let removal = self.removal(&dir.path, unshare, git, kept);
             self.decide_suggestion(dir, subject, kind, removal, result);
             return;
         }
@@ -630,7 +658,7 @@ impl<'a> Scanner<'a> {
             Some(_) => {}
             None => {
                 let kind = (source.class(), Reason::AgeUnknown);
-                let removal = self.removal(&dir.path, unshare, git);
+                let removal = self.removal(&dir.path, unshare, git, kept);
                 self.decide_suggestion(dir, subject, kind, removal, result);
             }
         }
@@ -838,8 +866,9 @@ impl<'a> Scanner<'a> {
     /// How a person can remove the item at `path`. `unshare` is true for the
     /// temporary directories of Podman and Buildah, whose files can belong
     /// to a subuid. An item that is or holds a linked worktree has no
-    /// action: only the worktree module removes a worktree.
-    fn removal(&self, path: &Path, unshare: bool, git: &GitSummary) -> Removal {
+    /// action: only the worktree module removes a worktree. An item that
+    /// holds an excepted or a kept directory has no action either.
+    fn removal(&self, path: &Path, unshare: bool, git: &GitSummary, kept: &[PathBuf]) -> Removal {
         if git.linked_worktree {
             Removal {
                 action: None,
@@ -852,6 +881,14 @@ impl<'a> Scanner<'a> {
                     "an exception in the config keeps {}, thus harava does not remove the item \
                      that holds it",
                     self.inputs.paths.display(&excepted)
+                )),
+            }
+        } else if let Some(kept) = kept_below(path, kept) {
+            Removal {
+                action: None,
+                hint: Some(format!(
+                    "a keep decision keeps {}, thus harava does not remove the item that holds it",
+                    self.inputs.paths.display(kept)
                 )),
             }
         } else {
@@ -1230,6 +1267,14 @@ impl GitSummary {
     }
 }
 
+/// The first directory in `kept` that is below `dir`. A removal of `dir`
+/// would remove it.
+fn kept_below<'a>(dir: &Path, kept: &'a [PathBuf]) -> Option<&'a Path> {
+    kept.iter()
+        .map(PathBuf::as_path)
+        .find(|path| path.starts_with(dir) && *path != dir)
+}
+
 /// The visitor of the walk: it collects the facts of one top-level item.
 struct Survey {
     worktree_mode: bool,
@@ -1243,6 +1288,12 @@ struct Survey {
     git: GitSummary,
     work_files: bool,
     model_files: bool,
+    /// The directories below the item whose ID has a keep decision, also
+    /// when they are not a directory with a proof now. The walk visits
+    /// them when they are in the walk depth of the root now, as when harava
+    /// found them. A root replaced by its parent, or a new linked worktree
+    /// above a worktree, can put a kept directory deeper.
+    kept: Vec<PathBuf>,
 }
 
 impl Survey {
@@ -1255,6 +1306,7 @@ impl Survey {
             git: GitSummary::default(),
             work_files: false,
             model_files: false,
+            kept: Vec::new(),
         }
     }
 

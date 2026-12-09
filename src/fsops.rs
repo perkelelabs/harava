@@ -131,6 +131,9 @@ pub struct Entry {
 #[derive(Debug)]
 pub struct DirVisit<'a> {
     pub path: &'a Path,
+    /// The device and the inode of the directory, for its ID.
+    pub device: u64,
+    pub inode: u64,
     /// 0 for the start directory.
     pub depth: usize,
     /// The entries of the directory, also those that the walk does not enter.
@@ -343,6 +346,8 @@ impl<F: FnMut(&DirVisit<'_>) -> Visit> Walker<'_, F> {
         if visit {
             let view = DirVisit {
                 path: &self.path,
+                device: frame.node.device,
+                inode: frame.node.inode,
                 depth,
                 entries: &entries,
             };
