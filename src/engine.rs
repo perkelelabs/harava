@@ -38,7 +38,7 @@ use crate::model::{
 };
 use crate::podman::{self, Findings, Inventory, PodmanError};
 use crate::run::RunError;
-use crate::state::{self, RunLock};
+use crate::state::{self, KeepDecision, RunLock};
 use crate::usage::{self, UsageOptions};
 use crate::worktree::{self, Assessor, BranchOutcome};
 
@@ -185,11 +185,9 @@ impl<'a> Engine<'a> {
     /// rest of the run (see [`Engine::fail_closed`]).
     pub fn refresh(&mut self) -> anyhow::Result<()> {
         let (ctx, runner) = (self.ctx, &self.ctx.runner);
-        self.keep_ids.extend(
-            state::load_keeps(&ctx.paths, ctx.now)?
-                .into_iter()
-                .map(|keep| keep.id),
-        );
+        let keeps = state::load_keeps(&ctx.paths, ctx.now)?;
+        self.keep_ids
+            .extend(keeps.iter().flat_map(KeepDecision::ids).cloned());
         self.held.extend(classify::held_files(&ctx.proc_root));
         self.inventory = Inventory::load(runner).map_err(|error| {
             // Only a podman that is not installed has no containers.
@@ -574,6 +572,11 @@ impl<'a> Engine<'a> {
     pub fn recheck_approved(&self, planned: &PlanEntry) -> Result<PlanEntry, String> {
         if planned.action != Action::GoCleanCache {
             return self.recheck_planned(planned);
+        }
+        // The Go build cache is not below a root, thus the classifier does
+        // not examine its keep decision.
+        if self.keep_ids.contains(&planned.subject.id) {
+            return Err(format!("it is kept: {}", Reason::KeepDecision.text()));
         }
         match gocache::find(&self.ctx.runner, &self.ctx.mounts) {
             Ok(Some(subject)) if subject.id == planned.subject.id => Ok(PlanEntry {

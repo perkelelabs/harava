@@ -267,7 +267,7 @@ pub struct NotRemoved {
 }
 
 /// The output of `harava rule list --json`: the standing rules from the
-/// config and the keep decisions from the menu that have not ended.
+/// config and the keep decisions that have not ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleReport {
     pub version: u32,

@@ -31,8 +31,8 @@ use crate::config::{self as config_file, Config, Policy, Root, StandingRule};
 use crate::engine::{self, Checked, Engine, Outcome, Summary};
 use crate::fsops::{self, DiskSpace, MountTable};
 use crate::model::{
-    self, Decision, DiskState, HistoryEntry, ItemId, Mode, Plan, PlanEntry, Reason, Suggestion,
-    SuggestionKind, Trigger, UsageEntry,
+    self, Decision, DiskState, HistoryEntry, ItemId, Mode, Plan, PlanEntry, Reason, Subject,
+    Suggestion, SuggestionKind, Trigger, UsageEntry,
 };
 use crate::paths::Paths;
 use crate::podman;
@@ -766,12 +766,13 @@ pub fn pending(ctx: &Context, args: &JsonArgs, out: &mut dyn Write) -> anyhow::R
     Ok(())
 }
 
-/// `keep <ID>... [--days N]` and `keep --standing <GROUP_ID>`.
+/// `keep <ID>... [--days N]`, `keep --standing <GROUP_ID>` and
+/// `keep --group <NAME> <ID>...`. An ID is a suggestion of the last scan or
+/// an entry of the pending plan. A kept entry leaves the pending plan. The
+/// command finds all IDs before it writes a file.
 pub fn keep(ctx: &Context, args: &KeepArgs, out: &mut dyn Write) -> anyhow::Result<()> {
     ensure!(args.days != Some(0), "--days must be 1 or more");
     let _lock = RunLock::acquire(&ctx.paths)?;
-    let scan = state::load_last_scan(&ctx.paths)?
-        .context("there are no suggestions yet: run harava scan first")?;
     let until = args
         .days
         .map(|days| {
@@ -779,19 +780,41 @@ pub fn keep(ctx: &Context, args: &KeepArgs, out: &mut dyn Write) -> anyhow::Resu
                 .checked_add(SignedDuration::from_hours(24 * i64::from(days)))
         })
         .transpose()?;
-    let items = args
-        .ids
-        .iter()
-        .map(|id| scan.item(id))
-        .collect::<anyhow::Result<Vec<&Suggestion>>>()?;
-    if let Some(id) = args.standing.as_deref() {
-        refuse_standing_rule(ctx, &scan, id, Decision::Keep)?;
+    let end = match until {
+        Some(until) => format!(" until {}", ctx.local(until)),
+        None => String::new(),
+    };
+    let mut ids: Vec<&str> = Vec::new();
+    for id in &args.ids {
+        if !ids.contains(&id.as_str()) {
+            ids.push(id);
+        }
     }
-    let rule = args
-        .standing
-        .as_deref()
-        .map(|id| scan.standing_rule(id, Decision::Keep, ctx.now))
-        .transpose()?;
+    let plan = state::load_pending(&ctx.paths)?;
+    if let Some(name) = &args.group {
+        let decision = group_decision(ctx, plan.as_ref(), name, &ids, until)?;
+        keep_and_drop(ctx, vec![decision])?;
+        writeln!(out, "Kept {name}{end}.")?;
+        return Ok(());
+    }
+
+    let scan = state::load_last_scan(&ctx.paths)?;
+    let no_scan = || anyhow::anyhow!("there are no suggestions yet: run harava scan first");
+    if scan.is_none() && plan.is_none() {
+        return Err(no_scan());
+    }
+    let subjects = ids
+        .iter()
+        .map(|id| kept_subject(plan.as_ref(), scan.as_ref(), id))
+        .collect::<anyhow::Result<Vec<&Subject>>>()?;
+    let rule = match args.standing.as_deref() {
+        Some(id) => {
+            let scan = scan.as_ref().ok_or_else(no_scan)?;
+            refuse_standing_rule(ctx, scan, id, Decision::Keep)?;
+            Some(scan.standing_rule(id, Decision::Keep, ctx.now)?)
+        }
+        None => None,
+    };
 
     if let Some(rule) = rule {
         add_standing_rule(ctx, &rule)?;
@@ -804,30 +827,134 @@ pub fn keep(ctx: &Context, args: &KeepArgs, out: &mut dyn Write) -> anyhow::Resu
             rule.id
         )?;
     }
-    if items.is_empty() {
+    if subjects.is_empty() {
         return Ok(());
     }
-    let mut keeps = state::load_keeps(&ctx.paths, ctx.now)?;
-    for item in &items {
-        keeps.retain(|keep| keep.id != item.subject.id);
-        keeps.push(KeepDecision {
-            id: item.subject.id.clone(),
-            name: item.subject.name.clone(),
-            path: item.subject.path.clone(),
+    let decisions = subjects
+        .iter()
+        .map(|subject| KeepDecision {
+            id: subject.id.clone(),
+            name: subject.name.clone(),
+            path: subject.path.clone(),
             until,
             created: ctx.now,
-        });
-    }
-    state::save_keeps(&ctx.paths, &keeps)?;
-    let end = match until {
-        Some(until) => format!(" until {}", ctx.local(until)),
-        None => String::new(),
-    };
-    for item in &items {
-        let place = place(&ctx.paths, item.subject.path.as_deref(), &item.subject.name);
+            members: Vec::new(),
+        })
+        .collect();
+    keep_and_drop(ctx, decisions)?;
+    for subject in &subjects {
+        let place = place(&ctx.paths, subject.path.as_deref(), &subject.name);
         writeln!(out, "Kept {place}{end}.")?;
     }
     Ok(())
+}
+
+/// The item of a keep decision: an entry of the pending plan, or an item
+/// suggestion of the last scan. A group ID of a suggestion is refused.
+fn kept_subject<'a>(
+    plan: Option<&'a Plan>,
+    scan: Option<&'a LastScan>,
+    id: &str,
+) -> anyhow::Result<&'a Subject> {
+    let planned = plan.and_then(|plan| {
+        plan.entries
+            .iter()
+            .find(|entry| entry.subject.id.as_str() == id)
+    });
+    if let Some(entry) = planned {
+        return Ok(&entry.subject);
+    }
+    match scan {
+        Some(scan) if scan.find(id).is_some() => Ok(&scan.item(id)?.subject),
+        _ => bail!(
+            "no suggestion and no entry of the pending plan has the ID {id}: \
+             harava status and harava pending list them"
+        ),
+    }
+}
+
+/// One keep decision for entries of the pending plan. Its path is the
+/// directory of the members when they all have a path in one directory,
+/// else it has no path and its name tells the place.
+fn group_decision(
+    ctx: &Context,
+    plan: Option<&Plan>,
+    name: &str,
+    ids: &[&str],
+    until: Option<Timestamp>,
+) -> anyhow::Result<KeepDecision> {
+    ensure!(!name.trim().is_empty(), "--group needs a name");
+    let plan = plan.context("there is no pending plan: harava clean --dry-run makes one")?;
+    let members = ids
+        .iter()
+        .map(|id| {
+            plan.entries
+                .iter()
+                .find(|entry| entry.subject.id.as_str() == *id)
+                .with_context(|| {
+                    format!(
+                        "{id} is not an entry of the pending plan: keep --group takes only \
+                         entries of the pending plan, and harava pending lists them"
+                    )
+                })
+        })
+        .collect::<anyhow::Result<Vec<&PlanEntry>>>()?;
+    let mut directories = members
+        .iter()
+        .map(|entry| entry.subject.path.as_deref().and_then(Path::parent));
+    let first = directories.next().flatten();
+    let path = first
+        .filter(|_| directories.all(|other| other == first))
+        .map(Path::to_path_buf);
+    let mut member_ids: Vec<ItemId> = members
+        .iter()
+        .map(|entry| entry.subject.id.clone())
+        .collect();
+    member_ids.sort();
+    Ok(KeepDecision {
+        id: ItemId::for_members(&member_ids),
+        name: name.to_owned(),
+        path,
+        until,
+        created: ctx.now,
+        members: member_ids,
+    })
+}
+
+/// Saves the keep decisions, each in place of an older decision with the
+/// same ID. Then it removes from the pending plan the kept items and the
+/// entries that hold a kept item, and their bytes from the reclaimable space.
+fn keep_and_drop(ctx: &Context, decisions: Vec<KeepDecision>) -> anyhow::Result<()> {
+    let kept: HashSet<ItemId> = decisions
+        .iter()
+        .flat_map(KeepDecision::ids)
+        .cloned()
+        .collect();
+    // The paths of the kept items. A group decision has only the directory
+    // of its members, thus their paths come from the plan.
+    let plan = state::load_pending(&ctx.paths)?;
+    let planned = plan.iter().flat_map(|plan| &plan.entries);
+    let kept_paths: Vec<PathBuf> = planned
+        .filter(|entry| kept.contains(&entry.subject.id))
+        .filter_map(|entry| entry.subject.path.clone())
+        .chain(decisions.iter().filter_map(|keep| keep.path.clone()))
+        .collect();
+    let holds_kept = |entry: &PlanEntry| {
+        entry.subject.path.as_deref().is_some_and(|path| {
+            kept_paths
+                .iter()
+                .any(|kept| kept.starts_with(path) && kept != path)
+        })
+    };
+
+    let mut keeps = state::load_keeps(&ctx.paths, ctx.now)?;
+    keeps.retain(|keep| decisions.iter().all(|new| new.id != keep.id));
+    keeps.extend(decisions);
+    state::save_keeps(&ctx.paths, &keeps)?;
+    let dropped = drop_from_pending(&ctx.paths, |entry| {
+        kept.contains(&entry.subject.id) || holds_kept(entry)
+    })?;
+    update_last_scan(ctx, &HashSet::new(), Vec::new(), dropped)
 }
 
 /// Adds the rule to the config. It replaces a rule with the same ID, so that
@@ -840,7 +967,7 @@ fn add_standing_rule(ctx: &Context, rule: &StandingRule) -> anyhow::Result<()> {
     config.save(&ctx.paths)
 }
 
-/// `unkeep <ID>`: cancels a keep decision from the menu.
+/// `unkeep <ID>`: cancels a keep decision on one item or on a group.
 pub fn unkeep(ctx: &Context, args: &UnkeepArgs, out: &mut dyn Write) -> anyhow::Result<()> {
     let _lock = RunLock::acquire(&ctx.paths)?;
     let id = args.id.as_str();
@@ -858,8 +985,12 @@ pub fn unkeep(ctx: &Context, args: &UnkeepArgs, out: &mut dyn Write) -> anyhow::
     };
     let removed = keeps.remove(index);
     state::save_keeps(&ctx.paths, &keeps)?;
-    let place = place(&ctx.paths, removed.path.as_deref(), &removed.name);
-    writeln!(out, "{place} is no longer kept.")?;
+    if removed.members.is_empty() {
+        let place = place(&ctx.paths, removed.path.as_deref(), &removed.name);
+        writeln!(out, "{place} is no longer kept.")?;
+    } else {
+        writeln!(out, "Cancelled the keep decision for {}.", removed.name)?;
+    }
     Ok(())
 }
 
@@ -906,13 +1037,13 @@ fn rule_list(ctx: &Context, args: &JsonArgs, out: &mut dyn Write) -> anyhow::Res
             Some(until) => format!("until {}", ctx.local(until)),
             None => "always".to_owned(),
         };
-        writeln!(
-            out,
-            "  {}  {:<22}  {}",
-            keep.id,
-            end,
+        // The name of a group decision tells the number and the place.
+        let shown = if keep.members.is_empty() {
             place(&ctx.paths, keep.path.as_deref(), &keep.name)
-        )?;
+        } else {
+            keep.name.clone()
+        };
+        writeln!(out, "  {}  {:<22}  {shown}", keep.id, end)?;
     }
     Ok(())
 }
@@ -1308,8 +1439,15 @@ mod tests {
         let error = run_line(&ctx, "harava keep 1a2b3c4d5e6f7081").unwrap_err();
         assert!(error.to_string().contains("run harava scan"), "{error}");
         write_example_state(&ctx.paths);
-        let error = run_line(&ctx, "harava keep 1a2b3c4d5e6f7081 ffffffffffffffff").unwrap_err();
-        assert!(error.to_string().contains("ffffffffffffffff"), "{error}");
+        let plan = fs::read(ctx.paths.pending_file()).unwrap();
+        for line in [
+            "harava keep 1a2b3c4d5e6f7081 ffffffffffffffff",
+            "harava keep 0d9c8b7a6f5e4d3c ffffffffffffffff",
+        ] {
+            let error = run_line(&ctx, line).unwrap_err();
+            assert!(error.to_string().contains("ffffffffffffffff"), "{error}");
+        }
+        assert_eq!(fs::read(ctx.paths.pending_file()).unwrap(), plan);
         let error = run_line(&ctx, "harava keep 3240e10a2d591cd1").unwrap_err();
         assert!(error.to_string().contains("is a group"), "{error}");
         let error = run_line(&ctx, "harava keep 1a2b3c4d5e6f7081 --days 0").unwrap_err();
@@ -1401,13 +1539,26 @@ mod tests {
         run_line(&ctx, "harava keep 6f1c2a9e0b7d4e35").unwrap();
         run_line(&ctx, "harava keep 1a2b3c4d5e6f7081 --days 7").unwrap();
         run_line(&ctx, "harava keep --standing 3240e10a2d591cd1").unwrap();
+        let plan = plan_with_trees(&[
+            ("7c1e5a3b9d2f4068", "tmpaaaaaaaa"),
+            ("8d2f6b4c0e3a5179", "tmpbbbbbbbb"),
+        ]);
+        state::save_pending(&ctx.paths, &plan).unwrap();
+        let group = [
+            "keep",
+            "--group",
+            "2 items in ~/tmp",
+            "7c1e5a3b9d2f4068",
+            "8d2f6b4c0e3a5179",
+        ];
+        run_args(&ctx, &group).unwrap();
         let report: RuleReport =
             serde_json::from_str(&run_line(&ctx, "harava rule list --json").unwrap()).unwrap();
         let expected: RuleReport = serde_json::from_value(example("rules")).unwrap();
         assert_eq!(report, expected);
         let text = run_line(&ctx, "harava rule list").unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 5, "{text}");
+        assert_eq!(lines.len(), 6, "{text}");
         assert_eq!(lines[0], "Standing rules:");
         assert!(
             lines[1].contains("keep    /home/user/tmp  unknown, large_unknown"),
@@ -1419,6 +1570,10 @@ mod tests {
         assert!(
             lines[4].contains("until 2026-12-03 12:00  /home/user/tmp/myapp-data"),
             "{text}"
+        );
+        assert_eq!(
+            lines[5],
+            "  2ea8624bb49adc60  always                  2 items in ~/tmp"
         );
         let error = run_line(&ctx, "harava rule cancel 6f1c2a9e0b7d4e35").unwrap_err();
         assert!(error.to_string().contains("harava unkeep"), "{error}");
@@ -1719,5 +1874,240 @@ mod tests {
             "{error}"
         );
         assert!(ctx.paths.pending_file().exists());
+    }
+
+    /// Runs a command with these arguments. An argument can have spaces.
+    fn run_args(ctx: &Context, args: &[&str]) -> anyhow::Result<String> {
+        use clap::Parser;
+        let cli = crate::cli::Cli::try_parse_from(std::iter::once("harava").chain(args.to_vec()))?;
+        let mut out = Vec::new();
+        run(ctx, &cli.command, &mut out)?;
+        Ok(String::from_utf8(out)?)
+    }
+
+    /// The plan of the example in docs/status.md, and a tree entry in
+    /// `/home/user/tmp` for each `(ID, name)`.
+    fn plan_with_trees(trees: &[(&str, &str)]) -> Plan {
+        let mut plan = plan_with_images(&[]);
+        for (id, name) in trees {
+            let mut entry = plan.entries[1].clone();
+            let path = PathBuf::from(format!("/home/user/tmp/{name}"));
+            entry.subject.id = ItemId::from(*id);
+            entry.subject.name = (*name).to_owned();
+            entry.subject.path = Some(path.clone());
+            entry.action = model::Action::RemoveTree {
+                path,
+                root: "/home/user/tmp".into(),
+            };
+            plan.entries.push(entry);
+        }
+        plan
+    }
+
+    #[test]
+    fn keep_of_a_plan_entry_writes_the_decision_and_leaves_the_plan() {
+        let home = TempDir::new().unwrap();
+        let ctx = context(&home);
+        write_example_state(&ctx.paths);
+        let before = state::load_pending(&ctx.paths).unwrap().unwrap();
+        let status = || build_status(&ctx, &Config::default(), EXAMPLE_SPACE).unwrap();
+        assert_eq!(status().reclaimable_bytes, before.bytes());
+
+        let output = run_line(&ctx, "harava keep 0d9c8b7a6f5e4d3c").unwrap();
+        assert_eq!(output, "Kept /home/user/tmp/tmpk2j4h1x9.\n");
+        let keeps = state::load_keeps(&ctx.paths, ctx.now).unwrap();
+        assert_eq!(keeps.len(), 1);
+        assert_eq!(keeps[0].id.as_str(), "0d9c8b7a6f5e4d3c");
+        assert_eq!(
+            keeps[0].path.as_deref(),
+            Some(Path::new("/home/user/tmp/tmpk2j4h1x9"))
+        );
+        assert_eq!((keeps[0].until, keeps[0].members.len()), (None, 0));
+        let rest = state::load_pending(&ctx.paths)
+            .unwrap()
+            .expect("one entry stays");
+        assert_eq!(pending_ids(&ctx.paths).unwrap(), ["5b4a39281706f5e4"]);
+        assert_ne!(rest.id(), before.id());
+        assert_eq!(rest.created, before.created);
+        assert_eq!(status().reclaimable_bytes, rest.bytes());
+
+        let output = run_line(&ctx, "harava keep 5b4a39281706f5e4 --days 7").unwrap();
+        assert_eq!(
+            output,
+            "Kept /home/user/.cache/go-build until 2026-12-03 12:00.\n"
+        );
+        assert_eq!(pending_ids(&ctx.paths), None, "no entry stays");
+        assert_eq!(status().reclaimable_bytes, 0);
+        let keeps = state::load_keeps(&ctx.paths, ctx.now).unwrap();
+        assert_eq!(keeps[1].until, Some(time("2026-12-03T12:00:00Z")));
+    }
+
+    #[test]
+    fn keep_of_a_nested_entry_also_takes_its_parent_out_of_the_plan() {
+        for group in [false, true] {
+            let home = TempDir::new().unwrap();
+            let ctx = context(&home);
+            write_example_state(&ctx.paths);
+            let plan = plan_with_trees(&[
+                ("7c1e5a3b9d2f4068", "feature-x"),
+                ("8d2f6b4c0e3a5179", "feature-x/target"),
+                ("9e0a1b2c3d4e5f60", "feature-xy"),
+                ("a1b2c3d4e5f60718", "feature"),
+            ]);
+            state::save_pending(&ctx.paths, &plan).unwrap();
+            let reclaimable = || {
+                build_status(&ctx, &Config::default(), EXAMPLE_SPACE)
+                    .unwrap()
+                    .reclaimable_bytes
+            };
+            let before = reclaimable();
+            let args: &[&str] = if group {
+                &["keep", "--group", "target", "8d2f6b4c0e3a5179"]
+            } else {
+                &["keep", "8d2f6b4c0e3a5179"]
+            };
+            run_args(&ctx, args).unwrap();
+            assert_eq!(
+                pending_ids(&ctx.paths).unwrap(),
+                [
+                    "5b4a39281706f5e4",
+                    "0d9c8b7a6f5e4d3c",
+                    "9e0a1b2c3d4e5f60",
+                    "a1b2c3d4e5f60718"
+                ],
+                "group: {group}"
+            );
+            let dropped = plan.entries[2].subject.bytes + plan.entries[3].subject.bytes;
+            assert_eq!(reclaimable(), before - dropped, "group: {group}");
+            assert_eq!(state::load_keeps(&ctx.paths, ctx.now).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn keep_works_with_a_plan_and_no_last_scan() {
+        let home = TempDir::new().unwrap();
+        let ctx = context(&home);
+        write_example_state(&ctx.paths);
+        fs::remove_file(ctx.paths.suggestions_file()).unwrap();
+        run_line(&ctx, "harava keep 0d9c8b7a6f5e4d3c").unwrap();
+        assert_eq!(pending_ids(&ctx.paths).unwrap(), ["5b4a39281706f5e4"]);
+        let error = run_line(&ctx, "harava keep 1a2b3c4d5e6f7081").unwrap_err();
+        assert!(
+            error.to_string().contains("no entry of the pending plan"),
+            "{error}"
+        );
+        let error = run_line(&ctx, "harava keep --standing 3240e10a2d591cd1").unwrap_err();
+        assert!(error.to_string().contains("run harava scan"), "{error}");
+        assert_eq!(state::load_keeps(&ctx.paths, ctx.now).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_id_in_the_plan_and_in_the_suggestions_gets_one_decision() {
+        let home = TempDir::new().unwrap();
+        let ctx = context(&home);
+        write_example_state(&ctx.paths);
+        let plan = plan_with_trees(&[("1a2b3c4d5e6f7081", "myapp-data")]);
+        state::save_pending(&ctx.paths, &plan).unwrap();
+        let output = run_line(&ctx, "harava keep 1a2b3c4d5e6f7081 1a2b3c4d5e6f7081").unwrap();
+        assert_eq!(output, "Kept /home/user/tmp/myapp-data.\n");
+        assert_eq!(state::load_keeps(&ctx.paths, ctx.now).unwrap().len(), 1);
+        assert_eq!(
+            pending_ids(&ctx.paths).unwrap(),
+            ["5b4a39281706f5e4", "0d9c8b7a6f5e4d3c"]
+        );
+    }
+
+    #[test]
+    fn keep_group_writes_one_decision_with_the_members_and_unkeep_cancels_it() {
+        let home = TempDir::new().unwrap();
+        let ctx = context(&home);
+        write_example_state(&ctx.paths);
+        let plan = plan_with_trees(&[
+            ("8d2f6b4c0e3a5179", "tmpbbbbbbbb"),
+            ("7c1e5a3b9d2f4068", "tmpaaaaaaaa"),
+        ]);
+        state::save_pending(&ctx.paths, &plan).unwrap();
+        let saved = fs::read(ctx.paths.pending_file()).unwrap();
+        let name = "2 items in ~/tmp";
+
+        // A suggestion, a group of suggestions and an unknown ID.
+        for id in ["1a2b3c4d5e6f7081", "3240e10a2d591cd1", "ffffffffffffffff"] {
+            let args = ["keep", "--group", name, "7c1e5a3b9d2f4068", id];
+            let error = run_args(&ctx, &args).unwrap_err();
+            let expected = format!("{id} is not an entry of the pending plan");
+            assert!(error.to_string().contains(&expected), "{error}");
+        }
+        assert!(!ctx.paths.keep_file().exists());
+        assert_eq!(fs::read(ctx.paths.pending_file()).unwrap(), saved);
+
+        let args = [
+            "keep",
+            "--group",
+            name,
+            "8d2f6b4c0e3a5179",
+            "7c1e5a3b9d2f4068",
+        ];
+        assert_eq!(run_args(&ctx, &args).unwrap(), "Kept 2 items in ~/tmp.\n");
+        let members = vec![
+            ItemId::from("7c1e5a3b9d2f4068"),
+            ItemId::from("8d2f6b4c0e3a5179"),
+        ];
+        let group = ItemId::for_members(&members);
+        assert_eq!(
+            state::load_keeps(&ctx.paths, ctx.now).unwrap(),
+            [KeepDecision {
+                id: group.clone(),
+                name: name.to_owned(),
+                path: Some(PathBuf::from("/home/user/tmp")),
+                until: None,
+                created: ctx.now,
+                members: members.clone(),
+            }]
+        );
+        assert_eq!(
+            pending_ids(&ctx.paths).unwrap(),
+            ["5b4a39281706f5e4", "0d9c8b7a6f5e4d3c"]
+        );
+
+        let report: Value =
+            serde_json::from_str(&run_line(&ctx, "harava rule list --json").unwrap()).unwrap();
+        assert_eq!(
+            report["keeps"][0]["members"],
+            serde_json::json!(["7c1e5a3b9d2f4068", "8d2f6b4c0e3a5179"])
+        );
+        let text = run_line(&ctx, "harava rule list").unwrap();
+        assert!(
+            text.ends_with(&format!("  {group}  always                  {name}\n")),
+            "{text}"
+        );
+
+        let output = run_line(&ctx, &format!("harava unkeep {group}")).unwrap();
+        assert_eq!(output, format!("Cancelled the keep decision for {name}.\n"));
+        assert_eq!(state::load_keeps(&ctx.paths, ctx.now).unwrap(), []);
+    }
+
+    #[test]
+    fn a_group_in_two_directories_has_no_path_and_a_group_needs_a_plan() {
+        let home = TempDir::new().unwrap();
+        let ctx = context(&home);
+        write_example_state(&ctx.paths);
+        let args = [
+            "keep",
+            "--group",
+            "two",
+            "0d9c8b7a6f5e4d3c",
+            "5b4a39281706f5e4",
+        ];
+        run_args(&ctx, &args).unwrap();
+        let keeps = state::load_keeps(&ctx.paths, ctx.now).unwrap();
+        assert_eq!((keeps.len(), keeps[0].path.as_deref()), (1, None));
+        assert_eq!(pending_ids(&ctx.paths), None);
+        let error = run_args(&ctx, &args).unwrap_err();
+        assert!(error.to_string().contains("no pending plan"), "{error}");
+        let error = run_args(&ctx, &["keep", "--group", " ", "0d9c8b7a6f5e4d3c"]).unwrap_err();
+        assert!(
+            error.to_string().contains("--group needs a name"),
+            "{error}"
+        );
     }
 }

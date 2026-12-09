@@ -39,9 +39,10 @@ pub enum Command {
     /// Remove suggestions, in all modes. A one-time group decision gives the
     /// member IDs that the menu showed.
     Remove(RemoveArgs),
-    /// Keep suggestions, always or for some days.
+    /// Keep suggestions or entries of the pending plan, always or for some
+    /// days. A kept entry leaves the pending plan.
     Keep(KeepArgs),
-    /// Cancel a keep decision.
+    /// Cancel a keep decision or a group decision.
     Unkeep(UnkeepArgs),
     /// Show or cancel the standing rules.
     #[command(subcommand)]
@@ -139,7 +140,9 @@ pub struct RemoveArgs {
 
 #[derive(Debug, Args)]
 pub struct KeepArgs {
-    /// IDs of item suggestions or of group members.
+    /// IDs of item suggestions, of group members or of entries of the
+    /// pending plan. A group ID is refused. With --group, only IDs of
+    /// entries of the pending plan.
     #[arg(value_name = "ID", required_unless_present = "standing")]
     pub ids: Vec<String>,
     /// Keep for this number of days. Without it, keep always.
@@ -150,11 +153,16 @@ pub struct KeepArgs {
     /// allows a group decision. It keeps the current and future members.
     #[arg(long, value_name = "GROUP_ID")]
     pub standing: Option<String>,
+    /// Keep the entries of the pending plan as one decision with this name,
+    /// for example "1567 items in ~/tmp". `harava unkeep` of the ID of the
+    /// decision cancels it for all of them.
+    #[arg(long, value_name = "NAME", conflicts_with = "standing")]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct UnkeepArgs {
-    /// The ID of a kept item.
+    /// The ID of a kept item or of a group decision.
     pub id: String,
 }
 

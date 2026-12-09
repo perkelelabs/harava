@@ -1259,6 +1259,7 @@ fn a_kept_build_output_keeps_its_worktree_also_after_the_merge() {
         path: target.subject.path.clone(),
         until: None,
         created: w.ctx.now,
+        members: Vec::new(),
     };
     state::save_keeps(&w.ctx.paths, &[decision]).unwrap();
 
@@ -1269,6 +1270,98 @@ fn a_kept_build_output_keeps_its_worktree_also_after_the_merge() {
     w.run("harava clean").unwrap();
     assert!(w.exists("tmp/feature-x/target/debug/app"));
     assert!(w.branch_exists(&main, "feature-x"));
+}
+
+#[test]
+fn keep_of_a_plan_entry_leaves_the_plan_and_the_next_dry_run() {
+    let w = World::new();
+    let id = plan_of_three(&w);
+    w.run(&format!("harava keep {}", id("go-build"))).unwrap();
+    let rest = ["~/tmp/tmpaaaaaaaa", "~/tmp/tmpbbbbbbbb"];
+    assert_eq!(places(&w, &w.pending().entries), rest);
+    w.run("harava clean --dry-run").unwrap();
+    assert_eq!(places(&w, &w.pending().entries), rest);
+    assert!(!w.log("go.log").contains("clean -cache"));
+}
+
+#[test]
+fn keep_group_hides_the_members_from_the_next_dry_run_and_unkeep_lists_them_again() {
+    let w = World::new();
+    let id = plan_of_three(&w);
+    let plan_id = w.pending().plan_id.unwrap();
+    let line = format!(
+        "harava keep --group two {} {}",
+        id("tmpaaaaaaaa"),
+        id("tmpbbbbbbbb")
+    );
+    assert_eq!(w.run(&line).unwrap(), "Kept two.\n");
+    let rest = w.pending();
+    assert_eq!(places(&w, &rest.entries), ["~/.cache/go-build"]);
+    assert_eq!(w.status().reclaimable_bytes, rest.bytes);
+    assert_ne!(rest.plan_id, Some(plan_id));
+    let keeps = state::load_keeps(&w.ctx.paths, w.ctx.now).unwrap();
+    assert_eq!(keeps.len(), 1);
+    assert_eq!(keeps[0].path, Some(w.path("tmp")));
+
+    w.run("harava clean --dry-run").unwrap();
+    assert_eq!(places(&w, &w.pending().entries), ["~/.cache/go-build"]);
+    assert!(w.exists("tmp/tmpaaaaaaaa/x") && w.exists("tmp/tmpbbbbbbbb/x"));
+
+    w.run(&format!("harava unkeep {}", keeps[0].id)).unwrap();
+    w.run("harava clean --dry-run").unwrap();
+    assert_eq!(w.pending().entries.len(), 3);
+}
+
+#[test]
+fn approve_skips_a_kept_tree_worktree_podman_object_and_go_build_cache() {
+    let mut w = World::new();
+    w.standard_tree();
+    w.run("harava clean").unwrap();
+    let pending = w.pending();
+    let plan_id = pending.plan_id.clone().unwrap();
+    let kept: Vec<&PlanEntry> = pending
+        .entries
+        .iter()
+        .map(|pending| &pending.entry)
+        .filter(|entry| match entry.action {
+            Action::RemoveWorktree { .. } | Action::PodmanImageRm { .. } => true,
+            Action::GoCleanCache => true,
+            _ => entry.subject.name == "tmpk2j4h1x9",
+        })
+        .collect();
+    assert_eq!(kept.len(), 4, "{kept:#?}");
+    // Decisions that came after the plan, for example from a keep that
+    // stopped before it changed the plan.
+    let decisions: Vec<state::KeepDecision> = kept
+        .iter()
+        .map(|entry| state::KeepDecision {
+            id: entry.subject.id.clone(),
+            name: entry.subject.name.clone(),
+            path: entry.subject.path.clone(),
+            until: None,
+            created: w.ctx.now,
+            members: Vec::new(),
+        })
+        .collect();
+    state::save_keeps(&w.ctx.paths, &decisions).unwrap();
+
+    let report = run_json(&w, &format!("harava approve --plan {plan_id}"));
+    let mut skipped = ids(&report.skipped);
+    skipped.sort();
+    let mut expected: Vec<&str> = kept.iter().map(|entry| entry.subject.id.as_str()).collect();
+    expected.sort();
+    assert_eq!(skipped, expected, "{report:#?}");
+    assert_eq!(report.removed_count, 4, "{report:#?}");
+    for file in [
+        "tmp/tmpk2j4h1x9/data.bin",
+        "tmp/feature-x/target/debug/app",
+        ".cache/go-build/README",
+    ] {
+        assert!(w.exists(file), "{file} must stay");
+    }
+    assert!(!w.log("go.log").contains("clean -cache"));
+    let image_rm = format!("image rm -- {}", fake::id('d'));
+    assert!(!w.podman.log().contains(&image_rm), "{:?}", w.podman.log());
 }
 
 #[test]

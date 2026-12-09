@@ -89,7 +89,8 @@ pub struct Inputs<'a> {
     /// date ends at the end of the day in this time zone.
     pub time_zone: &'a TimeZone,
     pub mounts: &'a MountTable,
-    /// The item IDs of the keep decisions from the menu that did not end.
+    /// The item IDs of the keep decisions that did not end, also the
+    /// members of a group decision.
     pub keep_ids: &'a HashSet<ItemId>,
     /// The files and directories that live processes use, from
     /// [`held_files`]. When it has a problem, no removal is automatic: each

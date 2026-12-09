@@ -78,7 +78,7 @@ The check before a removal (`Engine::recheck_planned` for `clean` in mode `apply
 | A tree or a `podman unshare` tree | Its root must be a configured root now. `classify::classify_path` with the current config, keep rules, processes and container mounts must give the same ID, the same removal and (for `approve`) the same rule. The item must not be newer than shown. |
 | A worktree | The same, then a new assessment with `git` and `gh`. The head commit must be the same. |
 | A podman object | A new inventory: the object must have the same ID (for a volume: the same name and creation time) and the same rule. |
-| The Go build cache | `go env GOCACHE` must give the same directory. For `clean`, it must still be larger than its limit. `approve` does not compare the size, because a person approved the removal. The cache changes at each build, thus its age is not compared. |
+| The Go build cache | `go env GOCACHE` must give the same directory, and the cache must have no keep decision. For `clean`, it must still be larger than its limit. `approve` does not compare the size, because a person approved the removal. The cache changes at each build, thus its age is not compared. |
 
 Each `Action` has one remover:
 
@@ -113,8 +113,8 @@ The state files are in `~/.local/state/harava/` (or `$XDG_STATE_HOME/harava/`, o
 |---|---|
 | `suggestions.json` | The last `scan` or `clean`: its end time, the size of its automatic plan (`reclaimable_bytes`) and its suggestions. |
 | `history.jsonl` | One `HistoryEntry` for each line, the oldest first. |
-| `pending.json` | The `Plan` of the last dry run, without the entries that `approve` removed, and its `plan_id`. When the `plan_id` does not agree with the entries, the file is not valid. |
-| `keep.json` | Keep decisions from the menu: ID, name, path, and end time or no end. |
+| `pending.json` | The `Plan` of the last dry run, without the entries that `approve` removed, that `keep` kept or that a new `keep_images` keeps, and its `plan_id`. When the `plan_id` does not agree with the entries, the file is not valid. |
+| `keep.json` | Keep decisions from the menu and the window: ID, name, path, and end time or no end. A group decision (`harava keep --group`) also has the IDs of its members. |
 | `usage.json` | The usage summary of the last scan. |
 | `pause` | The end time of a pause, or `null` for a pause until `harava resume`. |
 | `lock` | The lock file. It contains the process ID of the run that holds the lock. |

@@ -28,6 +28,11 @@
 #   output.log  for `clean` and a slow `remove`: one line for each call, which
 #               tells if the output got to the extension, the write failed, or
 #               a SIGTERM stopped the command.
+#
+# As harava, `keep` and `config set keep_images` remove the kept entries from
+# the removal list: they write pending.json and a new plan_id. With no entry
+# left, plan_id is "null". `keep` refuses an ID that it cannot find, and then
+# changes no file.
 set -euo pipefail
 
 fixtures="$(dirname "$(readlink -f "$0")")/fixtures"
@@ -73,6 +78,27 @@ pending() {
 
 plan_id() {
   /usr/bin/cat "$state/plan_id" 2>/dev/null || pending | jq -r .plan_id
+}
+
+# drop_entries FILTER VALUE: removes the entries for which the jq FILTER is
+# true from the removal list. FILTER reads VALUE as $drop. When an entry goes,
+# the list gets a new plan ID. A list with no plan, or a list of an old harava
+# with no plan ID, does not change.
+drop_entries() {
+  local id new count
+  id=$(plan_id)
+  [[ $id != null && $id != missing ]] || return 0
+  new=$(pending | jq --argjson drop "$2" ".entries |= map(select(($1) | not))
+    | .count = (.entries | length) | .bytes = ([.entries[].bytes] | add // 0)")
+  count=$(jq '.entries | length' <<< "$new")
+  [[ $count != $(pending | jq '.entries | length') ]] || return 0
+  if ((count == 0)); then
+    id=null
+  else
+    id=$(jq -c '[.entries[].id]' <<< "$new" | sha256sum | cut -c1-16)
+  fi
+  jq --arg id "$id" '.plan_id = $id' <<< "$new" > "$state/pending.json"
+  echo "$id" > "$state/plan_id"
 }
 
 # The output of a removal with --json, for the items in standard input.
@@ -162,14 +188,11 @@ case "${1:-} ${2:-}" in
   "config set")
     value=$(jq -n --arg value "$4" 'try ($value | fromjson) catch $value')
     edit_config --arg key "$3" --argjson value "$value" "setpath($jq_path; \$value)"
-    # As harava, the removal list loses the kept images. The fake compares
-    # only the full name and the full ID.
-    if [[ $3 == keep_images && -f $state/pending.json ]]; then
-      jq --argjson kept "$value" '.entries |= map(select(
-          (.action.type == "podman_image_rm" and ([.action.id] + .action.names | any(IN($kept[])))) | not))
-        | .count = (.entries | length) | .bytes = ([.entries[].bytes] | add // 0)' \
-        "$state/pending.json" > "$state/pending.json.new"
-      mv "$state/pending.json.new" "$state/pending.json"
+    # The removal list loses the kept images. The fake compares only the
+    # full name and the full ID.
+    if [[ $3 == keep_images ]]; then
+      drop_entries '.action.type == "podman_image_rm" and ([.action.id] + .action.names | any(IN($drop[])))' \
+        "$value"
     fi
     ;;
   "root add")
@@ -229,7 +252,55 @@ case "${1:-} ${2:-}" in
     fi
     ;;
   "keep "*)
+    # keep [--days N] [--standing GROUP_ID] [--group NAME] ID...
     [[ ! -f $state/slow-keep ]] || sleep "$(/usr/bin/cat "$state/slow-keep")"
+    shift
+    ids=() days='' group=''
+    while (($#)); do
+      case $1 in
+        --days) days=$2 && shift 2 ;;
+        --standing) shift 2 ;;
+        --group) group=$2 && shift 2 ;;
+        *) ids+=("$1") && shift ;;
+      esac
+    done
+    if [[ -n $group && $(plan_id) == null ]]; then
+      echo "there is no pending plan: harava clean --dry-run makes one" >&2
+      exit 1
+    fi
+    entries='[]'
+    [[ $(plan_id) == null ]] || entries=$(pending | jq -c .entries)
+    # --group takes only entries of the list, the other forms also items of
+    # the suggestions. A group of suggestions is refused.
+    items='[]' groups='[]'
+    if [[ -z $group ]]; then
+      items=$(status | jq -c 'try (.suggestions
+        | map(if .kind == "group" then .members[] else . end)) catch []')
+      groups=$(status | jq -c 'try [.suggestions[] | select(.kind == "group") | .id] catch []')
+    fi
+    # Each ID one time, in the order of the arguments.
+    found=$(jq -cn --argjson entries "$entries" --argjson items "$items" --argjson groups "$groups" '
+      reduce $ARGS.positional[] as $id ([]; if index([$id]) then . else . + [$id] end)
+      | map(. as $id | [$entries[], $items[] | select(.id == $id)] | first
+        // if $id | IN($groups[]) then {group: $id} else {missing: $id} end)' \
+      --args "${ids[@]}")
+    refused=$(jq -c 'map(select(.missing or .group)) | first // empty' <<< "$found")
+    if [[ -n $refused ]]; then
+      jq -r --arg group "$group" '
+        if .group then "\(.group) is a group: give the IDs of its members, or use --standing \(.group)"
+        elif $group != "" then "\(.missing) is not an entry of the pending plan: keep --group takes only entries of the pending plan, and harava pending lists them"
+        else "no suggestion and no entry of the pending plan has the ID \(.missing): harava status and harava pending list them"
+        end' <<< "$refused" >&2
+      exit 1
+    fi
+    drop_entries '.id | IN($drop[])' "$(jq -c 'map(.id)' <<< "$found")"
+    end=''
+    [[ -z $days ]] || end=" until $(date -d "+$days days" '+%Y-%m-%d %H:%M')"
+    if [[ -n $group ]]; then
+      echo "Kept $group$end."
+    else
+      jq -r --arg end "$end" '.[] | "Kept \(.path // .name)\($end)."' <<< "$found"
+    fi
     ;;
   "scan "* | "unkeep "* | "rule cancel" | "pause "* | "resume "*)
     ;;

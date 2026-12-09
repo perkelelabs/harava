@@ -119,7 +119,7 @@ impl Paths {
         self.state_dir.join("pending.json")
     }
 
-    /// `keep.json`: keep decisions from the menu, with their end dates.
+    /// `keep.json`: the keep decisions, with their end dates.
     pub fn keep_file(&self) -> PathBuf {
         self.state_dir.join("keep.json")
     }

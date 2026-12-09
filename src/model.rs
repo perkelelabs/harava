@@ -182,7 +182,7 @@ impl Reason {
             KeepUntil => "has a .keep-until date in the future",
             Exception => "matches an exception in the config",
             StandingKeep => "a standing keep rule",
-            KeepDecision => "kept from the menu",
+            KeepDecision => "a keep decision",
             LiveProcess => "a running process uses it",
             ContainerMount => "a running container mounts it",
             ProtectedName => "the name of a live tool directory",
@@ -294,6 +294,15 @@ impl ItemId {
             class.as_bytes(),
             reason.as_bytes(),
         ])
+    }
+
+    /// The ID of a keep decision for a group of entries: a hash of the
+    /// member IDs. The caller sorts them, so that the order of the
+    /// arguments has no effect.
+    pub fn for_members(sorted: &[ItemId]) -> Self {
+        let mut parts: Vec<&[u8]> = vec![b"members"];
+        parts.extend(sorted.iter().map(|id| id.0.as_bytes()));
+        Self::hash(&parts)
     }
 
     pub fn as_str(&self) -> &str {

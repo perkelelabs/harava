@@ -60,7 +60,7 @@ A keep rule protects the whole item, also the build output in it. harava examine
 | `keep_file` | The item has a `.keep` file directly in it. A `.keep` file at a lower level has no effect. |
 | `keep_until` | The item has a `.keep-until` file directly in it, and the file starts with a date `YYYY-MM-DD`. harava keeps the item to the end of that date in the local time zone. When the file has no valid date, harava keeps the item, because a wrong date must not remove it. |
 | `exception` | A glob in `exceptions` in the config matches the path of the item or of a directory above it. |
-| `keep_decision` | A person kept the item from the menu (`harava keep`), and the decision did not end. |
+| `keep_decision` | A person kept the item (`harava keep`), alone or as a member of a group decision (`harava keep --group`), and the decision did not end. The Go build cache has this rule too. |
 | `live_process` | A running process uses a file or a directory in the item: its working directory, an open file or a mapped file. harava compares the device and inode numbers that it reads in `/proc`. |
 | `container_mount` | A running container has a bind mount whose source is in the item or contains the item. |
 | `protected_name` | The name starts with `claude-`. A coding agent uses this prefix for the temporary directories of a session that runs now. |

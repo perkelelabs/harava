@@ -9,9 +9,9 @@
 //! | File | Content | Written by |
 //! |---|---|---|
 //! | `suggestions.json` | [`LastScan`]: time, reclaimable bytes, suggestions | `scan`, `clean` |
-//! | `pending.json` | the [`Plan`] of the last dry run and its ID | `clean` (dry run), `approve` |
+//! | `pending.json` | the [`Plan`] of the last dry run and its ID | `clean` (dry run), `approve`, `keep`, `config set` |
 //! | `usage.json` | the usage summary, [`UsageEntry`] | `scan`, `clean` |
-//! | `keep.json` | [`KeepDecision`]s from the menu | `keep`, `unkeep` |
+//! | `keep.json` | [`KeepDecision`]s from the menu and the window | `keep`, `unkeep` |
 //! | `pause` | the [`Pause`] | `pause`, `resume` |
 //! | `history.jsonl` | one [`HistoryEntry`](crate::model::HistoryEntry) for each line | the engine |
 //! | `lock` | the [`RunLock`] | each run that changes state |
@@ -19,6 +19,7 @@
 mod history;
 mod lock;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -123,8 +124,9 @@ pub fn visible_suggestions(
     rules: &[StandingRule],
     now: Timestamp,
 ) -> Vec<Suggestion> {
+    let kept_ids: HashSet<&ItemId> = keeps.iter().flat_map(KeepDecision::ids).collect();
     let kept = |item: &Suggestion| {
-        keeps.iter().any(|keep| keep.id == item.subject.id)
+        kept_ids.contains(&item.subject.id)
             || rules
                 .iter()
                 .any(|rule| rule.decision == Decision::Keep && covers(rule, item))
@@ -149,7 +151,8 @@ fn covers(rule: &StandingRule, item: &Suggestion) -> bool {
         && item.reason == rule.reason
 }
 
-/// A keep decision from the menu (`harava keep`).
+/// A keep decision from the menu or the window (`harava keep`): one item,
+/// or a group of entries of the pending plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeepDecision {
     pub id: ItemId,
@@ -160,11 +163,21 @@ pub struct KeepDecision {
     /// The end of the decision. `None`: keep always.
     pub until: Option<Timestamp>,
     pub created: Timestamp,
+    /// The IDs of the items of a group decision (`harava keep --group`),
+    /// sorted. Empty for a decision on one item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<ItemId>,
 }
 
 impl KeepDecision {
     pub fn is_active(&self, now: Timestamp) -> bool {
         self.until.is_none_or(|until| until > now)
+    }
+
+    /// The IDs that the decision keeps: its own ID and the IDs of its
+    /// members.
+    pub fn ids(&self) -> impl Iterator<Item = &ItemId> {
+        std::iter::once(&self.id).chain(&self.members)
     }
 }
 
@@ -467,6 +480,7 @@ mod tests {
             path: Some(PathBuf::from(format!("/h/tmp/item-{id}"))),
             until: until.map(time),
             created: time("2026-11-01T00:00:00Z"),
+            members: Vec::new(),
         }
     }
 
@@ -572,6 +586,26 @@ mod tests {
     }
 
     #[test]
+    fn a_keep_file_with_no_members_loads_and_a_single_decision_writes_none() {
+        let (_dir, paths) = home();
+        let now = time("2026-11-26T12:00:00Z");
+        fs::create_dir_all(paths.state_dir()).unwrap();
+        let older = r#"{"version": 1, "decisions": [{"id": "a1", "name": "item-a1",
+            "path": "/h/tmp/item-a1", "until": null, "created": "2026-11-01T00:00:00Z"}]}"#;
+        fs::write(paths.keep_file(), older).unwrap();
+        assert_eq!(load_keeps(&paths, now).unwrap(), [keep("a1", None)]);
+
+        let group = KeepDecision {
+            members: vec!["a1".into(), "b2".into()],
+            ..keep("g1", None)
+        };
+        save_keeps(&paths, &[keep("a1", None), group.clone()]).unwrap();
+        let text = fs::read_to_string(paths.keep_file()).unwrap();
+        assert_eq!(text.matches("\"members\"").count(), 1, "{text}");
+        assert_eq!(load_keeps(&paths, now).unwrap(), [keep("a1", None), group]);
+    }
+
+    #[test]
     fn pause_round_trip_missing_corrupt_end_and_clear() {
         let (_dir, paths) = home();
         let now = time("2026-11-26T12:00:00Z");
@@ -659,6 +693,18 @@ mod tests {
         let rows = visible_suggestions(&scan, &keeps, &[], now);
         let names: Vec<&str> = rows.iter().map(|r| r.subject.name.as_str()).collect();
         assert_eq!(names, ["myapp-logs", "notes"], "the group falls apart");
+
+        let group_decision = KeepDecision {
+            members: vec![data.subject.id.clone()],
+            ..keep("9999999999999999", None)
+        };
+        let rows = visible_suggestions(&scan, &[group_decision], &[], now);
+        let names: Vec<&str> = rows.iter().map(|r| r.subject.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["myapp-logs", "notes"],
+            "a group decision keeps its members"
+        );
 
         let rule = scan
             .standing_rule(group.subject.id.as_str(), Decision::Keep, now)

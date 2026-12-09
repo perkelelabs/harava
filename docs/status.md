@@ -34,7 +34,7 @@ This file defines each field. The Rust types are in `src/report.rs` and `src/mod
 | `freed_today_bytes` | integer | Sum of the removals since 00:00 local time. Dry run lines are not included. |
 | `freed_total_bytes` | integer | Sum of all removals. Dry run lines are not included. |
 | `freed_since` | time or null | The time of the first removal that is not a dry run. |
-| `reclaimable_bytes` | integer | Size of the items that the automatic removal removes, from the last `scan` or `clean`. After a `clean` in mode `apply`, only the items whose removal failed. `approve` subtracts the items that it removed, and `config set keep_images` subtracts the images that it takes out of the pending plan. |
+| `reclaimable_bytes` | integer | Size of the items that the automatic removal removes, from the last `scan` or `clean`. After a `clean` in mode `apply`, only the items whose removal failed. `approve` subtracts the items that it removed. `keep` and `config set keep_images` subtract the items that they take out of the pending plan. |
 | `suggested_bytes` | integer | Sum of `bytes` of all `suggestions`. |
 | `suggested_count` | integer | Number of suggested items. A group counts its members. |
 | `pending_count` | integer | Number of entries in the pending plan. 0 when there is no pending plan. |
@@ -259,7 +259,7 @@ The same object is in `recent`, in `harava history --json` and in each line of `
 
 ## `harava pending --json`
 
-The plan of the last dry run of `harava clean`, without the entries that `approve` removed after it, and without the images that `harava config set` found in `keep_images` after it. `harava clean --dry-run` makes the plan in the two modes, also during a pause. During a pause, `harava clean` with no option does not change the plan. With no pause, it makes the plan in mode `dry-run`, and removes the pending plan in mode `apply`. When a pending plan exists, `plan_id` is always a string. When there is no pending plan, the output is `{"version": 1, "plan_id": null, "created": null, "count": 0, "bytes": 0, "entries": []}`. A dry run that finds nothing to remove removes the pending plan, and so does an `approve` that removes the last entry. An `approve` that is killed in the middle writes no new plan: the items that it already removed stay in the plan until the next dry run, and each later `approve` skips them.
+The plan of the last dry run of `harava clean`, without the entries that `approve` removed or `keep` kept after it, and without the images that `harava config set` found in `keep_images` after it. `harava clean --dry-run` makes the plan in the two modes, also during a pause. During a pause, `harava clean` with no option does not change the plan. With no pause, it makes the plan in mode `dry-run`, and removes the pending plan in mode `apply`. When a pending plan exists, `plan_id` is always a string. When there is no pending plan, the output is `{"version": 1, "plan_id": null, "created": null, "count": 0, "bytes": 0, "entries": []}`. A dry run that finds nothing to remove removes the pending plan, and so does an `approve` that removes the last entry. An `approve` that is killed in the middle writes no new plan: the items that it already removed stay in the plan until the next dry run, and each later `approve` skips them.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -353,7 +353,7 @@ harava makes `setting` at each output, from the reason, the action and the confi
 |---|---|---|
 | `version` | integer | The format version. |
 | `rules` | list of standing rule | The standing rules from the config, the oldest first. |
-| `keeps` | list of keep decision | The keep decisions from the menu that did not end, the oldest first. |
+| `keeps` | list of keep decision | The keep decisions (`harava keep`) that did not end, the oldest first. |
 
 ### Standing rule
 
@@ -372,11 +372,12 @@ The same object is in `standing_rules` in the config ([config.md](config.md)).
 
 | Field | Type | Meaning |
 |---|---|---|
-| `id` | string | The ID of the kept item. `harava unkeep <ID>` cancels the decision. |
-| `name` | string | The name of the item at the time of the decision. |
-| `path` | string or null | The path of the item, or `null` for an object with no path. |
+| `id` | string | The ID of the kept item, or of the group decision. `harava unkeep <ID>` cancels the decision. |
+| `name` | string | The name of the item at the time of the decision. For a group decision, the name that `harava keep --group <NAME>` got, for example `1567 items in ~/tmp`. |
+| `path` | string or null | The path of the item, or `null` for an object with no path. For a group decision, the directory of the members when they are all in one directory, else `null`. |
 | `until` | time or null | The end of the decision (`harava keep --days N`). `null`: the item is kept always. |
 | `created` | time | The time of the decision. |
+| `members` | list of string | Only in a group decision: the IDs of the kept entries, sorted. The ID of the decision is a hash of them. The field is not there for a decision on one item. |
 
 <!-- example: rules -->
 ```json
@@ -406,6 +407,14 @@ The same object is in `standing_rules` in the config ([config.md](config.md)).
       "path": "/home/user/tmp/myapp-data",
       "until": "2026-12-03T12:00:00Z",
       "created": "2026-11-26T12:00:00Z"
+    },
+    {
+      "id": "2ea8624bb49adc60",
+      "name": "2 items in ~/tmp",
+      "path": "/home/user/tmp",
+      "until": null,
+      "created": "2026-11-26T12:00:00Z",
+      "members": ["7c1e5a3b9d2f4068", "8d2f6b4c0e3a5179"]
     }
   ]
 }
@@ -467,8 +476,9 @@ The extension does not change files. It calls these commands with an asynchronou
 | Remove the shown members of a group, one time | `harava remove <MEMBER_ID>... --json` |
 | Remove the shown members, and similar items in the future | `harava remove --standing <GROUP_ID> <MEMBER_ID>... --json` |
 | Keep one item or the shown members | `harava keep <ID>... [--days N]` |
+| Keep the entries of a directory group of the removal list as one decision | `harava keep --group <NAME> <ID>...` |
 | Keep similar items now and in the future | `harava keep --standing <GROUP_ID>` |
-| Cancel a keep decision | `harava unkeep <ID>` |
+| Cancel a keep decision or a group decision | `harava unkeep <ID>` |
 | Show or cancel the standing rules | `harava rule list --json`, `harava rule cancel <RULE_ID>` |
 | Remove the items of the pending plan | `harava approve --plan <PLAN_ID> --json` |
 | Remove only some items of the pending plan | `harava approve --plan <PLAN_ID> --only <ID>... --json` (`--only` before each ID) |
@@ -480,9 +490,11 @@ The extension does not change files. It calls these commands with an asynchronou
 - `root add` also accepts the form `harava root add <PATH> --policy <POLICY>`. The extension gives the path after `--`, so that clap does not read a path that starts with `-` as an option. Such a path is not absolute, thus `root add` refuses it.
 - `remove` refuses a group ID. The extension gives the member IDs that it showed, so that a new similar item is not removed before a person sees it.
 - `remove` refuses an item with `action: null`, for example a kind cluster or a worktree with changes that are not committed, and shows its `hint`. `remove --standing` also refuses a group when one of its members has no action. `keep` and `keep --standing` accept these items.
+- `keep <ID>` accepts the ID of an item suggestion of the last scan and the ID of an entry of the pending plan. It works also with a pending plan and no last scan. It finds all IDs before it writes a file: when one ID is in none of the two lists, or is the ID of a group of suggestions, it gives an error and changes no file. An ID that is in the two lists gets one decision. A kept entry leaves the pending plan, which then has a new `plan_id` and the same `created`. An entry that holds a kept item, for example the worktree of a kept `target`, also leaves the pending plan, because its removal would remove the kept item. When no entry stays, there is no pending plan.
+- `keep --group <NAME> <ID>...` accepts only IDs of entries of the pending plan. It writes one keep decision with the IDs in `members`, and the entries leave the pending plan. The engine keeps each member, thus a later scan does not list it. `harava unkeep` of the ID of the decision cancels it for all members, and the next scan lists them again. A new item in the same directory is not kept. With an ID that is not an entry of the pending plan, or with no pending plan, it gives an error and changes no file. `--group` and `--standing` do not go together.
 - `remove --standing` and `keep --standing` refuse a suggestion of the class `git_repository` or `worktree`, because a person decides about each git repository and each worktree (ADR 0002). Such a suggestion has `group_decision: false`. `keep <ID>` accepts it.
 - `approve` needs the `plan_id` of the list that the person saw. When the pending plan changed after that, because of a later dry run or an earlier approval, `approve` refuses and removes nothing. The entries that it removed leave the plan, which then has a new ID. The entries that it skipped or could not remove stay in the plan. When no entry stays, there is no pending plan. With `--apply`, it changes the mode to `apply`, also when entries stay. With `--only`, it removes only these entries, and the other entries stay in the plan. An ID that is not in the plan is an error, and then harava removes nothing. `--only` and `--apply` do not go together.
-- `remove` and `approve` remove in all modes, because a person selected the items. `--dry-run` does all checks and removes nothing. Right before each removal, harava examines the item again with the current config, keep rules, processes and container mounts. It skips an item that is no longer a suggestion (or no longer removed by the same rule for `approve`), that has a different ID or a different removal (for example a new head commit of a worktree), that is newer than shown, or whose root is no longer in the config or is refused now. `remove` also skips a tree or a worktree when podman is installed but fails, because a running container can mount it (reason `containers_unknown`). The Go build cache must only be the same directory. `approve` removes it also when it is no longer larger than its limit. The output tells why an item was skipped.
+- `remove` and `approve` remove in all modes, because a person selected the items. `--dry-run` does all checks and removes nothing. Right before each removal, harava examines the item again with the current config, keep rules, processes and container mounts. It skips an item that is no longer a suggestion (or no longer removed by the same rule for `approve`), that has a different ID or a different removal (for example a new head commit of a worktree), that is newer than shown, or whose root is no longer in the config or is refused now. `remove` also skips a tree or a worktree when podman is installed but fails, because a running container can mount it (reason `containers_unknown`). The Go build cache must only be the same directory and have no keep decision. `approve` removes it also when it is no longer larger than its limit. The output tells why an item was skipped.
 - `remove` of a worktree suggestion removes the worktree directory but keeps the branch, because its commits can exist nowhere else. Only the automatic removal of a worktree with a merged pull request deletes the branch.
 - A command that writes the config (`config set`, `root add`, `root remove`, a standing rule, `approve --apply`) holds the run lock. During a long `clean`, such a command fails with "another harava run is active". Try again later.
 - `remove --standing` and `keep --standing` also accept the ID of a single item with `group_decision: true`. A single similar item has no group row, thus the output has no group ID for it. The rule then uses the parent directory, the class and the reason of the item, and its ID is the group ID that a group of such items would have.
