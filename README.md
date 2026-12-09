@@ -63,7 +63,7 @@ The default mode is `dry-run`. In this mode, the daily run makes a list of what 
    harava pending
    ```
 
-3. Optional: remove the items of the list. `harava pending` shows the plan ID. In the top bar menu, the card "Removal list" opens a window that shows the items. Its button "Remove all…" asks before the removal.
+3. Optional: remove the items of the list. `harava pending` shows the plan ID. In the top bar menu, the card "Removal list" opens a window that shows the items in groups. Each group has a check box, and the button "Remove selected…" asks before the removal of the selected groups.
 
    ```sh
    harava approve --plan <PLAN_ID>

@@ -84,20 +84,42 @@ function itemsText(count, bytes) {
 }
 
 function scanText(pending, now) {
-    return `The list is from the scan at ${formatClock(pending.created, now)}.`;
+    return `Scanned at ${formatClock(pending.created, now)}`;
 }
 
-// The texts of the page with the removal list. harava approves only the plan
-// with this ID. With no ID, an approval can remove a plan of a later scan
-// that the person did not see.
-export function removalList(pending, now) {
+// The texts of the page header of the removal list: the sums of the
+// selected sections (`unselected` has the keys of the sections that are not
+// selected), and in the second line the full list when the selection is a
+// part of it. harava approves only the plan with this ID. With no ID, an
+// approval can remove a plan of a later scan that the person did not see,
+// thus there is no selection (`selection` is null).
+export function removalList(pending, unselected, now) {
     const canApprove = typeof pending.plan_id === 'string';
+    if (!canApprove) {
+        return {
+            canApprove,
+            selection: null,
+            summary: itemsText(pending.count, pending.bytes),
+            detail: `${scanText(pending, now)}. The list has no plan ID, thus the window cannot approve it. ` +
+                'Update Harava.',
+        };
+    }
+    const chosen = selection(pending, unselected);
     return {
         canApprove,
-        summary: itemsText(pending.count, pending.bytes),
-        detail: `${scanText(pending, now)} These items are not removed yet.` +
-            (canApprove ? '' : ' The list has no plan ID, thus the window cannot approve it. Update Harava.'),
+        selection: chosen,
+        summary: `Selected: ${itemsText(chosen.count, chosen.bytes)}`,
+        detail: chosen.all ? scanText(pending, now) : `Total ${itemsText(pending.count, pending.bytes)}. ${scanText(pending, now)}`,
     };
+}
+
+// The message when a read gives the list of a different scan than the list
+// that the page shows, or null. Only a scan changes `created`: approve,
+// keep and config set keep it. An empty list has no scan time.
+export function newScanMessage(shown, pending, now) {
+    if (!shown?.created || !pending.created || shown.created === pending.created)
+        return null;
+    return `A new scan at ${formatClock(pending.created, now)} replaced the list.`;
 }
 
 function groupTitle(entry) {
@@ -128,6 +150,36 @@ export function removalGroups(entries) {
     return [...groups.values()].sort((a, b) => b.bytes - a.bytes);
 }
 
+// The sections of the list that are selected and the sections that are
+// not (their keys are in `unselected`), and the sums of the selection. `all`
+// is true when no section of the list is in the set: a key of a section that
+// is gone does not count.
+export function selection(pending, unselected) {
+    const groups = removalGroups(pending.entries);
+    const sections = groups.filter(group => !unselected.has(group.key));
+    const notSelected = groups.filter(group => unselected.has(group.key));
+    return {
+        sections,
+        notSelected,
+        count: sections.reduce((sum, section) => sum + section.count, 0),
+        bytes: sections.reduce((sum, section) => sum + section.bytes, 0),
+        all: notSelected.length === 0,
+    };
+}
+
+// The set of the sections that are not selected for a new list. With a
+// part of the old sections not selected, a new section is not selected
+// either, so that a new scan does not add a section to a removal of some
+// sections. With all old sections selected, a new section is selected. The
+// keys of the sections that are gone stay in the set: a section that a
+// person cleared stays clear when it leaves the list and comes back in a
+// later scan. selection() ignores them.
+export function newUnselected(unselected, oldKeys, newKeys) {
+    const partial = oldKeys.some(key => unselected.has(key));
+    const old = new Set(oldKeys);
+    return new Set([...unselected, ...partial ? newKeys.filter(key => !old.has(key)) : []]);
+}
+
 // What the question tells about the automatic removal. `status` is the output
 // of harava status, `timer` the result of timerState().
 export function automaticText(status, timer, turnOn, now) {
@@ -148,25 +200,31 @@ export function automaticText(status, timer, turnOn, now) {
         'the timer makes its own list and removes it with no question.';
 }
 
-// The question before the removal of the list, or null when the list is
-// empty or has no plan ID. `canTurnOn` tells if the question offers the check
-// box "Turn on automatic removal": only in the mode dry-run. `next(turnOn)`
-// gives the lines of "What happens next", `button` the text of the button
-// that removes the selected groups, `command` the arguments of harava. With
-// turnOn, the mode changes to apply. harava does this only for the full plan.
-export function removalQuestion(pending, {status, timer, now}) {
-    if (typeof pending.plan_id !== 'string' || pending.entries.length === 0)
+// The question of the red button of the page, or null when the list is
+// empty, has no plan ID or no selected section. `chosen` is the
+// selection() of the page. `canTurnOn` tells if the question offers the
+// check box "Turn on automatic removal": only in the mode dry-run, and it is
+// active only when all sections are selected (`all`), because harava
+// changes the mode only with the full plan. `next(turnOn)` gives the lines
+// of "What happens next". `command(turnOn)` gives the arguments of harava:
+// no --only for all sections, else --only for each entry of the selected
+// sections.
+export function removalQuestion(pending, chosen, {status, timer, now}) {
+    if (typeof pending.plan_id !== 'string' || chosen.sections.length === 0)
         return null;
+    const {sections, notSelected, all} = chosen;
     const canTurnOn = status.mode === 'dry-run';
-    const groups = removalGroups(pending.entries);
-    const button = selected => `Remove ${itemsText(
-        selected.reduce((sum, group) => sum + group.count, 0),
-        selected.reduce((sum, group) => sum + group.bytes, 0))}`;
+    const button = `Remove ${itemsText(chosen.count, chosen.bytes)}`;
     return {
-        title: `${button(groups)}?`,
+        title: `${button}?`,
         detail: scanText(pending, now),
-        groups,
+        sections,
+        notSelected: all ? null : `Not selected: ${plural(notSelected.length, 'group', 'groups')}, ${itemsText(
+            notSelected.reduce((sum, section) => sum + section.count, 0),
+            notSelected.reduce((sum, section) => sum + section.bytes, 0))}. They stay in the list.`,
+        all,
         canTurnOn,
+        turnOnHint: 'Select all groups on the page to turn on automatic removal.',
         next: turnOn => [
             'Harava examines each item again and skips an item that changed.',
             'The removal is final. There is no trash.',
@@ -174,16 +232,12 @@ export function removalQuestion(pending, {status, timer, now}) {
             automaticText(status, timer, turnOn, now),
         ],
         button,
-        command: (selected, turnOn) => {
-            // A command with no --only removes all.
-            if (selected.length === 0)
-                throw new Error('No group is selected.');
+        command: turnOn => {
             if (turnOn && !canTurnOn)
                 throw new Error('The mode is apply already.');
-            const all = selected.length === groups.length;
             if (turnOn && !all)
                 throw new Error('Automatic removal turns on only with all groups.');
-            const only = all ? [] : selected.flatMap(group => group.entries);
+            const only = all ? [] : sections.flatMap(section => section.entries);
             return ['approve', '--plan', pending.plan_id, ...turnOn ? ['--apply'] : [],
                 ...only.flatMap(entry => ['--only', entry.id]), '--json'];
         },
@@ -306,16 +360,24 @@ export function listRows(entries, openGroups, canApprove) {
 }
 
 // The rows of the page with the removal list: a header row for each group
-// of removalGroups, {section: {key, title, count, bytes}}, and after the
+// of removalGroups, {section: {key, title, count, bytes}, canApprove}, and after the
 // header of an open section (its key is in `openSections`) the rows of
 // listRows for its entries. As for a group row, the row data does not tell
 // if a section is open.
 export function listSections(pending, openSections, openGroups) {
     const canApprove = typeof pending.plan_id === 'string';
     return removalGroups(pending.entries).flatMap(({key, title, count, bytes, entries}) => [
-        {section: {key, title, count, bytes}},
+        {section: {key, title, count, bytes}, canApprove},
         ...openSections.has(key) ? listRows(entries, openGroups, canApprove) : [],
     ]);
+}
+
+// The identity of a row of listSections: the same for the row of one
+// section, directory group or entry, also when its data changes.
+export function listRowKey(row) {
+    if (row.section)
+        return `section ${row.section.key}`;
+    return row.group ? `group ${row.group.key}` : `entry ${row.entry.id}`;
 }
 
 // The approval of the members of a group row, as approveOne: `command` gets

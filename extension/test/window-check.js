@@ -20,6 +20,15 @@ if (GLib.getenv('HARAVA_SANDBOX') !== '1' || ARGV.length < 1 || ARGV.length > 2)
     System.exit(2);
 }
 
+// GTK 4.14 has no getter for an accessible property. This spy keeps the
+// accessible name that the window gives to a check box.
+const updateProperty = Gtk.CheckButton.prototype.update_property;
+Gtk.CheckButton.prototype.update_property = function (properties, values) {
+    const index = properties.indexOf(Gtk.AccessibleProperty.LABEL);
+    if (index !== -1)
+        this.accessibleLabel = values[index];
+    return updateProperty.call(this, properties, values);
+};
 const {HaravaApplication} = await import(`file://${ARGV[0]}/window/app.js`);
 const {formatBytes, formatClock} = await import(`file://${ARGV[0]}/format.js`);
 const FAKE = GLib.getenv('HARAVA_FAKE_STATE');
@@ -37,7 +46,9 @@ const WORKTREES = '0a1b2c3d4e5f6071 1b2c3d4e5f607182';
 const LONG_PLAN = 'c0ffeec0ffeec0ff';
 const STAYS = 'An item that was not removed stays in the list until the next scan.';
 const TURN_ON = 'Turn on automatic removal';
-const ALL_GROUPS = 'Select all groups to turn on automatic removal.';
+const ALL_GROUPS = 'Select all groups on the page to turn on automatic removal.';
+const REMOVE = 'Remove selected…';
+const LIST_CHANGED = 'The list changed. Examine it, then remove again.';
 const TEMPORARY_SETTING = {key: 'age_days.temporary', root: null, kind: 'days', title: 'Temporary file age limit'};
 
 let failures = 0;
@@ -315,11 +326,11 @@ const SMALL_LIST = [
         'name of a temporary-file program', `/home/user/tmp/${id}`)),
 ].sort((a, b) => b.bytes - a.bytes);
 
-function writeList(entries) {
+function writeList(entries, created = '2026-11-26T11:42:00Z') {
     writeFake('pending.json', JSON.stringify({
         version: 1,
         plan_id: LONG_PLAN,
-        created: '2026-11-26T11:42:00Z',
+        created,
         count: entries.length,
         bytes: entries.reduce((sum, entry) => sum + entry.bytes, 0),
         entries,
@@ -370,24 +381,12 @@ async function runChecks(app) {
         title: dialog().heading ?? dialog().title,
         buttons: buttons(dialog()).map(buttonText),
     });
-    // The question of the removal list: the check boxes of the groups, and
-    // the check box that turns on automatic removal.
-    const checks = () => [...widgets(dialog())]
-        .filter(widget => widget instanceof Gtk.CheckButton && widget.label !== TURN_ON);
+    // The question of the removal list: the check box that turns on
+    // automatic removal, and the texts of the rows of the selected sections.
     const turnOnBox = () => [...widgets(dialog())]
         .find(widget => widget instanceof Gtk.CheckButton && widget.label === TURN_ON) ?? null;
-    const check = title => {
-        const found = checks().find(widget => widget.child.label === title);
-        if (!found)
-            throw new Error(`no group ${title}`);
-        return found;
-    };
-    const arrow = title => find(row(dialog(), title), `the arrow of ${title}`,
-        widget => widget instanceof Gtk.ToggleButton);
-    const redButton = () => {
-        const widget = button(dialog(), /^Remove /);
-        return [widget.label, widget.is_sensitive()];
-    };
+    const questionRows = () => [...widgets(dialog())].filter(widget => widget instanceof Gtk.ListBoxRow)
+        .map(listRow => [...widgets(listRow)].filter(isLabel(/./)).map(widget => widget.label));
     const hasFocus = widget => widget.is_focus() || window().get_focus()?.is_ancestor(widget) === true;
     // The text of the message that shows.
     const messages = () => [...widgets(current()._toasts)]
@@ -400,6 +399,11 @@ async function runChecks(app) {
         }
         return false;
     };
+    // A dismissed message stays on the screen for about 300 ms.
+    const dismissAll = async () => {
+        current()._messages.forEach(toast => toast.dismiss());
+        await waitFor('no message', () => messages().length === 0, 8000);
+    };
 
     const sizeClasses = (page, text) => [...widgets(page)].find(isLabel(text)).get_css_classes();
 
@@ -410,6 +414,17 @@ async function runChecks(app) {
     const arrowButton = title => find(window(), `the title ${title}`, isLabel(title)).get_ancestor(Gtk.Button);
     const isOpen = title => arrowButton(title).child.get_first_child().icon_name === 'pan-down-symbolic';
     const toggleAll = () => buttonText(button(window(), /^(Show all|Collapse)$/));
+    // The check box of a section header, and the summary of the page header.
+    const sectionCheck = title => find(row(window(), title), `the check box of ${title}`,
+        widget => widget instanceof Gtk.CheckButton);
+    const listPage = () => current()._pages.get('list').view;
+    const pageSummary = () => [listPage()._summary.label, listPage()._detail.label];
+    const redButton = () => {
+        const widget = button(listPage().actions, REMOVE);
+        return widget.is_sensitive();
+    };
+    const scanAt = created => `Scanned at ${formatClock(created, new Date())}`;
+    const FIXTURE_SCAN = scanAt('2026-11-26T11:42:00Z');
     const expandAll = async () => {
         if (toggleAll() === 'Show all') {
             click(window(), 'Show all');
@@ -433,7 +448,7 @@ async function runChecks(app) {
 
     // The first start with the argument `remove`, which a menu of older
     // code sends. It is a second name of the page `list`.
-    await waitFor('the removal list', () => shows(window(), 'Remove all…'));
+    await waitFor('the removal list', () => shows(window(), REMOVE));
     await quiet();
     expect('a start with remove shows the list and no question', [current()._stack.visible_child_name, dialog()],
         ['list', null]);
@@ -632,7 +647,7 @@ async function runChecks(app) {
     const GO = 'Go build cache is larger than its limit · go cache';
     const NAMES = 'Name of a temporary-file program';
     root = await open('dry-run', 'list');
-    expect('the sections, the largest first, all closed', [shows(root, '2 items, 18 GB'), sectionNames(root),
+    expect('the sections, the largest first, all closed', [shows(root, 'Selected: 2 items, 18 GB'), sectionNames(root),
         rowNames(root), [GO, NAMES].map(isOpen)], [true, [GO, NAMES], [], [false, false]]);
     expect('a section header has the count and the size',
         [[GO, '17 GB'], [NAMES, '1.0 GB']].map(([title, size]) => [shows(row(root, title), '1 item'),
@@ -640,13 +655,35 @@ async function runChecks(app) {
         [[true, true], [true, true]]);
     expect('the count of a section is at the left of its size',
         rightEdge(find(row(root, GO), 'the count', isLabel('1 item'))) < left(sizeOf(GO)), true);
-    expect('the page header has Scan, Show all and Remove all…',
-        buttons(current()._pages.get('list').view.actions).map(buttonText), ['Scan', 'Show all', 'Remove all…']);
+    expect('the page header has Scan, Show all and Remove selected…',
+        buttons(listPage().actions).map(buttonText), ['Scan', 'Show all', REMOVE]);
+    expect('the summary tells the selection and the scan, all sections selected', pageSummary(),
+        ['Selected: 2 items, 18 GB', FIXTURE_SCAN]);
     const titleLabel = find(row(root, NAMES), 'the title of the section', isLabel(NAMES));
     const arrowImage = arrowButton(NAMES).child.get_first_child();
     expect('the arrow and the title of a section are one button, the arrow first',
         [arrowImage instanceof Gtk.Image, titleLabel.get_ancestor(Gtk.Button) === arrowImage.get_ancestor(Gtk.Button),
             left(arrowImage) < left(titleLabel)], [true, true, true]);
+    expect('a section header starts with a check box with no label, which has the title as its name and tooltip',
+        [GO, NAMES].map(title => {
+            const box = sectionCheck(title);
+            return [box.active, box.label, box.child, box.tooltip_text, box.get_accessible_role(),
+                rightEdge(box) <= left(arrowButton(title))];
+        }), [GO, NAMES].map(title => [true, null, null, title, Gtk.AccessibleRole.CHECKBOX, true]));
+    expect('the accessible name of the check box is the title', [GO, NAMES].map(title =>
+        sectionCheck(title).accessibleLabel), [GO, NAMES]);
+    const headerWidget = row(root, GO).get_first_child();
+    sectionCheck(GO).active = false;
+    expect('a cleared check box changes the summary and its second line, and the header keeps its widget',
+        [pageSummary(), redButton(), row(root, GO).get_first_child() === headerWidget],
+        [['Selected: 1 item, 1.0 GB', `Total 2 items, 18 GB. ${FIXTURE_SCAN}`], true, true]);
+    sectionCheck(NAMES).active = false;
+    expect('with no selection, Remove selected… is not active', [pageSummary(), redButton()],
+        [['Selected: 0 items, 0 B', `Total 2 items, 18 GB. ${FIXTURE_SCAN}`], false]);
+    sectionCheck(GO).active = true;
+    sectionCheck(NAMES).active = true;
+    expect('all sections selected again', [pageSummary(), redButton()],
+        [['Selected: 2 items, 18 GB', FIXTURE_SCAN], true]);
     arrowButton(NAMES).emit('clicked');
     await waitFor('the rows of the section', () => rowNames(root).length === 1);
     await sleep(300);
@@ -704,12 +741,19 @@ async function runChecks(app) {
 
     // The question of the list.
     await open('dry-run', 'list');
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await waitForDialog();
     expect('the removal of the list asks', question(),
         {title: 'Remove 2 items, 18 GB?', buttons: ['Cancel', 'Remove 2 items, 18 GB']});
-    expect('the groups, all selected', checks().map(widget => [widget.child.label, widget.active]),
-        [[GO, true], [NAMES, true]]);
+    expect('the question tells the scan', shows(dialog(), FIXTURE_SCAN), true);
+    expect('the selected sections are text rows: title, count and size', questionRows(),
+        [[GO, '1 item', '17 GB'], [NAMES, '1 item', '1.0 GB']]);
+    expect('the question has no check box of a section, no arrow and no item',
+        [[...widgets(dialog())].filter(widget => widget instanceof Gtk.CheckButton).map(widget => widget.label),
+            [...widgets(dialog())].some(widget => widget instanceof Gtk.ToggleButton),
+            shows(dialog(), '/home/user/tmp/tmpk2j4h1x9')], [[TURN_ON], false, false]);
+    expect('with all sections, the question has no line about the sections that are not selected',
+        shows(dialog(), /^Not selected: /), false);
     expect('what happens next', [...widgets(dialog())].filter(isLabel(/^• /)).map(widget => widget.label), [
         '• Harava examines each item again and skips an item that changed.',
         '• The removal is final. There is no trash.',
@@ -717,27 +761,12 @@ async function runChecks(app) {
         '• Automatic removal stays off.',
     ]);
     expect('Cancel has the focus', hasFocus(button(dialog(), 'Cancel')), true);
-    expect('the proof is not shown before a person opens the group',
-        shows(dialog(), 'the name matches tmp followed by 8 characters'), false);
-    const dialogHeight = () => dialog().get_child().get_height();
-    const closedHeight = dialogHeight();
-    arrow(NAMES).active = true;
-    await waitFor('the items of the group', () => shows(dialog(), '/home/user/tmp/tmpk2j4h1x9'));
-    await sleep(300);
-    expect('the question keeps its height when a group opens', dialogHeight(), closedHeight);
-    expect('an item has its path, size, reason and proof', [
-        '/home/user/tmp/tmpk2j4h1x9', '1.0 GB', 'temporary · name of a temporary-file program',
-        'the name matches tmp followed by 8 characters',
-    ].map(text => shows(row(dialog(), NAMES), text)), [true, true, true, true]);
-    arrow(NAMES).active = false;
-    await sleep(200);
-    expect('the items go away', shows(dialog(), '/home/user/tmp/tmpk2j4h1x9'), false);
 
     await pressKey('Return');
     await waitFor('Enter closes the question', () => !dialog());
     await quiet();
     expect('Enter removes nothing', actions(), []);
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await waitForDialog();
     button(dialog(), /^Remove /).grab_focus();
     for (const key of ['Return', 'KP_Enter', 'ISO_Enter'])
@@ -749,44 +778,48 @@ async function runChecks(app) {
     await waitFor('Escape closes the question', () => !dialog());
     await quiet();
     expect('Escape removes nothing', actions(), []);
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await waitForDialog();
     await answer('Cancel');
     await quiet();
     expect('Cancel removes nothing', actions(), []);
 
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await waitForDialog();
-    check(GO).active = false;
-    expect('the button has the selection', redButton(), ['Remove 1 item, 1.0 GB', true]);
-    check(NAMES).active = false;
-    expect('with no selection, the button is not active', redButton(), ['Remove 0 items, 0 B', false]);
-    check(GO).active = true;
-    check(NAMES).active = true;
-    expect('the button has all groups again', redButton(), ['Remove 2 items, 18 GB', true]);
     await answer('Remove 2 items, 18 GB');
     await waitForCall(`approve --plan ${PLAN} --json`);
-    expect('all groups: one command with no --only', actions(), [`approve --plan ${PLAN} --json`]);
+    expect('all sections: one command with no --only', actions(), [`approve --plan ${PLAN} --json`]);
     await waitFor('the result', () => shows(root, 'Removed 2 items, 18 GB.'));
     click(root, 'History');
     await waitFor('the history', () => current()._stack.visible_child_name === 'history');
 
     await open('dry-run', 'list');
-    click(root, 'Remove all…');
+    sectionCheck(GO).active = false;
+    click(root, REMOVE);
     await waitForDialog();
-    check(GO).active = false;
+    expect('one section not selected: the question has the selection and the line about the other section',
+        [question(), questionRows(), shows(dialog(), 'Not selected: 1 group, 1 item, 17 GB. They stay in the list.')],
+        [{title: 'Remove 1 item, 1.0 GB?', buttons: ['Cancel', 'Remove 1 item, 1.0 GB']},
+            [[NAMES, '1 item', '1.0 GB']], true]);
     await answer('Remove 1 item, 1.0 GB');
     await waitForCall(`approve --plan ${PLAN} --only ${TEMPORARY} --json`);
-    expect('one group: one command with --only', actions(), [`approve --plan ${PLAN} --only ${TEMPORARY} --json`]);
+    expect('one section: one command with --only', actions(), [`approve --plan ${PLAN} --only ${TEMPORARY} --json`]);
+    await waitFor('the result', () => shows(root, 'Removed 1 item, 1.0 GB.'));
+    // The fake removes nothing, thus the list stays the same.
+    expect('the section that is not selected stays not selected after the removal',
+        [sectionCheck(GO).active, pageSummary()[0], redButton()], [false, 'Selected: 1 item, 1.0 GB', true]);
+    sectionCheck(GO).active = true;
 
     // A long list.
     root = await open('dry-run', 'list');
     writeList(LONG_LIST);
-    click(root, 'Remove all…');
+    await current().reload();
+    await quiet();
+    click(root, REMOVE);
     await waitForDialog();
     expect('a long list', question(),
         {title: 'Remove 950 items, 108 GB?', buttons: ['Cancel', 'Remove 950 items, 108 GB']});
-    expect('one row for each class and reason', checks().map(widget => widget.child.label), [
+    expect('one row for each class and reason', questionRows().map(([title]) => title), [
         'Dangling image · container image', 'Cargo build output', GO, NAMES,
         'Unused image that can be pulled again · container image', 'Python virtual environment · build output',
         'Package download cache · build output', 'Has a CACHEDIR.TAG · build output',
@@ -800,27 +833,6 @@ async function runChecks(app) {
             .map(bounds => [bounds.origin.x, bounds.size.width].map(Math.round).join('+'));
         expect(`the column ${column} is aligned`, [edges.length, new Set(edges).size], [8, 1]);
     }
-    await shot('question');
-    arrow(NAMES).active = true;
-    await waitFor('the items of the long group', () => shows(dialog(), '/home/user/tmp/tmp00000000'));
-    await sleep(300);
-    const proofs = [...widgets(dialog())].filter(isLabel(/^the proof of t/)).length;
-    expect('a long group has widgets only for the rows near the screen', proofs > 0 && proofs < 300, true);
-    check('Dangling image · container image').active = false;
-    const itemList = [...widgets(dialog())].find(isLabel('/home/user/tmp/tmp00000000'))
-        .get_ancestor(Gtk.ScrolledWindow);
-    expect('the list of a long group has a place for some rows', itemList.get_height() >= 200, true);
-    await shot('question-items');
-    const LAST = 'Has a CACHEDIR.TAG · build output';
-    arrow(LAST).active = true;
-    await waitFor('the items of the last group', () => shows(dialog(), '/home/user/src/app/.mypy_cache'));
-    await sleep(500);
-    const groupsView = check(LAST).get_ancestor(Gtk.Viewport);
-    const [, lastItem] = [...widgets(dialog())].find(isLabel('/home/user/src/app/.mypy_cache'))
-        .compute_bounds(groupsView);
-    expect('the items that a person opens come into view',
-        lastItem.origin.y >= 0 && lastItem.origin.y + lastItem.size.height <= groupsView.get_height(), true);
-    await shot('question-last');
     // The smallest window.
     const [width, height] = [window().get_width(), window().get_height()];
     window().set_default_size(1, 1);
@@ -834,14 +846,22 @@ async function runChecks(app) {
     expect('the page titles are complete in the smallest window', ellipsizedTitles(window()), []);
     await shot('question-small');
     window().set_default_size(width, height);
-    check(NAMES).active = false;
+    await answer('Cancel');
+    sectionCheck('Dangling image · container image').active = false;
+    sectionCheck(NAMES).active = false;
+    click(root, REMOVE);
+    await waitForDialog();
+    expect('the question of a part of a long list', [question().title, shows(dialog(),
+        'Not selected: 2 groups, 917 items, 52 GB. They stay in the list.')], ['Remove 33 items, 56 GB?', true]);
     await answer('Remove 33 items, 56 GB');
     const only = LONG_LIST.filter(entry => !['dangling_image', 'temp_name'].includes(entry.reason))
         .map(entry => entry.id);
     await waitFor('the command of the selection', () => actions().length === 1);
-    expect('the command has each selected item', actions()[0].split(' ').filter(word => word !== '--only').sort(),
-        ['approve', '--plan', LONG_PLAN, '--json', ...only].sort());
+    expect('the command has each item of the selected sections', actions()[0].split(' ')
+        .filter(word => word !== '--only').sort(), ['approve', '--plan', LONG_PLAN, '--json', ...only].sort());
     await quiet();
+    sectionCheck('Dangling image · container image').active = true;
+    sectionCheck(NAMES).active = true;
 
     // The result.
     await open('dry-run', 'list');
@@ -849,7 +869,7 @@ async function runChecks(app) {
     await current().reload();
     writeFake('skipped', 'd1\nd2');
     writeFake('failed', 't5');
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await waitForDialog();
     await answer('Remove 950 items, 108 GB');
     await waitForCall(`approve --plan ${LONG_PLAN} --json`);
@@ -869,7 +889,7 @@ async function runChecks(app) {
     const notes = Array.from({length: 12}, (_, i) =>
         `/home/user/src/worktrees/feature-${i}: the branch feature-${i} stays`);
     writeFake('notes', notes.join('\n'));
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await waitForDialog();
     await answer('Remove 2 items, 18 GB');
     const noted = await waitFor('the notes', () => [...widgets(root)].find(isLabel(
@@ -883,7 +903,7 @@ async function runChecks(app) {
 
     // A list that changed while the question was open.
     await open('dry-run', 'list');
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await waitForDialog();
     writeFake('plan_id', 'feedfacecafebeef');
     await current().reload();
@@ -894,7 +914,7 @@ async function runChecks(app) {
     expect('only one command for a refused list', actions(), [`approve --plan ${PLAN} --json`]);
 
     await open('dry-run', 'list');
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await waitForDialog();
     writeFake('plan_id', 'null');
     await answer('Remove 2 items, 18 GB');
@@ -907,7 +927,7 @@ async function runChecks(app) {
     ], [true, true]);
 
     await open('dry-run', 'list');
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await waitForDialog();
     window().close();
     await waitFor('the close of the window cancels the question', () => !dialog());
@@ -932,10 +952,10 @@ async function runChecks(app) {
     expect('an open question of one item stays', question().title, 'Remove /home/user/tmp/tmpk2j4h1x9, 1.0 GB?');
     await answer('Cancel');
 
-    // "Remove all…" reads the list again before the question.
+    // "Remove selected…" reads the list again before the question.
     root = await open('dry-run', 'list');
-    click(root, 'Remove all…');
-    click(root, 'Remove all…');
+    click(root, REMOVE);
+    click(root, REMOVE);
     await waitForDialog();
     const first = dialog();
     await quiet();
@@ -949,62 +969,162 @@ async function runChecks(app) {
         ['missing', /thus the window cannot approve it\. Update Harava\.$/],
     ]) {
         root = await open('dry-run', 'list');
-        current()._messages.forEach(toast => toast.dismiss());
+        await dismissAll();
         writeFake('plan_id', planId);
-        click(root, 'Remove all…');
+        click(root, REMOVE);
         await quiet();
-        expect(`plan_id ${planId} at the click: the page shows the new list, and no question and no message opens`,
-            [shows(root, text), dialog(), messages(), actions()], [true, null, [], []]);
+        expect(`plan_id ${planId} at the click: the page shows the new list, no question opens, and the message ` +
+            'tells that the list changed', [shows(root, text), dialog(), messages(), actions()],
+        [true, null, [LIST_CHANGED], []]);
     }
     root = await open('dry-run', 'list');
-    current()._messages.forEach(toast => toast.dismiss());
+    await dismissAll();
     writeFake('scenario', 'error');
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await quiet();
     expect('a read error at the click shows the error, and no question opens',
         [messages().map(text => /^Cannot read the list\. .*permission denied \(fake error\)$/.test(text)), dialog()],
         [[true], null]);
-    current()._messages.forEach(toast => toast.dismiss());
+    await dismissAll();
+
+    // A plan that changed before the click, for example after a scan of the
+    // timer: the page shows the new list and opens no question.
+    root = await open('dry-run', 'list');
+    await dismissAll();
+    writeFake('plan_id', 'feedfacecafebeef');
+    click(root, REMOVE);
+    await quiet();
+    expect('a plan that changed before the click opens no question, and the message stays',
+        [dialog(), messages(), current()._messages.at(-1).timeout, actions()], [null, [LIST_CHANGED], 0, []]);
+    click(root, REMOVE);
+    await waitForDialog();
+    expect('the second click asks about the new list', question().title, 'Remove 2 items, 18 GB?');
+    await answer('Remove 2 items, 18 GB');
+    await waitForCall('approve --plan feedfacecafebeef --json');
+    await waitFor('the result', () => shows(root, 'Removed 2 items, 18 GB.'));
+
+    // "Scan", then "Remove selected…" at once. The click waits for the
+    // scan, and the scan gives a list of a new scan: the person did not see
+    // it, thus no question opens.
+    root = await open('dry-run', 'list');
+    await dismissAll();
+    click(root, 'Scan');
+    writeList([...fixture('pending.json').entries, listed('cargo', 300000000, 'build_output', 'cargo_target',
+        'Cargo build output', '/home/user/tmp/myapp/target')], '2026-11-26T13:20:00Z');
+    click(root, REMOVE);
+    await waitForCall('clean --dry-run');
+    await waitFor('the end of the scan', () => shows(root, 'Cargo build output'));
+    await quiet();
+    expect('a scan that ends while the click waits opens no question, and the message tells that the list changed',
+        [dialog(), messages().includes(LIST_CHANGED), actions(), pageSummary()],
+        [null, true, ['clean --dry-run'], ['Selected: 3 items, 19 GB', scanAt('2026-11-26T13:20:00Z')]]);
+
+    // A read that gives the list of a new scan.
+    root = await open('dry-run', 'list');
+    await dismissAll();
+    const NEW_SCAN = '2026-11-26T13:05:00Z';
+    writeList(fixture('pending.json').entries, NEW_SCAN);
+    await current().reload();
+    await quiet();
+    const newScanText = `A new scan at ${formatClock(NEW_SCAN, new Date())} replaced the list.`;
+    expect('a list of a new scan shows a message that stays',
+        [messages(), current()._messages.at(-1).timeout, pageSummary()[1]], [[newScanText], 0, scanAt(NEW_SCAN)]);
+    await current().reload();
+    await quiet();
+    expect('a second read of the same scan gives no second message', messages(), [newScanText]);
+    // "Scan" of the window has its own message.
+    await dismissAll();
+    writeList(fixture('pending.json').entries, '2026-11-26T13:10:00Z');
+    click(root, 'Scan');
+    await waitForCall('clean --dry-run');
+    await waitFor('the end of the scan', () => shows(root, 'The scan is done. Nothing was removed.'));
+    await quiet();
+    expect('Scan of the window shows only its own message',
+        [messages(), pageSummary()[1]], [['The scan is done. Nothing was removed.'], scanAt('2026-11-26T13:10:00Z')]);
+    await dismissAll();
+
+    // A new list with a section that is not selected: a new section is not
+    // selected. With all sections selected, a new section is selected.
+    const CARGO = 'Cargo build output';
+    const cargoEntry = listed('cargo', 300000000, 'build_output', 'cargo_target', CARGO, '/home/user/tmp/myapp/target');
+    root = await open('dry-run', 'list');
+    writeList(fixture('pending.json').entries);
+    await current().reload();
+    await quiet();
+    sectionCheck(NAMES).active = false;
+    writeList([...fixture('pending.json').entries, cargoEntry]);
+    await current().reload();
+    await quiet();
+    expect('with a section that is not selected, a new section is not selected',
+        [GO, NAMES, CARGO].map(title => sectionCheck(title).active), [true, false, false]);
+    sectionCheck(NAMES).active = true;
+    sectionCheck(CARGO).active = true;
+    writeList(fixture('pending.json').entries);
+    await current().reload();
+    await quiet();
+    writeList([...fixture('pending.json').entries, cargoEntry]);
+    await current().reload();
+    await quiet();
+    expect('with all sections selected, a new section is selected',
+        [GO, NAMES, CARGO].map(title => sectionCheck(title).active), [true, true, true]);
+
+    // "Keep", then the red button at once: the question waits for the keep,
+    // and asks about the list without the kept item.
+    root = await open('dry-run', 'list');
+    await dismissAll();
+    await expandAll();
+    writeFake('slow-keep', '2');
+    click(row(root, '/home/user/tmp/tmpk2j4h1x9'), 'Keep');
+    click(root, REMOVE);
+    await waitForDialog();
+    GLib.unlink(`${FAKE}/slow-keep`);
+    const keptPlan = readFile(`${FAKE}/plan_id`).trim();
+    expect('Keep, then the red button: the question is about the list without the kept item',
+        [question().title, questionRows(), messages().includes(LIST_CHANGED)],
+        ['Remove 1 item, 17 GB?', [[GO, '1 item', '17 GB']], false]);
+    await answer('Remove 1 item, 17 GB');
+    await waitForCall(`approve --plan ${keptPlan} --json`);
+    expect('the approval has the plan ID after the keep', actions(),
+        [`keep ${TEMPORARY}`, `approve --plan ${keptPlan} --json`]);
 
     // Automatic removal: the check box of the question.
     const automatic = () => [...widgets(dialog())].filter(isLabel(/^• /)).at(-1).label;
-    const groupsActive = () => checks().map(widget => widget.is_sensitive());
     const boxState = () => [turnOnBox().active, turnOnBox().is_sensitive(), shows(dialog(), ALL_GROUPS)];
     const STAYS_OFF = '• Automatic removal stays off.';
     const NO_TIMER = '• The mode changes to apply. Harava removes nothing automatically until the timer runs.';
+    const removeButtons = () => buttons(root).map(buttonText).filter(text => /^Remove (all|selected)/.test(text));
     root = await open('dry-run', 'list');
-    expect('one button removes the list', buttons(root).map(buttonText).filter(text => /^Remove all/.test(text)),
-        ['Remove all…']);
-    click(root, 'Remove all…');
+    expect('one button removes the list', removeButtons(), [REMOVE]);
+    click(root, REMOVE);
     await waitForDialog();
     expect('the box is off and active at the start', boxState(), [false, true, false]);
     expect('with the box off, automatic removal stays off', automatic(), STAYS_OFF);
     turnOnBox().active = true;
     expect('the box changes no title and no button', question(),
         {title: 'Remove 2 items, 18 GB?', buttons: ['Cancel', 'Remove 2 items, 18 GB']});
-    expect('with the box on, the groups cannot change', groupsActive(), [false, false]);
     expect('with the box on and no timer, harava removes nothing automatically', automatic(), NO_TIMER);
     await sleep(300);
     await shot('question-turn-on');
     turnOnBox().active = false;
-    expect('with the box off again, the groups can change', [groupsActive(), automatic()],
-        [[true, true], STAYS_OFF]);
-    check(GO).active = false;
-    expect('a cleared group makes the box not active', boxState(), [false, false, true]);
+    expect('with the box off again, automatic removal stays off', automatic(), STAYS_OFF);
+    await answer('Cancel');
+    sectionCheck(GO).active = false;
+    click(root, REMOVE);
+    await waitForDialog();
+    expect('with a cleared section, Turn on automatic removal is not active, and the hint shows', boxState(),
+        [false, false, true]);
     await sleep(300);
     await shot('question-turn-on-inactive');
-    check(GO).active = true;
-    expect('all groups make the box active again', boxState(), [false, true, false]);
-    turnOnBox().active = true;
-    check(GO).active = false;
-    expect('a cleared group makes the box off', [boxState(), automatic()], [[false, false, true], STAYS_OFF]);
-    check(GO).active = true;
+    await answer('Cancel');
+    sectionCheck(GO).active = true;
+    click(root, REMOVE);
+    await waitForDialog();
     turnOnBox().active = true;
     await answer('Cancel');
     await quiet();
     expect('Cancel with the box on gives no command, and the mode stays',
         [actions(), JSON.parse(readFile(`${FAKE}/config.json`)).mode], [[], 'dry-run']);
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await waitForDialog();
     expect('the box is off at the start of each question', turnOnBox().active, false);
     turnOnBox().active = true;
@@ -1013,13 +1133,13 @@ async function runChecks(app) {
     await quiet();
     expect('Escape with the box on gives no command, and the mode stays',
         [actions(), JSON.parse(readFile(`${FAKE}/config.json`)).mode], [[], 'dry-run']);
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await waitForDialog();
     await answer('Remove 2 items, 18 GB');
     await waitForCall(`approve --plan ${PLAN} --json`);
     expect('with the box off, the command has no --apply', actions(), [`approve --plan ${PLAN} --json`]);
     await open('dry-run', 'list');
-    click(root, 'Remove all…');
+    click(root, REMOVE);
     await waitForDialog();
     turnOnBox().active = true;
     await answer('Remove 2 items, 18 GB');
@@ -1049,9 +1169,8 @@ async function runChecks(app) {
         await current().reload();
         const stop = states === null ? () => {} : await startSystemd(...states);
         const what = `mode ${mode}, timer ${states ?? 'unknown'}, ${scenario}`;
-        expect(`${what}: one button removes the list`,
-            buttons(root).map(buttonText).filter(other => /^Remove all/.test(other)), ['Remove all…']);
-        click(root, 'Remove all…');
+        expect(`${what}: one button removes the list`, removeButtons(), [REMOVE]);
+        click(root, REMOVE);
         await waitForDialog();
         expect(`${what}: the question has the box only in the mode dry-run`, turnOnBox() !== null,
             mode === 'dry-run');
@@ -1066,7 +1185,7 @@ async function runChecks(app) {
     ]) {
         await open('dry-run', 'list');
         const stop = states === null ? () => {} : await startSystemd(...states);
-        click(root, 'Remove all…');
+        click(root, REMOVE);
         await waitForDialog();
         turnOnBox().active = true;
         expect(`with the box on, timer ${states ?? 'unknown'}`, automatic(), text);
@@ -1077,9 +1196,11 @@ async function runChecks(app) {
     root = await open('dry-run', 'list');
     writeFake('plan_id', 'missing');
     await current().reload();
-    expect('a list with no ID has no approval and no Keep',
+    expect('a list with no ID has no approval, no Keep and no check box',
         [shows(root, /thus the window cannot approve it\. Update Harava\.$/),
-            buttons(root).some(widget => /^(Remove|Keep$)/.test(buttonText(widget)))], [true, false]);
+            buttons(root).some(widget => /^(Remove|Keep$)/.test(buttonText(widget))),
+            [...widgets(listView().widget)].some(widget => widget instanceof Gtk.CheckButton), pageSummary()[0]],
+        [true, false, false, '2 items, 18 GB']);
     // An older harava keeps only suggestions, thus a group row has no Keep
     // either. The empty columns keep the place of the other buttons.
     writeList(SMALL_LIST);
@@ -1092,6 +1213,9 @@ async function runChecks(app) {
     expect('with no ID, Rule… has the same place in each row', new Set(noIdRows.map(name =>
         Math.round(button(row(root, name), 'Rule…').compute_point(root, new Graphene.Point({x: 0, y: 0}))[1].x)))
         .size, 1);
+    expect('with no ID, the rows of an open section start under the title of the section',
+        left(find(root, 'the title of the row', isLabel(noIdRows[0]))),
+        left(find(row(root, NAMES), 'the title of the section', isLabel(NAMES))));
     for (const mode of ['dry-run', 'apply']) {
         await open('dry-run', 'list');
         writeFake('plan_id', 'null');
@@ -1137,8 +1261,7 @@ async function runChecks(app) {
     expect('a button of the list has the same place in each row', buttonPlaces([...SINGLES, GROUP_TITLE]),
         [['Remove…', 1], ['Keep', 1], ['Open', 1], ['Rule…', 1]]);
     // The messages of the earlier checks do not cover the rows.
-    current()._messages.forEach(toast => toast.dismiss());
-    await sleep(300);
+    await dismissAll();
     const titleLeft = name => left(find(row(root, name), `the title ${name}`, isLabel(name)));
     expect('the arrow of a group starts where the titles of the other rows start, under the title of its section',
         [left(groupHeader().child.get_first_child()), titleLeft(NAMES)], [titleLeft(SINGLES[0]), titleLeft(SINGLES[0])]);
@@ -1147,7 +1270,9 @@ async function runChecks(app) {
     groupHeader().emit('clicked');
     await waitFor('the members of the group', () => listView().length === 1107);
     await sleep(300);
-    expect('the arrow shows the members after the group row, the largest first', rowNames(root).slice(4, 7),
+    const storeRows = () => Array.from({length: listView().length}, (_, i) => listView()._store.get_item(i).data)
+        .map(data => data.section?.title ?? (data.group ? GROUP_TITLE : data.entry.path));
+    expect('the arrow shows the members after the group row, the largest first', storeRows().slice(6, 9),
         [GROUP_TITLE, '/home/user/tmp/s1099', '/home/user/tmp/s1098']);
     expect('a member has its own buttons in the same places',
         buttonPlaces([...SINGLES, GROUP_TITLE, '/home/user/tmp/s1099']),
@@ -1255,6 +1380,66 @@ async function runChecks(app) {
         }
     }
 
+    // Space on the check box of the second section changes only that
+    // section. The keyboard focus stays on the same check box.
+    const box = sectionCheck(NAMES);
+    box.grab_focus();
+    await pressKey('space');
+    expect('after Space on the check box of the second section, it is clear and the same check box has the focus',
+        [sectionCheck(GO).active, box.active, window().get_focus() === box, box.get_mapped(), pageSummary()[0]],
+        [true, false, true, true, 'Selected: 1 item, 17 GB']);
+    await pressKey('space');
+    expect('a second Space selects the second section again, and the focus stays on its check box',
+        [sectionCheck(GO).active, box.active, window().get_focus() === box, pageSummary()[0]],
+        [true, true, true, 'Selected: 1104 items, 30 GB']);
+
+    // A new read changes an entry of the second section, thus its header
+    // is a new widget. The keyboard focus goes to the same control of the
+    // new header, not to the first header of the list.
+    const SMALLER_LIST = SMALL_LIST.filter(entry => entry.id !== 'large-1');
+    for (const [what, control, list] of [
+        ['check box', title => sectionCheck(title), SMALLER_LIST],
+        ['arrow', title => arrowButton(title), SMALL_LIST],
+    ]) {
+        const before = control(NAMES);
+        before.grab_focus();
+        writeList(list);
+        await current().reload();
+        await quiet();
+        expect(`after a new read that changes the second section, the focus is on the ${what} of its new header`,
+            [control(NAMES) !== before, window().get_focus() === control(NAMES)], [true, true]);
+    }
+    await pressKey('space');
+    expect('Space then changes the second section, not the first',
+        [sectionCheck(GO).active, sectionCheck(NAMES).active, isOpen(GO), isOpen(NAMES)], [true, true, true, false]);
+    sectionCheck(NAMES).grab_focus();
+    writeList(SMALLER_LIST);
+    await current().reload();
+    await quiet();
+    await pressKey('space');
+    expect('Space on the check box after a new read clears the second section, not the first',
+        [sectionCheck(GO).active, sectionCheck(NAMES).active, pageSummary()[0]], [true, false, 'Selected: 1 item, 17 GB']);
+    sectionCheck(NAMES).active = true;
+    writeList(SMALL_LIST);
+    await current().reload();
+    await quiet();
+    await expandAll();
+
+    // The section with the keyboard focus is gone after a new read: no
+    // control has the focus, thus Space changes no other section.
+    sectionCheck(GO).grab_focus();
+    writeList(SMALL_LIST.filter(entry => entry.class !== 'go_cache'));
+    await current().reload();
+    await quiet();
+    expect('after a new read without the section of the focus, no control has the focus', window().get_focus(), null);
+    await pressKey('space');
+    expect('Space then changes no section', [sectionNames(root), sectionCheck(NAMES).active, pageSummary()[0]],
+        [[NAMES], true, 'Selected: 1103 items, 12 GB']);
+    writeList(SMALL_LIST);
+    await current().reload();
+    await quiet();
+    await expandAll();
+
     // From a list row to the rule setting.
     const GO_PATH = '/home/user/.cache/go-build';
     const CARGO_PATH = '/home/user/tmp/myapp/target';
@@ -1274,10 +1459,14 @@ async function runChecks(app) {
         {...listed('merged', 150000000, 'worktree', 'merged_pull_request', 'the pull request is merged',
             MERGED_PATH), setting: null},
     ];
+    // The titles of the sections wrap in a window 900 pixels wide, thus all
+    // rows of RULE_LIST show only in a window 1000 pixels high.
     const ruleList = async () => {
+        window().set_default_size(900, 1000);
+        await waitFor('a window 1000 pixels high', () => window().get_height() === 1000);
         root = await open('dry-run', 'list');
         // The messages of the earlier checks do not cover the questions.
-        current()._messages.forEach(toast => toast.dismiss());
+        await dismissAll();
         writeList(RULE_LIST);
         await current().reload();
         await quiet();
@@ -1358,6 +1547,8 @@ async function runChecks(app) {
     expect('Open Settings opens the preferences window', await waitForPrefs(), {count: 1, focus: true});
     await closePrefs();
     await activate(window());
+    window().set_default_size(900, 720);
+    await waitFor('a window 720 pixels high', () => window().get_height() === 720);
 
     root = await open('dry-run', 'list');
     writeList(SMALL_LIST);
@@ -1397,7 +1588,7 @@ async function runChecks(app) {
     };
     const imageList = async () => {
         root = await open('dry-run', 'list');
-        current()._messages.forEach(toast => toast.dismiss());
+        await dismissAll();
         await writeImageList();
     };
     const keepSet = values => `config set keep_images ${JSON.stringify(values)}`;
@@ -1480,7 +1671,7 @@ async function runChecks(app) {
         window().set_default_size(900, KEEP_HEIGHT);
         await waitFor('a window 1000 pixels high', () => window().get_height() === KEEP_HEIGHT);
         root = await open('dry-run', 'list');
-        current()._messages.forEach(toast => toast.dismiss());
+        await dismissAll();
         writeList(KEEP_LIST);
         await current().reload();
         await quiet();
@@ -1591,7 +1782,7 @@ async function runChecks(app) {
     // the next section.
     const VOLUME_SECTION = 'Empty anonymous volume';
     root = await open('dry-run', 'list');
-    current()._messages.forEach(toast => toast.dismiss());
+    await dismissAll();
     writeList([...fixture('pending.json').entries, KEEP_LIST.find(entry => entry.id === 'vol')]);
     await current().reload();
     await quiet();
@@ -1610,7 +1801,7 @@ async function runChecks(app) {
     // The sections of a long list: all closed, and one open section, in a
     // window 900 and 840 pixels wide.
     root = await open('dry-run', 'list');
-    current()._messages.forEach(toast => toast.dismiss());
+    await dismissAll();
     writeList([...LONG_LIST, ...['large-0', 'large-1'].map(id => listed(id, 5700000000, 'temporary', 'temp_name',
         'name of a temporary-file program', `/home/user/tmp/${id}`))].sort((a, b) => b.bytes - a.bytes));
     await current().reload();
@@ -1636,6 +1827,22 @@ async function runChecks(app) {
         await shot(`list-sections-open-${width}`);
         arrowButton(NAMES).emit('clicked');
         await waitFor('the section closes', () => listView().length === 8);
+        sectionCheck('Cargo build output').active = false;
+        await sleep(300);
+        expect(`the summary of a part of the list is complete, ${width} pixels wide`,
+            [pageSummary(), [listPage()._summary, listPage()._detail].some(widget =>
+                widget.get_layout().is_ellipsized())],
+            [['Selected: 931 items, 86 GB', `Total 952 items, 120 GB. ${FIXTURE_SCAN}`], false]);
+        await shot(`list-not-selected-${width}`);
+        click(root, REMOVE);
+        await waitForDialog();
+        await sleep(300);
+        expect(`the question of a part of the list, ${width} pixels wide`, [question().title,
+            shows(dialog(), 'Not selected: 1 group, 21 items, 34 GB. They stay in the list.')],
+        ['Remove 931 items, 86 GB?', true]);
+        await shot(`list-question-${width}`);
+        await answer('Cancel');
+        sectionCheck('Cargo build output').active = true;
     }
     window().set_default_size(900, 720);
     await waitFor('a window 900 pixels wide', () => window().get_width() === 900);

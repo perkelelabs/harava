@@ -15,8 +15,8 @@ import {isCancelled, runHarava, runHaravaConfig, runHaravaJson} from '../harava.
 import {timerState} from '../timer.js';
 import {
     approveGroup, approveOne, decide, groupRuleEntry, historyRows, itemIds, itemNames, keepEntry, keepGroupQuestion,
-    keepImageCommand, keepImageQuestion, listSections, notRemovedRows, removalList, removalQuestion, removalResult,
-    ruleCommand, ruleQuestion, sectionKey,
+    keepImageCommand, keepImageQuestion, listRowKey, listSections, newScanMessage, newUnselected, notRemovedRows,
+    removalList, removalQuestion, removalResult, ruleCommand, ruleQuestion, sectionKey, selection,
 } from './decide.js';
 import {ask, askKeepImage, askRemoval, askRule} from './dialogs.js';
 import {RowList, hbox, label, plainRow, planRow, sizeCss, suggestionRow, usageRow, vbox} from './rows.js';
@@ -74,13 +74,13 @@ async function openPreferences() {
 }
 
 // A summary, an optional row of buttons, and a list, or a text in place of
-// them.
+// them. `identify` gives the identity of a row (RowList).
 class ListPage {
-    constructor(buildRow) {
+    constructor(buildRow, identify = null) {
         this._summary = label('', ['title-4']);
         this._detail = label('', ['caption', 'dim-label'], {wrap: true});
         this.actions = hbox(6, [], {valign: Gtk.Align.CENTER});
-        this.list = new RowList(buildRow);
+        this.list = new RowList(buildRow, identify);
         this._status = new Adw.StatusPage();
         this.widget = new Gtk.Stack();
         this.widget.add_named(new Adw.StatusPage({
@@ -96,11 +96,15 @@ class ListPage {
     }
 
     showRows(summary, detail, rows) {
+        this.showSummary(summary, detail);
+        this.list.update(rows);
+        this.widget.visible_child_name = 'list';
+    }
+
+    showSummary(summary, detail) {
         this._summary.label = summary;
         this._detail.label = detail;
         this._detail.visible = detail !== '';
-        this.list.update(rows);
-        this.widget.visible_child_name = 'list';
     }
 
     // The description of a status page is markup.
@@ -267,12 +271,18 @@ export class HaravaWindow {
     _listPage() {
         // The keys of the open sections and of the open directory groups
         // stay when the window reads the list again. All sections are closed
-        // when the window opens. `shown` is the list that the page shows.
+        // when the window opens. `unselected` has the keys of the sections
+        // that are not selected (newUnselected). `shown` is the list that the
+        // page shows.
         const openSections = new Set();
         const openGroups = new Set();
+        let unselected = new Set();
         let shown = null;
         // The keys of the sections that the page shows.
         let sectionKeys = [];
+        // While "Scan" of the page runs, a list of a new scan gives no
+        // message: the scan has its own message.
+        let scanning = 0;
         // A click on an arrow keeps its widget: the open state is not in the
         // row data (RowList.update).
         const toggle = (keys, key) => {
@@ -281,6 +291,16 @@ export class HaravaWindow {
             showList(shown);
         };
         const view = new ListPage(row => planRow(row, {
+            isSelected: key => !unselected.has(key),
+            // A click on a check box changes only the summary and the red
+            // button, not the rows: the check box keeps the keyboard focus.
+            select: (key, selected) => {
+                if (selected)
+                    unselected.delete(key);
+                else
+                    unselected.add(key);
+                showSummary();
+            },
             isOpen: key => openSections.has(key),
             toggleSection: key => toggle(openSections, key),
             remove: item => this._removeListed(item),
@@ -295,7 +315,7 @@ export class HaravaWindow {
             ruleGroup: group => this._askRule(groupRuleEntry(group, HOME)),
             isGroupOpen: key => openGroups.has(key),
             toggle: group => toggle(openGroups, group.key),
-        }));
+        }), listRowKey);
         // The button of a row is not sensitive while its command runs, thus
         // it loses the keyboard focus, and its row can go. A question gives
         // the focus to the first control of the window when it closes. Then
@@ -308,7 +328,22 @@ export class HaravaWindow {
             if (this.window.get_focus() === null || view.list.find(isRow) === -1)
                 view.list.focus(sectionKeys.includes(section) ? position : position - 1);
         };
+        // The summary tells the selection (removalList), and the red button
+        // is active only with a selection.
+        const showSummary = () => {
+            const {summary, detail, canApprove, selection: chosen} = removalList(shown, unselected, new Date());
+            view.showSummary(summary, detail);
+            removeSelected.visible = canApprove;
+            removeSelected.sensitive = canApprove && chosen.sections.length > 0;
+        };
         const showList = pending => {
+            const message = scanning === 0 ? newScanMessage(shown, pending, new Date()) : null;
+            if (message !== null)
+                this._showToast({text: message, stays: true});
+            const rows = listSections(pending, openSections, openGroups);
+            const keys = rows.filter(row => row.section).map(row => row.section.key);
+            unselected = newUnselected(unselected, sectionKeys, keys);
+            sectionKeys = keys;
             shown = pending;
             // plan_id is null when there is no plan.
             if (pending.plan_id === null || pending.count === 0) {
@@ -316,17 +351,22 @@ export class HaravaWindow {
                     '"Scan" in the menu makes the list. The scan removes nothing.');
                 return;
             }
-            const {summary, detail, canApprove} = removalList(pending, new Date());
-            removeAll.visible = canApprove;
-            const rows = listSections(pending, openSections, openGroups);
-            sectionKeys = rows.filter(row => row.section).map(row => row.section.key);
             showAll.label = sectionKeys.every(key => openSections.has(key)) ? 'Collapse' : 'Show all';
-            view.showRows(summary, detail, rows);
+            view.list.update(rows);
+            showSummary();
+            view.widget.visible_child_name = 'list';
         };
         // A new list replaces the list that the page shows. The scan removes
         // nothing in any mode (ADR 0007).
         const scan = new Gtk.Button({label: 'Scan'});
-        scan.connect('clicked', () => this._command(['clean', '--dry-run'], 'The scan is done. Nothing was removed.'));
+        scan.connect('clicked', async () => {
+            scanning++;
+            try {
+                await this._command(['clean', '--dry-run'], 'The scan is done. Nothing was removed.');
+            } finally {
+                scanning--;
+            }
+        });
         view.actions.append(scan);
         const showAll = new Gtk.Button({label: 'Show all'});
         showAll.connect('clicked', () => {
@@ -337,9 +377,9 @@ export class HaravaWindow {
             showList(shown);
         });
         view.actions.append(showAll);
-        const removeAll = new Gtk.Button({label: 'Remove all…', css_classes: ['destructive-action']});
-        removeAll.connect('clicked', () => this._removeList());
-        view.actions.append(removeAll);
+        const removeSelected = new Gtk.Button({label: 'Remove selected…', css_classes: ['destructive-action']});
+        removeSelected.connect('clicked', () => this._removeList());
+        view.actions.append(removeSelected);
         return {
             title: 'Removal list',
             icon: 'document-edit-symbolic',
@@ -352,6 +392,9 @@ export class HaravaWindow {
                 return {pending, status};
             },
             show: ({pending}) => showList(pending),
+            // The list that the page shows, and its selection.
+            shown: () => shown,
+            selection: () => selection(shown, unselected),
         };
     }
 
@@ -411,24 +454,37 @@ export class HaravaWindow {
         await (decision === 'remove' ? this._remove(args) : this._command(args, done));
     }
 
-    // Asks about the newest list, and removes only that list: harava refuses
-    // the plan ID of the question when the list changed meanwhile.
+    // Asks about the selection of the page, and removes only that list:
+    // harava refuses the plan ID of the question when the list changed
+    // meanwhile. The read waits for the commands of the earlier clicks, for
+    // example a "Keep", which change the plan ID. The page shows the new list,
+    // and no question opens when the person did not see the list of the
+    // read: when its scan is not the scan that the page showed at the click
+    // (only a scan changes `created`), or its plan ID is not the ID that the
+    // page showed after the earlier commands.
     async _removeList() {
         if (this._asking || this.window.visible_dialog !== null)
             return;
         this._asking = true;
         try {
             const page = this._pages.get('list');
+            const created = page.shown()?.created;
+            await this._queue;
+            const planId = page.shown()?.plan_id;
             const [list, timer] = await Promise.all([page.read(), timerState(this._cancellable)]);
-            // The page shows the same list as the question.
             page.load++;
             page.show(list);
-            const question = removalQuestion(list.pending, {status: list.status, timer, now: new Date()});
+            if (list.pending.created !== created || list.pending.plan_id !== planId) {
+                this._showToast({text: 'The list changed. Examine it, then remove again.', stays: true});
+                return;
+            }
+            const question = removalQuestion(list.pending, page.selection(),
+                {status: list.status, timer, now: new Date()});
             if (question === null || this.window.visible_dialog !== null)
                 return;
             const answer = await askRemoval(this.window, question);
             if (answer !== null)
-                this._remove(question.command(answer.groups, answer.turnOn), true);
+                this._remove(question.command(answer.turnOn), true);
         } catch (error) {
             if (!isCancelled(error))
                 this._showToast({text: `Cannot read the list. ${error.reason ?? error.message}`, stays: true});

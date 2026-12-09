@@ -778,7 +778,7 @@ const TESTS = [
     ['the paused card and Resume', async driver => {
         setScenario('paused');
         let box = await openMenu(driver);
-        findLabel(box, /^Paused until \d\d:\d\d$|^Paused until \w{3} \d+ \d\d:\d\d$/);
+        findLabel(box, /^Paused until \d\d:\d\d$|^Paused until \d+ \w{3} \d\d:\d\d$/);
         await clickButton(driver, box, 'Resume');
         await waitForCall('resume');
         expect('messages', messages(), [['done', 'The automatic removal is on again.']]);

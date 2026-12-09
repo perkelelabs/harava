@@ -5,14 +5,16 @@ import Gio from 'gi://Gio';
 import System from 'system';
 
 import {
-    crossedBelowTarget, formatAgeDays, formatAgo, formatBytes, formatClock,
+    crossedBelowTarget, formatAgeDays, formatAgo, formatBytes, formatClock, formatDay,
     freePercent, groupHistory, haravaVersion, historyName, isBelowTarget, recentTags, scanMessage, showAllPage, sizeBand, spaceLevel,
     suggestedItems, targetBytes, tildePath,
 } from '../format.js';
 import {
     GROUP_MAX_BYTES, GROUP_MIN_COUNT, approveGroup, approveOne, automaticText, decide, groupRuleEntry, historyRows,
-    itemIds, keepEntry, keepGroupQuestion, keepImageCommand, keepImageQuestion, listRows, listSections, mergeRows,
-    notRemovedRows, removalGroups, sectionKey, removalList, removalQuestion, removalResult, ruleCommand, ruleQuestion,
+    itemIds, keepEntry, keepGroupQuestion, keepImageCommand, keepImageQuestion, listRowKey, listRows, listSections,
+    mergeRows,
+    newScanMessage, newUnselected, notRemovedRows, removalGroups, sectionKey, removalList, removalQuestion, removalResult,
+    ruleCommand, ruleQuestion, selection,
 } from '../window/decide.js';
 
 let failures = 0;
@@ -93,7 +95,9 @@ check('ago minutes', formatAgo(new Date(now - 18 * 60000).toISOString(), now), '
 check('ago hours', formatAgo(new Date(now - 2 * 3600000).toISOString(), now), '2h ago');
 check('ago days', formatAgo(new Date(now - 3 * 86400000).toISOString(), now), '3d ago');
 check('clock today', formatClock(local(2026, 11, 26, 15, 5), now), '15:05');
-check('clock on another day', formatClock(local(2026, 11, 27, 0, 0), now), 'Nov 27 00:00');
+check('a day: the day, then the month', formatDay(local(2026, 11, 26, 15, 5)), '26 Nov');
+check('clock on another day: the day, the month, then the clock', formatClock(local(2026, 11, 27, 0, 0), now),
+    '27 Nov 00:00');
 check('age unknown', formatAgeDays(null), 'age unknown');
 check('age one day', formatAgeDays(1), '1 day old');
 check('tilde path', tildePath('/home/user/tmp/x', '/home/user'), '~/tmp/x');
@@ -174,11 +178,12 @@ check('a keep with no group decision', keepVolume.command('once'),
     [['keep', volume.id], 'Harava keeps myapp-cache.']);
 
 const pending = fixture('pending.json');
-const list = removalList({...pending, created: local(2026, 11, 26, 11, 42)}, now);
-check('the removal list has its sum and its scan', [list.summary, list.detail],
-    ['2 items, 18 GB', 'The list is from the scan at 11:42. These items are not removed yet.']);
+const list = removalList({...pending, created: local(2026, 11, 26, 11, 42)}, new Set(), now);
+check('the removal list has its selection and its scan', [list.summary, list.detail],
+    ['Selected: 2 items, 18 GB', 'Scanned at 11:42']);
 check('a list with an ID has an approval', list.canApprove, true);
-check('a list with no ID has no approval', removalList({...pending, plan_id: undefined}, now).canApprove, false);
+check('a list with no ID has no approval', removalList({...pending, plan_id: undefined}, new Set(), now).canApprove,
+    false);
 
 // The question before the removal of the list.
 const listed = (id, bytes, itemClass, reason, reasonText) =>
@@ -223,41 +228,133 @@ const thrown = run => {
 };
 
 const statusOf = mode => ({...base, mode});
-const ask = (mode, timer) => removalQuestion(four, {status: statusOf(mode), timer, now});
+const ALL = new Set();
+const DANGLING_KEY = JSON.stringify(['container_image', 'dangling_image']);
+const TEMPORARY_KEY = JSON.stringify(['temporary', 'temp_name']);
+const PULLABLE_KEY = JSON.stringify(['container_image', 'pullable_image']);
+const CARGO_KEY = JSON.stringify(['build_output', 'cargo_target']);
+const summary = chosen => [chosen.sections.map(section => section.key), chosen.notSelected.map(section => section.key),
+    chosen.count, chosen.bytes, chosen.all];
+
+// The selection of the sections of the page (decisions 2.1 and 2.4).
+check('all sections are selected with an empty set', summary(selection(four, ALL)),
+    [[DANGLING_KEY, TEMPORARY_KEY, PULLABLE_KEY, CARGO_KEY], [], 5, 15000000000, true]);
+check('a section in the set is not selected', summary(selection(four, new Set([CARGO_KEY, TEMPORARY_KEY]))),
+    [[DANGLING_KEY, PULLABLE_KEY], [TEMPORARY_KEY, CARGO_KEY], 3, 9000000000, false]);
+check('no section is selected', summary(selection(four, new Set([DANGLING_KEY, TEMPORARY_KEY, PULLABLE_KEY,
+    CARGO_KEY]))), [[], [DANGLING_KEY, TEMPORARY_KEY, PULLABLE_KEY, CARGO_KEY], 0, 0, false]);
+const GONE_KEY = JSON.stringify(['worktree', 'merged_pull_request']);
+check('the key of a section that is gone does not count: all sections are selected',
+    summary(selection(four, new Set([GONE_KEY]))),
+    [[DANGLING_KEY, TEMPORARY_KEY, PULLABLE_KEY, CARGO_KEY], [], 5, 15000000000, true]);
+check('a selected section has its entries', selection(four, ALL).sections[0].entries.map(entry => entry.id),
+    ['b', 'c']);
+
+// A new list and the sections that are not selected (decision 2.2).
+const OLD = [DANGLING_KEY, TEMPORARY_KEY];
+const NEW = [DANGLING_KEY, TEMPORARY_KEY, CARGO_KEY];
+check('with an empty set, a new section is selected', [...newUnselected(ALL, OLD, NEW)], []);
+check('with a section that is not selected, a new section is not selected too',
+    [...newUnselected(new Set([TEMPORARY_KEY]), OLD, NEW)], [TEMPORARY_KEY, CARGO_KEY]);
+check('a section that is in the old and in the new list keeps its state',
+    [...newUnselected(new Set([TEMPORARY_KEY]), OLD, OLD)], [TEMPORARY_KEY]);
+check('the key of a section that is gone stays in the set', [...newUnselected(new Set([TEMPORARY_KEY]), OLD,
+    [DANGLING_KEY])], [TEMPORARY_KEY]);
+check('a cleared section that leaves the list and comes back later is not selected',
+    [...newUnselected(newUnselected(new Set([TEMPORARY_KEY]), OLD, [DANGLING_KEY]), [DANGLING_KEY], OLD)],
+    [TEMPORARY_KEY]);
+check('only the keys of the old list make a selection partial',
+    [...newUnselected(new Set([GONE_KEY]), OLD, NEW)], [GONE_KEY]);
+check('the first list: all sections are selected', [...newUnselected(ALL, [], NEW)], []);
+check('the set of the page does not change', (() => {
+    const unselected = new Set([TEMPORARY_KEY]);
+    newUnselected(unselected, OLD, NEW);
+    return [...unselected];
+})(), [TEMPORARY_KEY]);
+
+// The summary of the page header (decision 1.7).
+const pageText = unselected => {
+    const page = removalList(four, unselected, now);
+    return [page.summary, page.detail];
+};
+check('the summary with all sections selected', pageText(ALL), ['Selected: 5 items, 15 GB', 'Scanned at 11:42']);
+check('the summary with a part of the sections', pageText(new Set([CARGO_KEY, TEMPORARY_KEY])),
+    ['Selected: 3 items, 9.0 GB', 'Total 5 items, 15 GB. Scanned at 11:42']);
+check('the summary with no selection', pageText(new Set(OLD.concat([PULLABLE_KEY, CARGO_KEY]))),
+    ['Selected: 0 items, 0 B', 'Total 5 items, 15 GB. Scanned at 11:42']);
+check('the summary of a scan of an earlier day', removalList({...four, created: local(2026, 11, 25, 13, 42)},
+    ALL, now).detail, 'Scanned at 25 Nov 13:42');
+check('the summary of a list with no ID has no selection',
+    [removalList({...four, plan_id: undefined}, new Set([CARGO_KEY]), now)].map(page =>
+        [page.summary, page.detail, page.canApprove, page.selection]), [['5 items, 15 GB',
+        'Scanned at 11:42. The list has no plan ID, thus the window cannot approve it. Update Harava.', false,
+        null]]);
+check('the page has the selection', summary(removalList(four, new Set([CARGO_KEY]), now).selection),
+    summary(selection(four, new Set([CARGO_KEY]))));
+
+// The message when a read gives the list of a new scan (decision 2.5).
+const later = {...four, created: local(2026, 11, 26, 13, 5)};
+check('a new scan replaced the list', newScanMessage(four, later, now), 'A new scan at 13:05 replaced the list.');
+check('the same scan gives no message', newScanMessage(four, {...four, plan_id: 'other'}, now), null);
+check('the first list gives no message', newScanMessage(null, four, now), null);
+check('an empty list gives no message',
+    newScanMessage(four, {...four, plan_id: null, created: null, count: 0, entries: []}, now), null);
+check('a list after an empty list gives no message',
+    newScanMessage({...four, plan_id: null, created: null, count: 0, entries: []}, later, now), null);
+
+// The question of the red button (decision 3.3).
+const ask = (mode, timer, unselected = ALL) =>
+    removalQuestion(four, selection(four, unselected), {status: statusOf(mode), timer, now});
 const removeList = ask('dry-run', 'off');
-check('the question of the list', [removeList.title, removeList.detail, removeList.canTurnOn],
-    ['Remove 5 items, 15 GB?', 'The list is from the scan at 11:42.', true]);
+check('the question of the list', [removeList.title, removeList.detail, removeList.canTurnOn, removeList.all],
+    ['Remove 5 items, 15 GB?', 'Scanned at 11:42', true, true]);
+check('the question has the selected sections as text rows', removeList.sections.map(section =>
+    [section.title, section.count, section.bytes]), [
+    ['Dangling image · container image', 2, 7000000000],
+    ['Name of a temporary-file program', 1, 5000000000],
+    ['Unused image that can be pulled again · container image', 1, 2000000000],
+    ['Cargo build output', 1, 1000000000],
+]);
+check('with all sections, no line tells the sections that are not selected', removeList.notSelected, null);
+check('the button of the question', removeList.button, 'Remove 5 items, 15 GB');
 check('the question tells what happens next', removeList.next(false), [
     'Harava examines each item again and skips an item that changed.',
     'The removal is final. There is no trash.',
     'Suggestions and unselected items stay.',
     'Automatic removal stays off.',
 ]);
-check('the button for all groups', removeList.button(removeList.groups), 'Remove 5 items, 15 GB');
-check('all groups: the plan with no --only', removeList.command(removeList.groups, false),
+check('all sections: the plan with no --only', removeList.command(false),
     ['approve', '--plan', four.plan_id, '--json']);
-const [dangling, temporaryNames] = removeList.groups;
-check('the button for two groups', removeList.button([dangling, temporaryNames]), 'Remove 3 items, 12 GB');
-check('some groups: --only for each item', removeList.command([dangling, temporaryNames], false),
+const someSections = ask('dry-run', 'off', new Set([PULLABLE_KEY, CARGO_KEY]));
+check('a part of the sections', [someSections.title, someSections.button, someSections.all,
+    someSections.sections.map(section => section.title), someSections.notSelected], [
+    'Remove 3 items, 12 GB?', 'Remove 3 items, 12 GB', false,
+    ['Dangling image · container image', 'Name of a temporary-file program'],
+    'Not selected: 2 groups, 2 items, 3.0 GB. They stay in the list.',
+]);
+check('a part of the sections: --only for each item of the selected sections', someSections.command(false),
     ['approve', '--plan', four.plan_id, '--only', 'b', '--only', 'c', '--only', 'a', '--json']);
-check('the button for one item', removeList.button([temporaryNames]), 'Remove 1 item, 5.0 GB');
-check('the button for no group', removeList.button([]), 'Remove 0 items, 0 B');
-check('no group has no command, because a command with no --only removes all',
-    thrown(() => removeList.command([], false)), 'No group is selected.');
+check('one section is not selected', ask('dry-run', 'off', new Set([CARGO_KEY])).notSelected,
+    'Not selected: 1 group, 1 item, 1.0 GB. They stay in the list.');
+check('one item', ask('dry-run', 'off', new Set([DANGLING_KEY, PULLABLE_KEY, CARGO_KEY])).button,
+    'Remove 1 item, 5.0 GB');
+check('a key of a section that is gone: all sections and no --only',
+    ask('dry-run', 'off', new Set([GONE_KEY])).command(false), ['approve', '--plan', four.plan_id, '--json']);
+check('no selected section has no question, because a command with no --only removes all',
+    ask('dry-run', 'off', new Set([DANGLING_KEY, TEMPORARY_KEY, PULLABLE_KEY, CARGO_KEY])), null);
 
 // The check box "Turn on automatic removal".
 check('in mode apply, the question cannot turn on automatic removal', ask('apply', 'on').canTurnOn, false);
-check('all groups and the box on: --apply and no --only', removeList.command(removeList.groups, true),
+check('all sections and the box on: --apply and no --only', removeList.command(true),
     ['approve', '--plan', four.plan_id, '--apply', '--json']);
-const ONLY_ALL = 'Automatic removal turns on only with all groups.';
-check('some groups and the box on is an error', thrown(() => removeList.command([dangling], true)), ONLY_ALL);
-check('no group and the box on is an error', thrown(() => removeList.command([], true)), 'No group is selected.');
-check('in mode apply, the box on is an error',
-    thrown(() => ask('apply', 'on').command(removeList.groups, true)), 'The mode is apply already.');
-for (const selected of [removeList.groups, [dangling], [temporaryNames, dangling]]) {
-    check(`the box off never gives --apply: ${selected.length} groups`,
-        removeList.command(selected, false).includes('--apply'), false);
-}
+check('the hint of the box', removeList.turnOnHint, 'Select all groups on the page to turn on automatic removal.');
+check('a part of the sections and the box on is an error', thrown(() => someSections.command(true)),
+    'Automatic removal turns on only with all groups.');
+check('in mode apply, the box on is an error', thrown(() => ask('apply', 'on').command(true)),
+    'The mode is apply already.');
+for (const question of [removeList, someSections])
+    check(`the box off never gives --apply: ${question.sections.length} sections`,
+        question.command(false).includes('--apply'), false);
 for (const [timer, text] of [
     ['on', 'Automatic removal turns on: the timer makes its own list and removes it with no question.'],
     ['off', 'The mode changes to apply. Harava removes nothing automatically until the timer runs.'],
@@ -269,11 +366,11 @@ for (const [timer, text] of [
     check(`the box changes only line 4, timer ${timer}`, question.next(true).slice(0, 3),
         question.next(false).slice(0, 3));
 }
-check('the title does not change with the box', ask('dry-run', 'on').title, 'Remove 5 items, 15 GB?');
 
-check('a list with no ID has no question',
-    removalQuestion({...four, plan_id: undefined}, {status: base, timer: 'off', now}), null);
-check('an empty list has no question', removalQuestion({...four, plan_id: null, count: 0, entries: []},
+check('a list with no ID has no question', removalQuestion({...four, plan_id: undefined},
+    selection(four, ALL), {status: base, timer: 'off', now}), null);
+const empty = {...four, plan_id: null, count: 0, entries: []};
+check('an empty list has no question', removalQuestion(empty, selection(empty, ALL),
     {status: base, timer: 'off', now}), null);
 
 const automatic = (mode, timer, pause = {}) => automaticText({...statusOf(mode), ...pause}, timer, false, now);
@@ -435,15 +532,14 @@ const sectionList = planOf([
     listed('c', 3000000000, 'container_image', 'dangling_image', 'dangling image'),
     listed('e', 1000000000, 'build_output', 'cargo_target', 'Cargo build output'),
 ]);
-const TEMPORARY_KEY = JSON.stringify(['temporary', 'temp_name']);
-const DANGLING_KEY = JSON.stringify(['container_image', 'dangling_image']);
-const CARGO_KEY = JSON.stringify(['build_output', 'cargo_target']);
 const sectionShape = rows => rows.map(row => row.section ? `section ${row.section.key}` : shape([row])[0]);
 check('closed sections: one header row for each class and reason, the largest first',
     listSections(sectionList, closed, closed), [
-        {section: {key: DANGLING_KEY, title: 'Dangling image · container image', count: 2, bytes: 7000000000}},
-        {section: {key: TEMPORARY_KEY, title: 'Name of a temporary-file program', count: 11, bytes: 5000200045}},
-        {section: {key: CARGO_KEY, title: 'Cargo build output', count: 1, bytes: 1000000000}},
+        {section: {key: DANGLING_KEY, title: 'Dangling image · container image', count: 2, bytes: 7000000000},
+            canApprove: true},
+        {section: {key: TEMPORARY_KEY, title: 'Name of a temporary-file program', count: 11, bytes: 5000200045},
+            canApprove: true},
+        {section: {key: CARGO_KEY, title: 'Cargo build output', count: 1, bytes: 1000000000}, canApprove: true},
     ]);
 check('the keys of the sections are the keys of the groups of the question',
     listSections(sectionList, closed, closed).map(row => row.section.key),
@@ -466,8 +562,21 @@ check('an open directory group of a closed section gives no rows',
 check('the key of an open section that is gone changes nothing',
     sectionShape(listSections(sectionList, new Set([JSON.stringify(['worktree', 'merged_pull_request'])]), closed))
         .length, 3);
-check('the rows of a section of a list with no ID have no approval',
-    listSections({...sectionList, plan_id: undefined}, new Set([CARGO_KEY]), closed).at(-1).canApprove, false);
+check('the header and the rows of a section of a list with no ID have no approval',
+    listSections({...sectionList, plan_id: undefined}, new Set([CARGO_KEY]), closed).slice(-2)
+        .map(row => row.canApprove), [false, false]);
+
+// The identity of a row: the same for the row of the same section, group
+// or entry also when its data changes, for example the count of a section.
+const allOpen = new Set([DANGLING_KEY, TEMPORARY_KEY, CARGO_KEY]);
+const identities = rows => rows.map(listRowKey);
+const sectionRows = listSections(sectionList, allOpen, closed);
+check('each row of the page has its own identity', new Set(identities(sectionRows)).size, sectionRows.length);
+const smallerC = listSections(planOf(sectionList.entries.map(entry => entry.id === 'c'
+    ? {...entry, bytes: 2500000000} : entry)), allOpen, closed);
+check('a section and an entry keep their identity when their size changes',
+    [identities(smallerC), smallerC.map(row => JSON.stringify(row)).filter((key, i) =>
+        key !== JSON.stringify(sectionRows[i])).length], [identities(sectionRows), 2]);
 
 // The removal of a group row.
 const groupRow = rowsOf([...many(12, 'g'), small('top', {bytes: 5e9})])

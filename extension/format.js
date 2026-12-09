@@ -111,7 +111,7 @@ export function formatAgo(time, now) {
 
 export function formatDay(time) {
     const date = new Date(time);
-    return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
+    return `${date.getDate()} ${MONTHS[date.getMonth()]}`;
 }
 
 function startOfDay(date) {
@@ -120,7 +120,8 @@ function startOfDay(date) {
     return start;
 }
 
-// "14:05" for a time today, else "Nov 28 14:05". Local time.
+// "14:05" for a time today, else "28 Nov 14:05": the month name stands
+// between the numbers of the day and of the clock. Local time.
 export function formatClock(time, now) {
     const date = new Date(time);
     const hours = String(date.getHours()).padStart(2, '0');

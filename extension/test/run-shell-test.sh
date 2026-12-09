@@ -210,7 +210,7 @@ if [[ -z $only ]]; then
 
   echo "== window check"
   env -i "${sandbox_env[@]}" DBUS_SESSION_BUS_ADDRESS="$bus" HARAVA_FAKE_STATE="$sandbox/fake-window" \
-    timeout 180 /usr/bin/gjs -m "$here/window-check.js" "$extensions/$uuid" \
+    timeout 240 /usr/bin/gjs -m "$here/window-check.js" "$extensions/$uuid" \
     > "$sandbox/window.log" 2>&1 || failed=1
   grep -E '^(ok|FAIL|     |window check)' "$sandbox/window.log" || true
 
