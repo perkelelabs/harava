@@ -196,9 +196,12 @@ export function recentTag(dryRun) {
 // One line of "Recent activity".
 export function recentRow(entry, now) {
     const item = staticItem('harava-recent');
+    // A long name is cut in the middle, so that the tag of an image shows.
+    const name = label(historyName(entry, HOME), 'harava-recent-name', {x_expand: true});
+    name.clutter_text.ellipsize = Pango.EllipsizeMode.MIDDLE;
     item.add_child(hbox('harava-row-line', [
         recentIcon(entry.dry_run, 'popup-menu-icon harava-recent-icon'),
-        label(historyName(entry, HOME), 'harava-recent-name', {x_expand: true}),
+        name,
         label(formatBytes(entry.bytes), 'harava-row-size harava-recent-size'),
         label(formatAgo(entry.time, now), 'harava-recent-time'),
     ]));

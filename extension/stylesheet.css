@@ -140,9 +140,10 @@
   font-weight: bold;
 }
 
-/* A long name ends with "…", so that the menu stays narrow. */
+/* The usual image name shows complete. A longer name is cut, so that the
+   menu stays narrow. */
 .harava-recent-name {
-  max-width: 200px;
+  max-width: 17em;
 }
 
 /* The sizes and the times are columns, also when their texts differ in length. */

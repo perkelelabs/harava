@@ -6,6 +6,7 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
@@ -592,16 +593,24 @@ const TESTS = [
         await waitFor('the end of the scan', () => isShown(box, isLabel('Scan now')), 6000);
     }],
 
-    ['a long name of a recent row ends with an ellipsis, and the menu stays narrow', async driver => {
-        const box = await openMenu(driver);
-        const long = `ghcr.io/team/${'lint'.repeat(20)}@sha256:${'0'.repeat(64)}`;
-        await showStatus({recent: [{...ind()._status.recent[0], path: null, name: long}]});
-        const name = find(box, 'the recent name', actor => actor.has_style_class_name?.('harava-recent-name'));
-        expect('the name is shown', name.text, `ghcr.io/team/${'lint'.repeat(20)}@sha256:00000000`);
-        expectTrue('the name ends with an ellipsis', name.clutter_text.get_layout().is_ellipsized());
-        expectTrue(`the menu stays narrow: it is ${box.width} px wide`, box.width < 480);
-        await shot(driver, 'menu-long-recent-name', ind().menu.actor);
-    }],
+    ['a usual image name of a recent row shows complete, a long name is cut in the middle, and the menu stays narrow',
+        async driver => {
+            const box = await openMenu(driver);
+            const usual = 'docker.io/curlimages/curl:8.11.1';
+            const long = 'docker.io/kyuz0/amd-strix-halo-toolboxes:rocm-10.0';
+            const digest = `ghcr.io/team/${'lint'.repeat(20)}@sha256:`;
+            await showStatus({recent: [usual, long, `${digest}${'0'.repeat(64)}`]
+                .map(name => ({...ind()._status.recent[0], path: null, name}))});
+            const names = [...descendants(box)].filter(actor =>
+                actor.is_mapped() && actor.has_style_class_name?.('harava-recent-name'));
+            expect('the names', names.map(name => name.text), [usual, long, `${digest}00000000`]);
+            expect('the cut names', names.map(name => name.clutter_text.get_layout().is_ellipsized()),
+                [false, true, true]);
+            expect('a cut is in the middle', names.map(name => name.clutter_text.ellipsize),
+                names.map(() => Pango.EllipsizeMode.MIDDLE));
+            expectTrue(`the menu stays narrow: it is ${box.width} px wide`, box.width < 480);
+            await shot(driver, 'menu-recent-names', ind().menu.actor);
+        }],
 
     ['Change sets the free space target', async driver => {
         const box = await openMenu(driver);
