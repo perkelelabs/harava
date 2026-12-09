@@ -1875,7 +1875,15 @@ async function runChecks(app) {
     expect('the usage shows', rowNames(root), ['Podman volumes', 'Podman images', '/home/user/.cache',
         '/home/user/.cache/example-tool']);
     expect('podman has no buttons', buttons(row(root, 'Podman volumes')).length, 0);
-    click(row(root, '/home/user/.cache'), 'Add as path…');
+    const usageSizeEnd = name => {
+        const size = [...widgets(row(root, name))]
+            .find(widget => widget instanceof Gtk.Label && widget.has_css_class('harava-size'));
+        const [, bounds] = size.compute_bounds(root);
+        return Math.round(bounds.origin.x + bounds.size.width);
+    };
+    expect('the size of a podman row is in the size column of the directory rows',
+        usageSizeEnd('Podman volumes'), usageSizeEnd('/home/user/.cache'));
+    click(row(root, '/home/user/.cache'), 'Add…');
     await waitForDialog();
     expect('a new path asks', question().title, 'Add /home/user/.cache as a cleaning path?');
     await answer('Add');

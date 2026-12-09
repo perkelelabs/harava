@@ -201,10 +201,19 @@ export function usageRow(entry, on) {
     if (!isDirectory) {
         texts.push(label('Only podman removes these. See the suggestions.', ['caption', 'dim-label']));
     }
-    return listRow(texts, formatBytes(entry.bytes), [buttonColumns([
-        isDirectory ? rowButton('Open', () => on.open(entry), [], 'Add as path…') : null,
-        isDirectory ? rowButton('Add as path…', () => on.addRoot(entry), [], 'Add as path…') : null,
-    ])], sizeBand(entry.bytes));
+    const columns = isDirectory
+        ? buttonColumns([
+            usageButton('Open', () => on.open(entry)),
+            usageButton('Add…', () => on.addRoot(entry), 'Add as a cleaning path'),
+        ])
+        : emptyColumns(['Open', 'Add…'].map(text => usageButton(text, () => {})));
+    return listRow(texts, formatBytes(entry.bytes), [columns], sizeBand(entry.bytes));
+}
+
+function usageButton(text, onClick, tooltip = null) {
+    const widget = rowButton(text, onClick, [], 'Open');
+    widget.tooltip_text = tooltip;
+    return widget;
 }
 
 function planTexts(entry) {
@@ -271,16 +280,14 @@ function openButton(content, isOpen, onClick) {
     return {button, refresh};
 }
 
-// Columns as wide as the buttons of a list row, with nothing that a person
-// sees, clicks or reaches with the keyboard. They put the size of a section
-// header in the size column of its rows. The role PRESENTATION hides the
-// buttons from a screen reader: GTK 4.14 ignores the state HIDDEN there.
-function emptyColumns() {
-    return buttonColumns(['Remove…', 'Keep', 'Open', 'Rule…'].map(text => {
-        const widget = planButton(text, () => {});
+// Columns as wide as `buttons`, with nothing that a person sees, clicks or
+// reaches with the keyboard. They put the size of a row with no buttons in
+// the size column of the other rows. The role PRESENTATION hides the buttons
+// from a screen reader: GTK 4.14 ignores the state HIDDEN there.
+function emptyColumns(buttons) {
+    for (const widget of buttons)
         widget.set({opacity: 0, can_target: false, focusable: false});
-        return widget;
-    }), {accessible_role: Gtk.AccessibleRole.PRESENTATION});
+    return buttonColumns(buttons, {accessible_role: Gtk.AccessibleRole.PRESENTATION});
 }
 
 // The check box that selects a section, with no label: the title is its
@@ -321,7 +328,8 @@ function planSectionRow({section, canApprove}, on) {
         valign: Gtk.Align.BASELINE_CENTER,
     });
     const widget = hbox(12, [hbox(0, [checkColumn, button], {hexpand: true}), count,
-        sizeLabel(formatBytes(section.bytes), sizeBand(section.bytes)), emptyColumns()], {
+        sizeLabel(formatBytes(section.bytes), sizeBand(section.bytes)),
+        emptyColumns(['Remove…', 'Keep', 'Open', 'Rule…'].map(text => planButton(text, () => {})))], {
         css_classes: ['harava-section'],
         margin_top: 8,
         margin_bottom: 8,
