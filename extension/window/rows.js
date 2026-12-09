@@ -7,7 +7,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import {classLabel, details, formatAgeDays, formatBytes, sizeBand, tildePath} from '../format.js';
-import {GROUP_MAX_BYTES, isImage, mergeRows} from './decide.js';
+import {GROUP_MAX_BYTES, groupName, isImage, mergeRows} from './decide.js';
 
 const HOME = GLib.get_home_dir();
 // The hints of the members that a group row shows, at most.
@@ -48,15 +48,19 @@ export function hbox(spacing, children, params = {}) {
 }
 
 // A button of a list row. It is not sensitive while its handler runs, so
-// that a second click does not give the same command again.
-function rowButton(text, onClick, cssClasses = []) {
+// that a second click does not give the same command again. The style
+// harava-row-button makes it lower and narrower than a usual button, so that
+// the texts of the row get the space. `widthChars` is the smallest width of
+// its text, so that a column has the same width in each row.
+function rowButton(text, onClick, cssClasses = [], widthChars = 10) {
     const widget = new Gtk.Button({
         child: new Gtk.Label({
             label: text,
             css_classes: cssClasses,
-            width_chars: 10,
+            width_chars: widthChars,
             valign: Gtk.Align.BASELINE_CENTER,
         }),
+        css_classes: ['harava-row-button'],
         valign: Gtk.Align.BASELINE_CENTER,
     });
     widget.connect('clicked', async () => {
@@ -196,12 +200,21 @@ export function plainPlanRow(entry) {
 }
 
 // A row of the removal list (listRows): an entry, or a group of small
-// entries with an arrow that shows its members. `on` has: remove, open, rule,
-// keepImage, removeGroup, openGroup, ruleGroup, toggle. A list with no plan
-// ID has no removal. An image has no path, thus "Keep…" is at the place of
+// entries with an arrow that shows its members. `on` has: remove, keep, open,
+// rule, keepImage, removeGroup, keepGroup, openGroup, ruleGroup, toggle. A
+// list with no plan ID has no removal and no "Keep": it comes from an older
+// harava, which keeps only suggestions. An image has "Keep…" at the place of
+// "Keep": it keeps the image with a rule. An entry with no path has no
 // "Open".
 export function planRow(row, on) {
     return row.group ? planGroupRow(row, on) : planEntryRow(row, on);
+}
+
+// The longest text of the buttons of the removal list is "Remove…".
+const PLAN_BUTTON_CHARS = 8;
+
+function planButton(text, onClick, cssClasses = []) {
+    return rowButton(text, onClick, cssClasses, PLAN_BUTTON_CHARS);
 }
 
 // The start padding of a flat button in Adwaita.
@@ -212,10 +225,11 @@ const ARROW_WIDTH = 16 + 6;
 // A member of an open group starts under the title of the group.
 function planEntryRow({entry, canApprove, member}, on) {
     const widget = listRow(planTexts(entry), formatBytes(entry.bytes), [buttonColumns([
-        canApprove ? rowButton('Remove…', () => on.remove(entry), ['error']) : null,
-        entry.path !== null ? rowButton('Open', () => on.open(entry))
-            : isImage(entry) ? rowButton('Keep…', () => on.keepImage(entry)) : null,
-        rowButton('Rule…', () => on.rule(entry)),
+        canApprove ? planButton('Remove…', () => on.remove(entry), ['error']) : null,
+        isImage(entry) ? planButton('Keep…', () => on.keepImage(entry))
+            : canApprove ? planButton('Keep', () => on.keep(entry)) : null,
+        entry.path !== null ? planButton('Open', () => on.open(entry)) : null,
+        planButton('Rule…', () => on.rule(entry)),
     ])], sizeBand(entry.bytes));
     if (member)
         widget.margin_start += ARROW_WIDTH;
@@ -223,7 +237,8 @@ function planEntryRow({entry, canApprove, member}, on) {
 }
 
 // The arrow and the texts of a group row are one button, so that a click on
-// the title opens the group too.
+// the title opens the group too. The second line wraps in a narrow window,
+// so that it is complete.
 function planGroupRow({group, canApprove, open}, on) {
     const [first] = group.entries;
     const arrow = new Gtk.Image({
@@ -231,10 +246,13 @@ function planGroupRow({group, canApprove, open}, on) {
         valign: Gtk.Align.BASELINE_CENTER,
     });
     const texts = textColumn([
-        label(`${group.count} items in ${tildePath(group.directory, HOME)}`, ['heading'],
-            {ellipsize: Pango.EllipsizeMode.MIDDLE}),
+        label(groupName(group, HOME), ['heading'], {ellipsize: Pango.EllipsizeMode.MIDDLE}),
+        // A no-break space keeps "100 MB" on one line.
         label(details(classLabel(first.class), first.reason_text,
-            `each smaller than ${formatBytes(GROUP_MAX_BYTES)}`), ['caption', 'dim-label']),
+            `each smaller than ${formatBytes(GROUP_MAX_BYTES).replace(' ', '\u00a0')}`), ['caption', 'dim-label'], {
+            ellipsize: Pango.EllipsizeMode.NONE,
+            wrap: true,
+        }),
     ]);
     const header = new Gtk.Button({
         child: hbox(6, [arrow, texts], {valign: Gtk.Align.BASELINE_CENTER}),
@@ -245,9 +263,10 @@ function planGroupRow({group, canApprove, open}, on) {
     });
     header.connect('clicked', () => on.toggle(group));
     const widget = rowBox(header, formatBytes(group.bytes), [buttonColumns([
-        canApprove ? rowButton('Remove…', () => on.removeGroup(group), ['error']) : null,
-        rowButton('Open', () => on.openGroup(group)),
-        rowButton('Rule…', () => on.ruleGroup(group)),
+        canApprove ? planButton('Remove…', () => on.removeGroup(group), ['error']) : null,
+        canApprove ? planButton('Keep', () => on.keepGroup(group)) : null,
+        planButton('Open', () => on.openGroup(group)),
+        planButton('Rule…', () => on.ruleGroup(group)),
     ])], sizeBand(group.bytes));
     // The arrow starts where the texts of the other rows start.
     widget.margin_start -= BUTTON_PADDING;
@@ -285,6 +304,8 @@ export class RowList {
         factory.connect('bind', (_factory, listItem) => {
             listItem.set({activatable: false, focusable: false, selectable: false});
             listItem.child = buildRow(listItem.item.data);
+            // focus() finds the widget of a row from its item.
+            listItem.child.rowItem = listItem.item;
         });
         this._view = new Gtk.ListView({
             model: new Gtk.NoSelection({model: this._store}),
@@ -300,6 +321,31 @@ export class RowList {
 
     get length() {
         return this._store.get_n_items();
+    }
+
+    // The position of the first row whose data `predicate` accepts, or -1.
+    find(predicate) {
+        for (let i = 0; i < this.length; i++) {
+            if (predicate(this._store.get_item(i).data))
+                return i;
+        }
+        return -1;
+    }
+
+    // Gives the keyboard focus to the first button of the row at
+    // `position`, or of the last row. A row that is not on the screen has
+    // no widget, and nothing changes.
+    focus(position) {
+        if (position < 0 || this.length === 0)
+            return;
+        const item = this._store.get_item(Math.min(position, this.length - 1));
+        for (let child = this._view.get_first_child(); child; child = child.get_next_sibling()) {
+            const widget = child.get_first_child();
+            if (widget?.rowItem === item) {
+                widget.child_focus(Gtk.DirectionType.TAB_FORWARD);
+                return;
+            }
+        }
     }
 
     // Changes only the rows that are different, so that the list does not

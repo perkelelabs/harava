@@ -336,12 +336,52 @@ const NO_SETTING = {
         'Change the policy on the page Paths of the settings.',
 };
 
+// The name of a group row, for example "1567 items in ~/tmp".
+export function groupName(group, home) {
+    return `${group.count} items in ${tildePath(group.directory, home)}`;
+}
+
+// The message after "Keep" of a row of the removal list. It stays until a
+// person closes it.
+function keptMessage(place, it) {
+    return `Harava keeps ${place}. The removal list does not show ${it}. You can cancel the decision on ` +
+        `the page Exceptions of the settings. Then the next scan lists ${it} again.`;
+}
+
+// "Keep" of an entry of the removal list asks nothing. harava takes the
+// entry out of the list.
+export function keepEntry(entry, home) {
+    return {
+        args: ['keep', entry.id],
+        message: keptMessage(entry.path ? tildePath(entry.path, home) : entry.name, 'it'),
+    };
+}
+
+// "Keep" of a group row: one group decision for exactly the members that
+// the row showed. harava refuses the command when a member is not in the
+// list now. A new item in the directory is not kept.
+export function keepGroupQuestion(group, home) {
+    const name = groupName(group, home);
+    return {
+        question: {
+            title: `Keep ${name}?`,
+            body: 'Harava does not remove these items and does not list them. The page Exceptions of the ' +
+                'settings shows them as one decision, and "Cancel" there lists them again at the next scan. ' +
+                `New items in ${tildePath(group.directory, home)} are not kept.`,
+            rows: [],
+            choices: [{label: `Keep these ${group.count}`, value: 'keep', destructive: false}],
+        },
+        args: ['keep', '--group', name, ...group.entries.map(entry => entry.id)],
+        message: keptMessage(name, 'them'),
+    };
+}
+
 // The entry of the rule question of a group row: its members have the same
 // directory, class, reason and setting.
 export function groupRuleEntry(group, home) {
     const [first] = group.entries;
     return {
-        name: `${group.count} items in ${tildePath(group.directory, home)}`,
+        name: groupName(group, home),
         path: null,
         reason: first.reason,
         reason_text: first.reason_text,

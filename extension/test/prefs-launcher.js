@@ -257,6 +257,17 @@ async function runChecks(window) {
     expect('Cancel of a keep decision reads the config again', changeThenReads(),
         ['unkeep a1b2c3d4e5f60718', 'config get', 'rule list --json']);
 
+    const keeps = find(page(window, 'exceptions'), 'the group Keep decisions',
+        w => w instanceof Adw.PreferencesGroup && w.title === 'Keep decisions');
+    expect('a group decision is one row with the count of its members',
+        [[...widgets(keeps)].filter(w => w instanceof Adw.ActionRow).map(w => w.title),
+            row(keeps, '12 items in ~/tmp').subtitle],
+        [['example-dataset', 'example-volume', '12 items in ~/tmp'], '/home/user/tmp · a group of 12 items · always']);
+    clearCalls();
+    rowButton(keeps, '12 items in ~/tmp', 'Cancel').emit('clicked');
+    await waitForCall('unkeep c3d4e5f607182930', true);
+    expect('Cancel of a group decision runs unkeep with its ID', calls()[0], 'unkeep c3d4e5f607182930');
+
     clearCalls();
     rowButton(page(window, 'exceptions'), 'Keep unknown items: work files', 'Cancel').emit('clicked');
     await waitForCall('rule cancel 7e6d5c4b3a291807', true);

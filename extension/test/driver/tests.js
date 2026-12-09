@@ -66,7 +66,7 @@ function actions() {
 }
 
 function resetFake(scenario) {
-    for (const name of ['plan_id', 'busy', 'config.json', 'output.log'])
+    for (const name of ['plan_id', 'pending.json', 'busy', 'config.json', 'output.log'])
         GLib.unlink(`${FAKE}/${name}`);
     writeFile(`${FAKE}/scenario`, scenario);
 }

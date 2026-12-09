@@ -11,8 +11,8 @@ import {
 } from '../format.js';
 import {
     GROUP_MAX_BYTES, GROUP_MIN_COUNT, approveGroup, approveOne, automaticText, decide, groupRuleEntry, historyRows,
-    itemIds, keepImageCommand, keepImageQuestion, listRows, mergeRows, notRemovedRows, removalGroups, removalList,
-    removalQuestion, removalResult, ruleCommand, ruleQuestion,
+    itemIds, keepEntry, keepGroupQuestion, keepImageCommand, keepImageQuestion, listRows, mergeRows, notRemovedRows,
+    removalGroups, removalList, removalQuestion, removalResult, ruleCommand, ruleQuestion,
 } from '../window/decide.js';
 
 let failures = 0;
@@ -448,6 +448,29 @@ check('a plan with no ID is refused', refusedGroup(groupRow, {...groupPlan, plan
 check('no plan is refused', refusedGroup(groupRow, {...groupPlan, plan_id: null, entries: []}), GROUP_CHANGED);
 check('a group with no members never gives a command with no --only',
     refusedGroup({...groupRow, entries: [], count: 0}, groupPlan), GROUP_CHANGED);
+
+// "Keep" of a row of the removal list.
+const KEPT_ITEM = 'Harava keeps ~/tmp/tmpk2j4h1x9. The removal list does not show it. You can cancel the ' +
+    'decision on the page Exceptions of the settings. Then the next scan lists it again.';
+check('Keep of an entry asks nothing and keeps its ID', keepEntry(temporary, '/home/user'),
+    {args: ['keep', temporary.id], message: KEPT_ITEM});
+check('Keep of an entry with no path tells its name',
+    keepEntry({...temporary, path: null, name: 'example-volume'}, '/home/user').message
+        .startsWith('Harava keeps example-volume. '), true);
+const keepGroupRow = keepGroupQuestion(groupRow, '/home/user');
+check('Keep of a directory group asks', keepGroupRow.question, {
+    title: 'Keep 12 items in ~/tmp?',
+    body: 'Harava does not remove these items and does not list them. The page Exceptions of the settings ' +
+        'shows them as one decision, and "Cancel" there lists them again at the next scan. New items in ' +
+        '~/tmp are not kept.',
+    rows: [],
+    choices: [{label: 'Keep these 12', value: 'keep', destructive: false}],
+});
+check('Keep of a directory group: one group decision for exactly the shown members', keepGroupRow.args,
+    ['keep', '--group', '12 items in ~/tmp', ...groupRow.entries.map(entry => entry.id)]);
+check('the message after Keep of a directory group', keepGroupRow.message,
+    'Harava keeps 12 items in ~/tmp. The removal list does not show them. You can cancel the decision on ' +
+    'the page Exceptions of the settings. Then the next scan lists them again.');
 
 // From a list row to the rule setting.
 const GO_SETTING = {key: 'go_cache_limit', root: null, kind: 'size', title: 'Go build cache limit'};

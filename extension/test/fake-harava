@@ -278,10 +278,13 @@ case "${1:-} ${2:-}" in
         | map(if .kind == "group" then .members[] else . end)) catch []')
       groups=$(status | jq -c 'try [.suggestions[] | select(.kind == "group") | .id] catch []')
     fi
-    # Each ID one time, in the order of the arguments.
-    found=$(jq -cn --argjson entries "$entries" --argjson items "$items" --argjson groups "$groups" '
-      reduce $ARGS.positional[] as $id ([]; if index([$id]) then . else . + [$id] end)
-      | map(. as $id | [$entries[], $items[] | select(.id == $id)] | first
+    # Each ID one time, in the order of the arguments. A long list is too
+    # long for one argument of jq, thus the lists come from files.
+    found=$(jq -cn --slurpfile entries <(echo "$entries") --slurpfile items <(echo "$items") \
+      --argjson groups "$groups" '
+      ([$items[0][], $entries[0][]] | map({key: .id, value: .}) | from_entries) as $known
+      | reduce $ARGS.positional[] as $id ([]; if index([$id]) then . else . + [$id] end)
+      | map(. as $id | $known[$id]
         // if $id | IN($groups[]) then {group: $id} else {missing: $id} end)' \
       --args "${ids[@]}")
     refused=$(jq -c 'map(select(.missing or .group)) | first // empty' <<< "$found")

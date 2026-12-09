@@ -9,7 +9,7 @@ import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-import {classLabel, details, formatDay, tildePath} from './format.js';
+import {classLabel, details, formatDay, plural, tildePath} from './format.js';
 import {isCancelled, runHarava, runHaravaConfig, runHaravaJson} from './harava.js';
 import {timerState} from './timer.js';
 
@@ -322,11 +322,14 @@ class PreferencesController {
 
         const keeps = new Adw.PreferencesGroup({
             title: 'Keep decisions',
-            description: 'Items that you keep from the menu.',
+            description: 'Items that you keep in the window. A group decision is one row for the items ' +
+                'of a group row of the removal list.',
         });
         for (const keep of rules.keeps) {
+            const members = keep.members ?? [];
             keeps.add(this._buttonRow(keep.name,
-                details(keep.path, keep.until ? `until ${formatDay(keep.until)}` : 'always'),
+                details(keep.path, members.length > 0 ? `a group of ${plural(members.length, 'item', 'items')}` : null,
+                    keep.until ? `until ${formatDay(keep.until)}` : 'always'),
                 'Cancel', () => this._command(['unkeep', keep.id])));
         }
         if (rules.keeps.length === 0)

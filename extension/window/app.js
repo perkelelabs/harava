@@ -14,8 +14,9 @@ import {details, formatAgo, formatBytes, plural, tildePath} from '../format.js';
 import {isCancelled, runHarava, runHaravaConfig, runHaravaJson} from '../harava.js';
 import {timerState} from '../timer.js';
 import {
-    approveGroup, approveOne, decide, groupRuleEntry, historyRows, itemIds, itemNames, keepImageCommand,
-    keepImageQuestion, listRows, notRemovedRows, removalList, removalQuestion, removalResult, ruleCommand, ruleQuestion,
+    approveGroup, approveOne, decide, groupRuleEntry, historyRows, itemIds, itemNames, keepEntry, keepGroupQuestion,
+    keepImageCommand, keepImageQuestion, listRows, notRemovedRows, removalList, removalQuestion, removalResult,
+    ruleCommand, ruleQuestion,
 } from './decide.js';
 import {ask, askKeepImage, askRemoval, askRule} from './dialogs.js';
 import {RowList, hbox, label, plainRow, planRow, sizeCss, suggestionRow, usageRow, vbox} from './rows.js';
@@ -270,10 +271,12 @@ export class HaravaWindow {
         let shown = null;
         const view = new ListPage(row => planRow(row, {
             remove: item => this._removeListed(item),
+            keep: item => keepRow(row => row.entry?.id === item.id, () => this._keepListed(item)),
             open: item => this._showInFileManager(item.path, true),
             rule: item => this._askRule(item),
             keepImage: item => this._keepImage(item),
             removeGroup: group => this._removeGroup(group),
+            keepGroup: group => keepRow(row => row.group?.key === group.key, () => this._keepGroup(group)),
             openGroup: group => this._showInFileManager(group.directory, false),
             ruleGroup: group => this._askRule(groupRuleEntry(group, HOME)),
             toggle: group => {
@@ -282,6 +285,17 @@ export class HaravaWindow {
                 showList(shown);
             },
         }));
+        // The button of a row is not sensitive while its command runs, thus
+        // it loses the keyboard focus, and its row can go. A question gives
+        // the focus to the first control of the window when it closes. Then
+        // the focus goes to the row at the same place, not to the top of the
+        // window.
+        const keepRow = async (isRow, keep) => {
+            const position = view.list.find(isRow);
+            await keep();
+            if (this.window.get_focus() === null || view.list.find(isRow) === -1)
+                view.list.focus(position);
+        };
         const showList = pending => {
             shown = pending;
             // plan_id is null when there is no plan.
@@ -414,6 +428,20 @@ export class HaravaWindow {
             await this._remove(async () => command(await runHaravaJson(['pending', '--json'], null)), true);
     }
 
+    // "Keep" of an entry of the removal list asks nothing. The message stays
+    // until a person closes it.
+    _keepListed(entry) {
+        const {args, message} = keepEntry(entry, HOME);
+        return this._command(args, message, true);
+    }
+
+    // "Keep" of a group row asks, because it keeps many items.
+    async _keepGroup(group) {
+        const {question, args, message} = keepGroupQuestion(group, HOME);
+        if (await ask(this.window, question) !== null)
+            await this._command(args, message, true);
+    }
+
     // "Rule…" of a row: the question shows the value of the setting in the
     // config, and "Save" changes it with harava config set.
     async _askRule(entry) {
@@ -490,10 +518,10 @@ export class HaravaWindow {
     }
 
     // A command that changes state, and the message for its end.
-    _command(args, done) {
+    _command(args, done, stays = false) {
         return this._run(async () => {
             await runHarava(args, null, this._app.terminate);
-            return {text: done, stays: false};
+            return {text: done, stays};
         });
     }
 
@@ -614,11 +642,14 @@ class HaravaApplication extends Adw.Application {
         this._removals = 0;
     }
 
-    // The round ends of a toast cut a text that has many lines.
+    // The round ends of a toast cut a text that has many lines. A button of a
+    // list row is 32 px high, 2 px less than a usual button, and has less
+    // space at the start and the end of its text.
     vfunc_startup() {
         super.vfunc_startup();
         const style = new Gtk.CssProvider();
-        style.load_from_string('toast { border-radius: 24px; }');
+        style.load_from_string('toast { border-radius: 24px; }\n' +
+            'button.harava-row-button { min-height: 24px; padding: 4px 6px; }');
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), style,
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
         this._installSizeColors();

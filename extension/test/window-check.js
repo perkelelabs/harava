@@ -589,7 +589,7 @@ async function runChecks(app) {
 
     // One entry. The plan is new when the command runs.
     expect('the buttons of a list entry', buttons(row(root, '/home/user/tmp/tmpk2j4h1x9')).map(buttonText),
-        ['Remove…', 'Open', 'Rule…']);
+        ['Remove…', 'Keep', 'Open', 'Rule…']);
     expect('a list entry shows its proof', shows(root, 'the name matches tmp followed by 8 characters'), true);
     click(row(root, '/home/user/tmp/tmpk2j4h1x9'), 'Remove…');
     await waitForDialog();
@@ -986,8 +986,20 @@ async function runChecks(app) {
     root = await open('dry-run', 'list');
     writeFake('plan_id', 'missing');
     await current().reload();
-    expect('a list with no ID has no approval', [shows(root, /thus the window cannot approve it\. Update Harava\.$/),
-        buttons(root).some(widget => /^Remove/.test(buttonText(widget)))], [true, false]);
+    expect('a list with no ID has no approval and no Keep',
+        [shows(root, /thus the window cannot approve it\. Update Harava\.$/),
+            buttons(root).some(widget => /^(Remove|Keep$)/.test(buttonText(widget)))], [true, false]);
+    // An older harava keeps only suggestions, thus a group row has no Keep
+    // either. The empty columns keep the place of the other buttons.
+    writeList(SMALL_LIST);
+    await current().reload();
+    await quiet();
+    const noIdRows = ['/home/user/tmp/tmpk2j4h1x9', '1100 items in /home/user/tmp'];
+    expect('with no ID, an entry row and a group row have only Open and Rule…',
+        noIdRows.map(name => buttons(row(root, name)).map(buttonText)), [['Open', 'Rule…'], ['Open', 'Rule…']]);
+    expect('with no ID, Rule… has the same place in each row', new Set(noIdRows.map(name =>
+        Math.round(button(row(root, name), 'Rule…').compute_point(root, new Graphene.Point({x: 0, y: 0}))[1].x)))
+        .size, 1);
     for (const mode of ['dry-run', 'apply']) {
         await open('dry-run', 'list');
         writeFake('plan_id', 'null');
@@ -1016,9 +1028,9 @@ async function runChecks(app) {
     expect('one group row and four single rows', [listView().length, rowNames(root)],
         [5, [...SINGLES, GROUP_TITLE]]);
     expect('the group row tells what it has', shows(row(root, GROUP_TITLE),
-        'temporary · name of a temporary-file program · each smaller than 100 MB'), true);
-    expect('the buttons of a group row', buttons(row(root, GROUP_TITLE)).map(buttonText), ['Remove…', 'Open',
-        'Rule…']);
+        'temporary · name of a temporary-file program · each smaller than 100\u00a0MB'), true);
+    expect('the buttons of a group row', buttons(row(root, GROUP_TITLE)).map(buttonText), ['Remove…', 'Keep',
+        'Open', 'Rule…']);
     const buttonPlaces = names => {
         const places = new Map();
         for (const name of names) {
@@ -1031,7 +1043,7 @@ async function runChecks(app) {
         return [...places].map(([text, xs]) => [text, xs.size]);
     };
     expect('a button of the list has the same place in each row', buttonPlaces([...SINGLES, GROUP_TITLE]),
-        [['Remove…', 1], ['Open', 1], ['Rule…', 1]]);
+        [['Remove…', 1], ['Keep', 1], ['Open', 1], ['Rule…', 1]]);
     // The messages of the earlier checks do not cover the rows.
     current()._messages.forEach(toast => toast.dismiss());
     await sleep(300);
@@ -1048,7 +1060,7 @@ async function runChecks(app) {
         [GROUP_TITLE, '/home/user/tmp/s1099', '/home/user/tmp/s1098']);
     expect('a member has its own buttons in the same places',
         buttonPlaces([...SINGLES, GROUP_TITLE, '/home/user/tmp/s1099']),
-        [['Remove…', 1], ['Open', 1], ['Rule…', 1]]);
+        [['Remove…', 1], ['Keep', 1], ['Open', 1], ['Rule…', 1]]);
     expect('a member starts under the title of its group', titleLeft('/home/user/tmp/s1099'),
         titleLeft(GROUP_TITLE));
     await shot('list-group-open');
@@ -1141,7 +1153,7 @@ async function runChecks(app) {
     };
     await ruleList();
     expect('each row has Rule…', [GO_PATH, CARGO_PATH, STANDING_PATH]
-        .map(name => buttons(row(root, name)).map(buttonText)), Array(3).fill(['Remove…', 'Open', 'Rule…']));
+        .map(name => buttons(row(root, name)).map(buttonText)), Array(3).fill(['Remove…', 'Keep', 'Open', 'Rule…']));
     click(row(root, GO_PATH), 'Rule…');
     await waitForDialog();
     expect('Rule… shows the setting with its value in the config', [question(), ruleEditor().text,
@@ -1219,7 +1231,8 @@ async function runChecks(app) {
     writeList(SMALL_LIST);
     await current().reload();
     await quiet();
-    expect('a group row has Rule…', buttons(row(root, GROUP_TITLE)).map(buttonText), ['Remove…', 'Open', 'Rule…']);
+    expect('a group row has Rule…', buttons(row(root, GROUP_TITLE)).map(buttonText),
+        ['Remove…', 'Keep', 'Open', 'Rule…']);
     click(row(root, GROUP_TITLE), 'Rule…');
     await waitForDialog();
     expect('Rule… of a group row uses the setting of its members',
@@ -1258,7 +1271,7 @@ async function runChecks(app) {
     await imageList();
     expect('only an image row has Keep…', [IMAGE_NAME, DANGLING_NAME, '/home/user/tmp/tmpk2j4h1x9']
         .map(name => buttons(row(root, name)).map(buttonText)),
-    [['Remove…', 'Keep…', 'Rule…'], ['Remove…', 'Keep…', 'Rule…'], ['Remove…', 'Open', 'Rule…']]);
+    [['Remove…', 'Keep…', 'Rule…'], ['Remove…', 'Keep…', 'Rule…'], ['Remove…', 'Keep', 'Open', 'Rule…']]);
     click(row(root, IMAGE_NAME), 'Keep…');
     await waitForDialog();
     expect('Keep… asks, and shows the value', [question(), shows(dialog(), IMAGE_NAME)],
@@ -1312,6 +1325,126 @@ async function runChecks(app) {
     await waitForCall(keepSet([IMAGE_NAME]));
     expect('a refused keep shows the reason, and the message stays',
         [messages(), current()._messages.map(toast => toast.timeout)], [['another harava run is active'], [0]]);
+
+    // "Keep" of the rows of the removal list: an entry with a path, a
+    // volume with no path, an image and a directory group.
+    const ENTRY = '/home/user/tmp/tmpk2j4h1x9';
+    const VOLUME_NAME = 'example-volume';
+    const KEEP_LIST = [
+        ...SMALL_LIST,
+        {
+            ...listed('vol', 300000000, 'volume', 'empty_anonymous_volume', 'empty anonymous volume'),
+            name: VOLUME_NAME,
+            action: {type: 'podman_volume_rm', name: VOLUME_NAME, created: ''},
+        },
+        image('f00d'.repeat(16), IMAGE_NAME, [IMAGE_NAME], 'pullable_image'),
+    ].sort((a, b) => b.bytes - a.bytes);
+    const keepList = async () => {
+        root = await open('dry-run', 'list');
+        current()._messages.forEach(toast => toast.dismiss());
+        writeList(KEEP_LIST);
+        await current().reload();
+        await quiet();
+    };
+    const kept = (place, it = 'it') => `Harava keeps ${place}. The removal list does not show ${it}. You can ` +
+        `cancel the decision on the page Exceptions of the settings. Then the next scan lists ${it} again.`;
+    await keepList();
+    expect('the order of the buttons of each row kind', [ENTRY, VOLUME_NAME, IMAGE_NAME, GROUP_TITLE]
+        .map(name => buttons(row(root, name)).map(buttonText)), [
+        ['Remove…', 'Keep', 'Open', 'Rule…'],
+        ['Remove…', 'Keep', 'Rule…'],
+        ['Remove…', 'Keep…', 'Rule…'],
+        ['Remove…', 'Keep', 'Open', 'Rule…'],
+    ]);
+    const ROW_KINDS = [ENTRY, VOLUME_NAME, IMAGE_NAME, GROUP_TITLE];
+    expect('a button has the same place in each row kind', buttonPlaces(ROW_KINDS),
+        [['Remove…', 1], ['Keep', 1], ['Open', 1], ['Rule…', 1], ['Keep…', 1]]);
+    expect('Keep… of an image is at the place of Keep', new Set(ROW_KINDS.map(name =>
+        Math.round(button(row(root, name), /^Keep/).compute_point(root, new Graphene.Point({x: 0, y: 0}))[1].x)))
+        .size, 1);
+    expect('the buttons of a row are 32 pixels high', [...new Set(ROW_KINDS
+        .flatMap(name => buttons(row(root, name)).filter(widget => buttonText(widget))
+            .map(widget => Math.round(widget.compute_bounds(widget)[1].size.height))))], [32]);
+    const GROUP_DETAIL = 'temporary · name of a temporary-file program · each smaller than 100\u00a0MB';
+    for (const width of [840, 1000]) {
+        window().set_default_size(width, 720);
+        await waitFor(`a window ${width} pixels wide`, () => window().get_width() === width);
+        await sleep(300);
+        expect(`the second line of a directory group is complete in a window ${width} pixels wide`,
+            find(row(root, GROUP_TITLE), 'the second line of the group', isLabel(GROUP_DETAIL))
+                .get_layout().is_ellipsized(), false);
+        await shot(`list-keep-${width}`);
+    }
+    window().set_default_size(900, 720);
+    await waitFor('a window 900 pixels wide', () => window().get_width() === 900);
+
+    click(row(root, ENTRY), 'Keep');
+    await waitForCall(`keep ${TEMPORARY}`);
+    expect('Keep of an entry asks nothing and runs keep with its ID', [actions(), dialog()],
+        [[`keep ${TEMPORARY}`], null]);
+    expect('the window reads the list again, and the row goes', [calls().slice(calls().indexOf(`keep ${TEMPORARY}`))
+        .includes('pending --json'), rowNames(root).includes(ENTRY)], [true, false]);
+    expect('the message after Keep stays until a person closes it',
+        [messages(), current()._messages.map(toast => toast.timeout)], [[kept(ENTRY)], [0]]);
+    await shot('list-keep-message');
+
+    // The keyboard focus after Keep: the row of the button goes.
+    await activate(window());
+    writeFake('calls.log', '');
+    button(row(root, VOLUME_NAME), 'Keep').grab_focus();
+    await pressKey('space');
+    await waitForCall('keep vol');
+    await sleep(300);
+    expect('Keep of a volume with no path runs keep with its ID', [actions(), rowNames(root).includes(VOLUME_NAME)],
+        [['keep vol'], false]);
+    // The row of the widget with the keyboard focus.
+    const focusRow = () => {
+        let widget = window().get_focus();
+        while (widget && widget.get_css_name() !== 'row')
+            widget = widget.get_parent();
+        return widget ? rowNames(widget) : null;
+    };
+    await waitFor('the keyboard focus', () => window().get_focus());
+    expect('after Keep, the keyboard focus is on the row that takes the place of the kept row',
+        [focusRow(), window().get_focus().tooltip_text], [[GROUP_TITLE], 'Show the items']);
+
+    click(row(root, GROUP_TITLE), 'Keep');
+    await waitForDialog();
+    expect('Keep of a directory group asks', [question(), dialog().body], [
+        {title: `Keep ${GROUP_TITLE}?`, buttons: ['Cancel', 'Keep these 1100']},
+        'Harava does not remove these items and does not list them. The page Exceptions of the settings ' +
+        'shows them as one decision, and "Cancel" there lists them again at the next scan. New items in ' +
+        '/home/user/tmp are not kept.',
+    ]);
+    await shot('keep-group-question');
+    await answer('Cancel');
+    await quiet();
+    expect('Cancel keeps no group', actions(), ['keep vol']);
+    writeFake('calls.log', '');
+    click(row(root, GROUP_TITLE), 'Keep');
+    await waitForDialog();
+    await answer('Keep these 1100');
+    await waitFor('the command of the group', () => actions().length === 1);
+    await quiet();
+    const groupKeep = actions()[0];
+    const prefix = `keep --group ${GROUP_TITLE} `;
+    expect('Keep of a directory group runs keep --group with its name and exactly its members',
+        [groupKeep.startsWith(prefix), groupKeep.slice(prefix.length).split(' ').sort()], [true, SMALL_IDS]);
+    expect('the group row goes, and the message stays', [rowNames(root).includes(GROUP_TITLE), messages(),
+        current()._messages.map(toast => toast.timeout)], [false, [kept(GROUP_TITLE, 'them')], [0]]);
+    // The question took the focus. The group was the last row, thus the
+    // focus goes to the new last row.
+    await waitFor('the keyboard focus', () => window().get_focus());
+    expect('after Keep of a group, the keyboard focus is on the row that takes its place',
+        [focusRow(), buttonText(window().get_focus())], [[IMAGE_NAME], 'Remove…']);
+
+    await keepList();
+    writeFake('busy', '');
+    click(row(root, ENTRY), 'Keep');
+    await waitForCall(`keep ${TEMPORARY}`);
+    expect('a refused Keep shows the reason, the message stays, and the row stays',
+        [messages(), current()._messages.map(toast => toast.timeout), rowNames(root).includes(ENTRY)],
+        [['another harava run is active'], [0], true]);
 
     // Scan again.
     root = await open('dry-run', 'list');
