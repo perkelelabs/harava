@@ -516,21 +516,32 @@ async function runChecks(app) {
     let root = await open('layout', 'suggestions');
     expect('the suggestions show', rowNames(root), ['myapp-cache', 'myapp-* (2)', 'build-scratch',
         'localhost/example-image-with-a-long-name:latest', 'kind cluster example']);
-    const places = new Map();
-    for (const name of rowNames(root)) {
-        const content = row(root, name);
-        for (const button of buttons(content)) {
-            const text = buttonText(button);
-            expect(`the text of ${text} of ${name} is complete`, button.child.get_layout().is_ellipsized(), false);
-            const [, point] = button.compute_point(content, new Graphene.Point({x: 0, y: 0}));
-            const column = text.replace(/…$/, '').replace(/ all$/, '');
-            const place = [point.x, point.y, button.get_width()].map(Math.round);
-            places.set(column, [...places.get(column) ?? [], JSON.stringify(place)]);
+    // In DejaVu Sans, "Remove all…" of a group row is wider than 10 average
+    // characters. In the default font of the test, it is narrower.
+    const gtkSettings = Gtk.Settings.get_default();
+    const defaultFont = gtkSettings.gtk_font_name;
+    for (const font of [defaultFont, 'DejaVu Sans 11']) {
+        gtkSettings.gtk_font_name = font;
+        await sleep(300);
+        const places = new Map();
+        for (const name of rowNames(root)) {
+            const content = row(root, name);
+            for (const button of buttons(content)) {
+                const text = buttonText(button);
+                expect(`the text of ${text} of ${name} is complete with the font ${font}`,
+                    button.child.get_layout().is_ellipsized(), false);
+                const [, point] = button.compute_point(content, new Graphene.Point({x: 0, y: 0}));
+                const column = text.replace(/…$/, '').replace(/ all$/, '');
+                const place = [point.x, point.y, button.get_width()].map(Math.round);
+                places.set(column, [...places.get(column) ?? [], JSON.stringify(place)]);
+            }
         }
+        expect(`a button has the same place in each row with the font ${font}`,
+            [...places].map(([column, all]) => [column, all.length, new Set(all).size]),
+            [['Remove', 4, 1], ['Keep 7d', 5, 1], ['Keep', 5, 1], ['Open', 2, 1]]);
     }
-    expect('a button has the same place in each row',
-        [...places].map(([column, all]) => [column, all.length, new Set(all).size]),
-        [['Remove', 4, 1], ['Keep 7d', 5, 1], ['Keep', 5, 1], ['Open', 2, 1]]);
+    gtkSettings.gtk_font_name = defaultFont;
+    await sleep(300);
     expect('the row of a kind cluster has no removal and shows the command',
         [buttons(row(root, 'kind cluster example')).map(buttonText),
             shows(root, 'kind delete cluster --name example')], [['Keep 7d', 'Keep'], true]);

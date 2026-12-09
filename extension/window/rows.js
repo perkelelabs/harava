@@ -47,19 +47,37 @@ export function hbox(spacing, children, params = {}) {
     return box(Gtk.Orientation.HORIZONTAL, spacing, children, params);
 }
 
+// A label at least as wide as the text `widest` in the font of the label.
+// A count of characters (width_chars) is not sufficient: the width of a
+// text in average characters is different in each font.
+const ColumnLabel = GObject.registerClass(class ColumnLabel extends Gtk.Label {
+    constructor(params, widest) {
+        super(params);
+        this._widest = widest;
+    }
+
+    vfunc_measure(orientation, forSize) {
+        const [min, nat, minBaseline, natBaseline] = super.vfunc_measure(orientation, forSize);
+        if (orientation !== Gtk.Orientation.HORIZONTAL)
+            return [min, nat, minBaseline, natBaseline];
+        const [width] = this.create_pango_layout(this._widest).get_pixel_size();
+        return [Math.max(min, width), Math.max(nat, width), minBaseline, natBaseline];
+    }
+});
+
 // A button of a list row. It is not sensitive while its handler runs, so
 // that a second click does not give the same command again. The style
 // harava-row-button makes it lower and narrower than a usual button, so that
-// the texts of the row get the space. `widthChars` is the smallest width of
-// its text, so that a column has the same width in each row.
-function rowButton(text, onClick, cssClasses = [], widthChars = 10) {
+// the texts of the row get the space. Its text is as wide as `widest`, the
+// widest button text of the list, so that a column has the same width in
+// each row.
+function rowButton(text, onClick, cssClasses, widest) {
     const widget = new Gtk.Button({
-        child: new Gtk.Label({
+        child: new ColumnLabel({
             label: text,
             css_classes: cssClasses,
-            width_chars: widthChars,
             valign: Gtk.Align.BASELINE_CENTER,
-        }),
+        }, widest),
         css_classes: ['harava-row-button'],
         valign: Gtk.Align.BASELINE_CENTER,
     });
@@ -158,11 +176,16 @@ export function suggestionRow(suggestion, on) {
         texts.push(label(`and ${hinted.length - MEMBER_HINTS} more hints`, ['caption', 'dim-label']));
 
     return listRow(texts, formatBytes(suggestion.bytes), [buttonColumns([
-        removable ? rowButton(isGroup ? 'Remove all…' : 'Remove…', () => on.remove(suggestion), ['error']) : null,
-        rowButton('Keep 7d', () => on.keepDays(suggestion, 7)),
-        rowButton(isGroup ? 'Keep all' : 'Keep', () => on.keep(suggestion)),
-        suggestion.path !== null ? rowButton('Open', () => on.open(suggestion)) : null,
+        removable ? suggestionButton(isGroup ? 'Remove all…' : 'Remove…', () => on.remove(suggestion), ['error'])
+            : null,
+        suggestionButton('Keep 7d', () => on.keepDays(suggestion, 7)),
+        suggestionButton(isGroup ? 'Keep all' : 'Keep', () => on.keep(suggestion)),
+        suggestion.path !== null ? suggestionButton('Open', () => on.open(suggestion)) : null,
     ])], sizeBand(suggestion.bytes));
+}
+
+function suggestionButton(text, onClick, cssClasses = []) {
+    return rowButton(text, onClick, cssClasses, 'Remove all…');
 }
 
 const USAGE_NAMES = {
@@ -179,8 +202,8 @@ export function usageRow(entry, on) {
         texts.push(label('Only podman removes these. See the suggestions.', ['caption', 'dim-label']));
     }
     return listRow(texts, formatBytes(entry.bytes), [buttonColumns([
-        isDirectory ? rowButton('Open', () => on.open(entry)) : null,
-        isDirectory ? rowButton('Add as path…', () => on.addRoot(entry)) : null,
+        isDirectory ? rowButton('Open', () => on.open(entry), [], 'Add as path…') : null,
+        isDirectory ? rowButton('Add as path…', () => on.addRoot(entry), [], 'Add as path…') : null,
     ])], sizeBand(entry.bytes));
 }
 
@@ -209,11 +232,8 @@ export function planRow(row, on) {
     return row.group ? planGroupRow(row, on) : planEntryRow(row, on);
 }
 
-// The longest text of the buttons of the removal list is "Remove…".
-const PLAN_BUTTON_CHARS = 8;
-
 function planButton(text, onClick, cssClasses = []) {
-    return rowButton(text, onClick, cssClasses, PLAN_BUTTON_CHARS);
+    return rowButton(text, onClick, cssClasses, 'Remove…');
 }
 
 // The start padding of a flat button in Adwaita.
