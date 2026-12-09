@@ -386,13 +386,12 @@ async function runChecks(app) {
 
     const sizeClasses = (page, text) => [...widgets(page)].find(isLabel(text)).get_css_classes();
 
-    // The first start with the argument `remove`.
-    await waitForDialog();
-    expect('a start with remove shows the list and its question', [current()._stack.visible_child_name, question()],
-        ['list', {title: 'Remove 2 items, 18 GB?', buttons: ['Cancel', 'Remove 2 items, 18 GB']}]);
-    expect('the question of the menu has the check box, off', turnOnBox()?.active, false);
-    expect('Cancel has the focus after the start', hasFocus(button(dialog(), 'Cancel')), true);
-    await answer('Cancel');
+    // The first start with the argument `remove`, which a menu of older
+    // code sends. It is a second name of the page `list`.
+    await waitFor('the removal list', () => shows(window(), 'Remove all…'));
+    await quiet();
+    expect('a start with remove shows the list and no question', [current()._stack.visible_child_name, dialog()],
+        ['list', null]);
     expect('the start removes nothing', actions(), []);
     await activate(window());
 
@@ -690,11 +689,10 @@ async function runChecks(app) {
     expect('one group: one command with --only', actions(), [`approve --plan ${PLAN} --only ${TEMPORARY} --json`]);
 
     // A long list.
-    await open('dry-run', 'suggestions');
+    root = await open('dry-run', 'list');
     writeList(LONG_LIST);
-    current().showPage('remove');
+    click(root, 'Remove all…');
     await waitForDialog();
-    expect('the page of the question', current()._stack.visible_child_name, 'list');
     expect('a long list', question(),
         {title: 'Remove 950 items, 108 GB?', buttons: ['Cancel', 'Remove 950 items, 108 GB']});
     expect('one row for each class and reason', checks().map(widget => widget.child.label), [
@@ -831,33 +829,51 @@ async function runChecks(app) {
     expect('the old name of the page', current()._stack.visible_child_name, 'list');
     await quiet();
     expect('a page opens no question', dialog(), null);
-    current().showPage('remove');
-    current().showPage('remove');
-    await waitForDialog();
-    const first = dialog();
+    current().showPage('suggestions');
     current().showPage('remove');
     await quiet();
-    expect('a second remove opens no second question', dialog() === first, true);
-    await answer('Cancel');
-    await quiet();
-    expect('only one question was open', [dialog(), actions()], [null, []]);
+    expect('remove is a second name of the page list, and opens no question',
+        [current()._stack.visible_child_name, dialog(), actions()], ['list', null, []]);
     click(row(root, '/home/user/tmp/tmpk2j4h1x9'), 'Remove…');
     await waitForDialog();
     current().showPage('remove');
     await quiet();
     expect('an open question of one item stays', question().title, 'Remove /home/user/tmp/tmpk2j4h1x9, 1.0 GB?');
     await answer('Cancel');
-    writeFake('plan_id', 'null');
-    current().showPage('suggestions');
-    current().showPage('remove');
+
+    // "Remove all…" reads the list again before the question.
+    root = await open('dry-run', 'list');
+    click(root, 'Remove all…');
+    click(root, 'Remove all…');
+    await waitForDialog();
+    const first = dialog();
     await quiet();
-    expect('with no list, remove shows the page and no question',
-        [current()._stack.visible_child_name, dialog(), shows(root, 'The removal list is empty')],
-        ['list', null, true]);
+    expect('a second click during the read opens no second question and reads no second list',
+        [dialog() === first, calls().filter(line => line === 'pending --json').length], [true, 1]);
+    await answer('Cancel');
+    await quiet();
+    expect('only one question was open', [dialog(), actions()], [null, []]);
+    for (const [planId, text] of [
+        ['null', 'The removal list is empty'],
+        ['missing', /thus the window cannot approve it\. Update Harava\.$/],
+    ]) {
+        root = await open('dry-run', 'list');
+        current()._messages.forEach(toast => toast.dismiss());
+        writeFake('plan_id', planId);
+        click(root, 'Remove all…');
+        await quiet();
+        expect(`plan_id ${planId} at the click: the page shows the new list, and no question and no message opens`,
+            [shows(root, text), dialog(), messages(), actions()], [true, null, [], []]);
+    }
+    root = await open('dry-run', 'list');
+    current()._messages.forEach(toast => toast.dismiss());
     writeFake('scenario', 'error');
-    current().showPage('remove');
-    await waitFor('the error', () => shows(root, /^Cannot read the list\. .*permission denied \(fake error\)$/));
-    expect('with an error, remove opens no question', dialog(), null);
+    click(root, 'Remove all…');
+    await quiet();
+    expect('a read error at the click shows the error, and no question opens',
+        [messages().map(text => /^Cannot read the list\. .*permission denied \(fake error\)$/.test(text)), dialog()],
+        [[true], null]);
+    current()._messages.forEach(toast => toast.dismiss());
 
     // Automatic removal: the check box of the question.
     const automatic = () => [...widgets(dialog())].filter(isLabel(/^• /)).at(-1).label;
@@ -972,9 +988,6 @@ async function runChecks(app) {
     await current().reload();
     expect('a list with no ID has no approval', [shows(root, /thus the window cannot approve it\. Update Harava\.$/),
         buttons(root).some(widget => /^Remove/.test(buttonText(widget)))], [true, false]);
-    current().showPage('remove');
-    await quiet();
-    expect('a list with no ID has no question', dialog(), null);
     for (const mode of ['dry-run', 'apply']) {
         await open('dry-run', 'list');
         writeFake('plan_id', 'null');

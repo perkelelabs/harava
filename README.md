@@ -56,14 +56,14 @@ The default mode is `dry-run`. In this mode, the daily run makes a list of what 
    harava root add ~/src/worktrees --policy worktrees
    ```
 
-2. Make the list of what harava would remove, and read it. This removes nothing. In the top bar menu, the button is "Scan now".
+2. Make the list of what harava would remove, and read it. This removes nothing. In the top bar menu, the button is "Scan".
 
    ```sh
    harava clean --dry-run
    harava pending
    ```
 
-3. Optional: remove the items of the list. `harava pending` shows the plan ID. In the top bar menu, the button is "Remove N listed items…". It opens a window that shows the items and asks before the removal.
+3. Optional: remove the items of the list. `harava pending` shows the plan ID. In the top bar menu, the card "Removal list" opens a window that shows the items. Its button "Remove all…" asks before the removal.
 
    ```sh
    harava approve --plan <PLAN_ID>

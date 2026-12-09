@@ -200,14 +200,13 @@ export class HaravaWindow {
         }
     }
 
-    // A page, or 'remove' for the removal list and its question. A name that
-    // the window does not know shows the first page.
+    // A page. `remove` and `dry-run` are other names of `list`: a menu of
+    // older code sends them. `remove` opens no question (ADR 0008). A name
+    // that the window does not know shows the first page.
     showPage(name) {
         const page = name === 'remove' || name === 'dry-run' ? 'list' : name;
         this._stack.visible_child_name = this._pages.has(page) ? page : 'suggestions';
         this.window.present();
-        if (name === 'remove')
-            this._removeList();
     }
 
     // Reads the list of the page that shows. A list that the page cannot show
@@ -288,7 +287,7 @@ export class HaravaWindow {
             // plan_id is null when there is no plan.
             if (pending.plan_id === null || pending.count === 0) {
                 view.showText('object-select-symbolic', 'The removal list is empty',
-                    '"Scan now" in the menu makes the list. The scan removes nothing.');
+                    '"Scan" in the menu makes the list. The scan removes nothing.');
                 return;
             }
             const {summary, detail, canApprove} = removalList(pending, new Date());

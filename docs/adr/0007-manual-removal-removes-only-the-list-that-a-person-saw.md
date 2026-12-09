@@ -1,6 +1,6 @@
 # A manual removal removes only the list that a person saw
 
-Status: accepted. Extends ADR-0003 and ADR-0006.
+Status: accepted. Extends ADR-0003 and ADR-0006. ADR 0008 changes the second item of the decision: the menu has no removal button, and the page shows the contents of the list.
 
 The button "Clean now" of the menu made a new list and removed it with no question, so it could remove items that the person did not see. A removal is final. Thus a person removes only a list that harava showed before, and only `harava clean` in the mode `apply`, which the timer runs, makes its own list and removes it with no question.
 

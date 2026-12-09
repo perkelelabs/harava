@@ -100,7 +100,6 @@ class HaravaIndicator extends PanelMenu.Button {
         this._refreshing = null;
         this._refreshAgain = false;
         this._scanning = false;
-        this._pendingCount = 0;
         // The messages of the menu, the newest first: {kind, text, time}.
         this._messages = [];
 
@@ -265,7 +264,6 @@ class HaravaIndicator extends PanelMenu.Button {
         this._recentSection = new PopupMenu.PopupMenuSection();
         section.addMenuItem(this._recentSection);
 
-        this._buildListCard(section);
         this._buildActions(section);
     }
 
@@ -281,41 +279,49 @@ class HaravaIndicator extends PanelMenu.Button {
         section.addMenuItem(this._cardItem);
     }
 
-    // Directly above the button row: the card opens the list, the main
-    // button opens the question that removes it.
-    _buildListCard(section) {
-        this._listLabel = wrap(label('', 'harava-card-title', {x_expand: true}));
-        this._listItem = new PopupMenu.PopupBaseMenuItem({style_class: 'harava-card harava-list'});
-        this._listItem.add_child(hbox('harava-card-box', [
-            new St.Icon({icon_name: 'document-edit-symbolic', style_class: 'harava-card-icon'}),
-            this._listLabel,
-        ]));
-        this._listItem.connect('activate', () => this._openWindow('list'));
-        section.addMenuItem(this._listItem);
-    }
-
+    // The card of the removal list, "Scan" and "Pause" on one row, with the
+    // same height. The card opens the list in the window, which asks before
+    // a removal (ADR 0008). With no list, "Scan" takes the place of the card.
     _buildActions(section) {
-        this._spinner = new Animation.Spinner(16, {hideOnStop: true});
-        this._mainLabel = label('', 'harava-main-label');
-        this._mainButton = new St.Button({
-            style_class: 'button harava-button harava-main-button',
+        this._listLabel = label('', 'harava-card-title', {x_expand: true});
+        this._listCard = new St.Button({
+            style_class: 'harava-list',
             can_focus: true,
             x_expand: true,
-            child: hbox('harava-main-box', [this._spinner, this._mainLabel]),
+            child: hbox('harava-card-box', [
+                new St.Icon({icon_name: 'document-edit-symbolic', style_class: 'harava-card-icon'}),
+                this._listLabel,
+            ]),
         });
-        this._mainButton.connect('clicked', () => this._mainAction());
+        this._listCard.label_actor = this._listLabel;
+        this._listCard.connect('clicked', () => this._openWindow('list'));
 
-        // Only with a list: else the main button starts the scan.
-        this._scanAgainButton = button('Scan again', () => this._scan());
+        this._spinner = new Animation.Spinner(16, {hideOnStop: true});
+        this._scanButton = new St.Button({
+            style_class: 'button harava-button harava-main-button',
+            can_focus: true,
+            child: hbox('harava-main-box', [this._spinner, label('Scan', 'harava-main-label')]),
+        });
+        this._scanButton.connect('clicked', () => this._scan());
+
         this._pauseButton = button('Pause', () => {
             if (this._status?.state === 'paused')
                 this._run(['resume'], 'The automatic removal is on again.');
             else
                 this._pauseChoices.visible = !this._pauseChoices.visible;
         });
-        const actions = staticItem('harava-actions');
-        actions.add_child(hbox('harava-actions-box',
-            [this._mainButton, this._scanAgainButton, this._pauseButton]));
+        this._pauseButton.y_align = Clutter.ActorAlign.FILL;
+        // A static item has the dim text of an item that is not active. This
+        // item is reactive, thus the card text has the normal color, but it
+        // does not activate and does not change on hover.
+        const actions = new PopupMenu.PopupBaseMenuItem({
+            activate: false,
+            hover: false,
+            can_focus: false,
+            style_class: 'harava-actions',
+        });
+        actions.track_hover = false;
+        actions.add_child(hbox('harava-actions-box', [this._listCard, this._scanButton, this._pauseButton]));
         section.addMenuItem(actions);
 
         this._pauseChoices = staticItem('harava-choices');
@@ -345,7 +351,7 @@ class HaravaIndicator extends PanelMenu.Button {
             }
         });
 
-        this._contextScanItem = menu.addAction('Scan again', () => this._scan());
+        this._contextScanItem = menu.addAction('Scan', () => this._scan());
         menu.addAction('Settings', () => this._openPreferences());
 
         const about = new PopupMenu.PopupSubMenuMenuItem('About');
@@ -535,8 +541,7 @@ class HaravaIndicator extends PanelMenu.Button {
         this._errorItem.visible = false;
         this._statusSection.actor.visible = true;
         this._modeTag.visible = status.mode === 'dry-run';
-        this._pendingCount = status.pending_count;
-        this._showScanButtons();
+        this._showListCard(status.pending_count);
 
         this._freeLabel.text =
             `${formatBytes(status.free_bytes)} free of ${formatBytes(status.total_bytes)}`;
@@ -550,7 +555,6 @@ class HaravaIndicator extends PanelMenu.Button {
             widget.checked = choice === status.target_free_percent;
 
         this._showCard(status, now);
-        this._listItem.visible = status.pending_count > 0;
         this._listLabel.text = `Removal list: ${plural(status.pending_count, 'item', 'items')}, ` +
             formatBytes(status.pending_bytes);
 
@@ -577,7 +581,7 @@ class HaravaIndicator extends PanelMenu.Button {
                 title: `Below target, ${formatBytes(status.reclaimable_bytes)} can be removed now`,
                 body: status.pending_count > 0
                     ? 'Examine the removal list, then remove the listed items.'
-                    : 'Scan now makes the removal list. It removes nothing.',
+                    : 'Scan makes the removal list. It removes nothing.',
             },
             below_target_nothing_safe: {
                 icon: 'dialog-warning-symbolic',
@@ -636,15 +640,10 @@ class HaravaIndicator extends PanelMenu.Button {
         }
     }
 
-    // With a list, the window shows it and asks before the removal. The menu
-    // removes nothing.
-    _mainAction() {
-        if (this._scanning)
-            return;
-        if (this._pendingCount > 0)
-            this._openWindow('remove');
-        else
-            this._scan();
+    // With no list, "Scan" fills the row.
+    _showListCard(count) {
+        this._listCard.visible = count > 0;
+        this._scanButton.x_expand = count === 0;
     }
 
     // Makes a new list. The --dry-run is for the two modes: the scan removes
@@ -661,27 +660,12 @@ class HaravaIndicator extends PanelMenu.Button {
 
     _setScanning(scanning) {
         this._scanning = scanning;
-        this._mainButton.reactive = !scanning;
-        this._scanAgainButton.reactive = !scanning;
+        this._scanButton.reactive = !scanning;
         this._contextScanItem.setSensitive(!scanning);
-        if (scanning) {
-            this._mainLabel.text = 'Scanning';
+        if (scanning)
             this._spinner.play();
-        } else {
-            this._showScanButtons();
+        else
             this._spinner.stop();
-        }
-    }
-
-    // While the scan runs, a new status does not change the buttons.
-    _showScanButtons() {
-        if (this._scanning)
-            return;
-        const count = this._pendingCount;
-        this._mainLabel.text = count > 0
-            ? `Remove ${plural(count, 'listed item', 'listed items')}…`
-            : 'Scan now';
-        this._scanAgainButton.visible = count > 0;
     }
 
     _setTarget(percent) {

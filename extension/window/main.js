@@ -2,8 +2,7 @@
 //
 //   gjs -m main.js [suggestions | list | usage | history | remove]
 //
-// `remove` shows the page `list` and the question before the removal of the
-// list. `dry-run` is an old name of `list`.
+// `remove` and `dry-run` are old names of `list`.
 import System from 'system';
 
 import {HaravaApplication} from './app.js';
