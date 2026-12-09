@@ -6,7 +6,7 @@ import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
-import {classLabel, details, formatAgeDays, formatBytes, sizeBand, tildePath} from '../format.js';
+import {classLabel, details, formatAgeDays, formatBytes, plural, sizeBand, tildePath} from '../format.js';
 import {GROUP_MAX_BYTES, groupName, isImage, mergeRows} from './decide.js';
 
 const HOME = GLib.get_home_dir();
@@ -76,10 +76,11 @@ function rowButton(text, onClick, cssClasses = [], widthChars = 10) {
 
 // Columns of the same width. A null gives an empty column, so that a button
 // has the same place in each row of a list.
-function buttonColumns(buttons) {
+function buttonColumns(buttons, params = {}) {
     return hbox(6, buttons.map(widget => widget ?? new Gtk.Box()), {
         homogeneous: true,
         valign: Gtk.Align.BASELINE_CENTER,
+        ...params,
     });
 }
 
@@ -199,14 +200,17 @@ export function plainPlanRow(entry) {
     return listRow(planTexts(entry), formatBytes(entry.bytes));
 }
 
-// A row of the removal list (listRows): an entry, or a group of small
-// entries with an arrow that shows its members. `on` has: remove, keep, open,
-// rule, keepImage, removeGroup, keepGroup, openGroup, ruleGroup, toggle. A
-// list with no plan ID has no removal and no "Keep": it comes from an older
+// A row of the removal list (listSections): the header of a section, an
+// entry, or a group of small entries with an arrow that shows its members.
+// `on` has: isOpen, toggleSection, remove, keep, open, rule, keepImage,
+// removeGroup, keepGroup, openGroup, ruleGroup, isGroupOpen, toggle. A list
+// with no plan ID has no removal and no "Keep": it comes from an older
 // harava, which keeps only suggestions. An image has "Keep…" at the place of
 // "Keep": it keeps the image with a rule. An entry with no path has no
 // "Open".
 export function planRow(row, on) {
+    if (row.section)
+        return planSectionRow(row, on);
     return row.group ? planGroupRow(row, on) : planEntryRow(row, on);
 }
 
@@ -219,10 +223,73 @@ function planButton(text, onClick, cssClasses = []) {
 
 // The start padding of a flat button in Adwaita.
 const BUTTON_PADDING = 10;
-// The arrow of a group and the space after it.
+// The arrow of a section or a group and the space after it.
 const ARROW_WIDTH = 16 + 6;
+// The rows of a section start under the title of the section.
+const SECTION_INDENT = ARROW_WIDTH;
 
-// A member of an open group starts under the title of the group.
+// A flat button with an arrow before `content`: a click on the arrow or on
+// the content shows or hides the rows below it. The row data does not tell
+// if the rows show: `isOpen` tells it at bind, and `refresh` again at each
+// RowList.update. Thus a click changes the arrow of the same widget, and
+// the keyboard focus stays on the button.
+function openButton(content, isOpen, onClick) {
+    const arrow = new Gtk.Image({valign: Gtk.Align.BASELINE_CENTER});
+    const button = new Gtk.Button({
+        child: hbox(6, [arrow, content], {valign: Gtk.Align.BASELINE_CENTER}),
+        css_classes: ['flat'],
+        hexpand: true,
+        valign: Gtk.Align.BASELINE_CENTER,
+    });
+    button.connect('clicked', onClick);
+    const refresh = () => {
+        const open = isOpen();
+        arrow.icon_name = open ? 'pan-down-symbolic' : 'pan-end-symbolic';
+        button.tooltip_text = open ? 'Hide the items' : 'Show the items';
+    };
+    refresh();
+    return {button, refresh};
+}
+
+// Columns as wide as the buttons of a list row, with nothing that a person
+// sees, clicks or reaches with the keyboard. They put the size of a section
+// header in the size column of its rows. The role PRESENTATION hides the
+// buttons from a screen reader: GTK 4.14 ignores the state HIDDEN there.
+function emptyColumns() {
+    return buttonColumns(['Remove…', 'Keep', 'Open', 'Rule…'].map(text => {
+        const widget = planButton(text, () => {});
+        widget.set({opacity: 0, can_target: false, focusable: false});
+        return widget;
+    }), {accessible_role: Gtk.AccessibleRole.PRESENTATION});
+}
+
+// The header of a section: the arrow and the title in one flat button, the
+// number of items and the size. In a narrow window the title wraps and the
+// number stays complete.
+function planSectionRow({section}, on) {
+    const {button, refresh} = openButton(label(section.title, ['heading'], {
+        ellipsize: Pango.EllipsizeMode.NONE,
+        wrap: true,
+        valign: Gtk.Align.BASELINE_CENTER,
+    }), () => on.isOpen(section.key), () => on.toggleSection(section.key));
+    const count = label(plural(section.count, 'item', 'items'), ['numeric', 'dim-label'], {
+        ellipsize: Pango.EllipsizeMode.NONE,
+        valign: Gtk.Align.BASELINE_CENTER,
+    });
+    const widget = hbox(12, [button, count, sizeLabel(formatBytes(section.bytes), sizeBand(section.bytes)),
+        emptyColumns()], {
+        css_classes: ['harava-section'],
+        margin_top: 8,
+        margin_bottom: 8,
+        margin_start: 12 - BUTTON_PADDING,
+        margin_end: 12,
+    });
+    widget.refresh = refresh;
+    return widget;
+}
+
+// An entry starts under the title of its section, and a member of an open
+// group under the title of the group.
 function planEntryRow({entry, canApprove, member}, on) {
     const widget = listRow(planTexts(entry), formatBytes(entry.bytes), [buttonColumns([
         canApprove ? planButton('Remove…', () => on.remove(entry), ['error']) : null,
@@ -231,20 +298,15 @@ function planEntryRow({entry, canApprove, member}, on) {
         entry.path !== null ? planButton('Open', () => on.open(entry)) : null,
         planButton('Rule…', () => on.rule(entry)),
     ])], sizeBand(entry.bytes));
-    if (member)
-        widget.margin_start += ARROW_WIDTH;
+    widget.margin_start += SECTION_INDENT + (member ? ARROW_WIDTH : 0);
     return widget;
 }
 
 // The arrow and the texts of a group row are one button, so that a click on
 // the title opens the group too. The second line wraps in a narrow window,
 // so that it is complete.
-function planGroupRow({group, canApprove, open}, on) {
+function planGroupRow({group, canApprove}, on) {
     const [first] = group.entries;
-    const arrow = new Gtk.Image({
-        icon_name: open ? 'pan-down-symbolic' : 'pan-end-symbolic',
-        valign: Gtk.Align.BASELINE_CENTER,
-    });
     const texts = textColumn([
         label(groupName(group, HOME), ['heading'], {ellipsize: Pango.EllipsizeMode.MIDDLE}),
         // A no-break space keeps "100 MB" on one line.
@@ -254,22 +316,17 @@ function planGroupRow({group, canApprove, open}, on) {
             wrap: true,
         }),
     ]);
-    const header = new Gtk.Button({
-        child: hbox(6, [arrow, texts], {valign: Gtk.Align.BASELINE_CENTER}),
-        tooltip_text: open ? 'Hide the items' : 'Show the items',
-        css_classes: ['flat'],
-        hexpand: true,
-        valign: Gtk.Align.BASELINE_CENTER,
-    });
-    header.connect('clicked', () => on.toggle(group));
-    const widget = rowBox(header, formatBytes(group.bytes), [buttonColumns([
+    const {button, refresh} = openButton(texts, () => on.isGroupOpen(group.key), () => on.toggle(group));
+    const widget = rowBox(button, formatBytes(group.bytes), [buttonColumns([
         canApprove ? planButton('Remove…', () => on.removeGroup(group), ['error']) : null,
         canApprove ? planButton('Keep', () => on.keepGroup(group)) : null,
         planButton('Open', () => on.openGroup(group)),
         planButton('Rule…', () => on.ruleGroup(group)),
     ])], sizeBand(group.bytes));
-    // The arrow starts where the texts of the other rows start.
-    widget.margin_start -= BUTTON_PADDING;
+    // The arrow starts under the title of the section, where the texts of
+    // the entry rows start.
+    widget.margin_start += SECTION_INDENT - BUTTON_PADDING;
+    widget.refresh = refresh;
     return widget;
 }
 
@@ -349,14 +406,18 @@ export class RowList {
     }
 
     // Changes only the rows that are different, so that the list does not
-    // scroll to the top after each decision.
+    // scroll to the top after each decision. Then the widgets on the screen
+    // that show a state which is not in the row data, for example an open
+    // section, show it again.
     update(rows) {
         const items = rows.map(row => new RowItem(row));
         const oldKeys = Array.from({length: this.length}, (_, i) => this._store.get_item(i).key);
         const change = mergeRows(oldKeys, items.map(item => item.key));
-        if (change === null)
-            return;
-        const [position, removed, added] = change;
-        this._store.splice(position, removed, items.slice(position, position + added.length));
+        if (change !== null) {
+            const [position, removed, added] = change;
+            this._store.splice(position, removed, items.slice(position, position + added.length));
+        }
+        for (let child = this._view.get_first_child(); child; child = child.get_next_sibling())
+            child.get_first_child()?.refresh?.();
     }
 }

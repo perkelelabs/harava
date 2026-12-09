@@ -135,14 +135,31 @@ function ellipsizedTitles(root) {
         .filter(widget => widget.get_layout().is_ellipsized()).map(widget => widget.label);
 }
 
-function rowNames(root) {
-    return [...widgets(root)].filter(widget => widget instanceof Gtk.Label && widget.get_mapped() &&
-        widget.has_css_class('heading')).map(widget => widget.label);
+// A widget in the header row of a section of the removal list.
+function inSection(widget) {
+    for (let parent = widget; parent; parent = parent.get_parent()) {
+        if (parent.has_css_class('harava-section'))
+            return true;
+    }
+    return false;
 }
 
+// The titles of the rows, not of the sections.
+function rowNames(root) {
+    return [...widgets(root)].filter(widget => widget instanceof Gtk.Label && widget.get_mapped() &&
+        widget.has_css_class('heading') && !inSection(widget)).map(widget => widget.label);
+}
+
+function sectionNames(root) {
+    return [...widgets(root)].filter(widget => widget instanceof Gtk.Label && widget.get_mapped() &&
+        widget.has_css_class('heading') && inSection(widget)).map(widget => widget.label);
+}
+
+// The buttons that a person sees: a section header has transparent
+// buttons that only give the width of the button columns.
 function buttons(root) {
     return [...widgets(root)].filter(widget => widget instanceof Gtk.Button && widget.get_mapped() &&
-        buttonText(widget));
+        widget.opacity > 0 && buttonText(widget));
 }
 
 function button(root, text) {
@@ -386,12 +403,43 @@ async function runChecks(app) {
 
     const sizeClasses = (page, text) => [...widgets(page)].find(isLabel(text)).get_css_classes();
 
+    // The sections of the removal list.
+    const listView = () => current()._pages.get('list').view.list;
+    // The flat button with the arrow and the title of a section or of a
+    // directory group.
+    const arrowButton = title => find(window(), `the title ${title}`, isLabel(title)).get_ancestor(Gtk.Button);
+    const isOpen = title => arrowButton(title).child.get_first_child().icon_name === 'pan-down-symbolic';
+    const toggleAll = () => buttonText(button(window(), /^(Show all|Collapse)$/));
+    const expandAll = async () => {
+        if (toggleAll() === 'Show all') {
+            click(window(), 'Show all');
+            await sleep(200);
+        }
+    };
+    const left = widget => Math.round(widget.compute_point(window(), new Graphene.Point({x: 0, y: 0}))[1].x);
+    const rightEdge = widget => {
+        const [, bounds] = widget.compute_bounds(window());
+        return Math.round(bounds.origin.x + bounds.size.width);
+    };
+    const sizeOf = name => [...widgets(row(window(), name))]
+        .find(widget => widget instanceof Gtk.Label && widget.has_css_class('harava-size'));
+    // The row of the widget with the keyboard focus.
+    const focusRow = () => {
+        let widget = window().get_focus();
+        while (widget && widget.get_css_name() !== 'row')
+            widget = widget.get_parent();
+        return widget ? rowNames(widget) : null;
+    };
+
     // The first start with the argument `remove`, which a menu of older
     // code sends. It is a second name of the page `list`.
     await waitFor('the removal list', () => shows(window(), 'Remove all…'));
     await quiet();
     expect('a start with remove shows the list and no question', [current()._stack.visible_child_name, dialog()],
         ['list', null]);
+    expect('all sections are closed when the window opens', [sectionNames(window()), rowNames(window()),
+        listView().length, toggleAll()], [['Go build cache is larger than its limit · go cache',
+        'Name of a temporary-file program'], [], 2, 'Show all']);
     expect('the start removes nothing', actions(), []);
     await activate(window());
 
@@ -579,10 +627,55 @@ async function runChecks(app) {
     root = await open('future-version', 'suggestions');
     expect('a newer format asks for an update', shows(root, /Update the extension\.$/), true);
 
-    // Removal list.
+    // Removal list: one section for each class and reason, the largest
+    // first.
+    const GO = 'Go build cache is larger than its limit · go cache';
+    const NAMES = 'Name of a temporary-file program';
     root = await open('dry-run', 'list');
-    expect('the list shows, the largest first', [shows(root, '2 items, 18 GB'), rowNames(root)],
-        [true, ['/home/user/.cache/go-build', '/home/user/tmp/tmpk2j4h1x9']]);
+    expect('the sections, the largest first, all closed', [shows(root, '2 items, 18 GB'), sectionNames(root),
+        rowNames(root), [GO, NAMES].map(isOpen)], [true, [GO, NAMES], [], [false, false]]);
+    expect('a section header has the count and the size',
+        [[GO, '17 GB'], [NAMES, '1.0 GB']].map(([title, size]) => [shows(row(root, title), '1 item'),
+            shows(row(root, title), size)]),
+        [[true, true], [true, true]]);
+    expect('the count of a section is at the left of its size',
+        rightEdge(find(row(root, GO), 'the count', isLabel('1 item'))) < left(sizeOf(GO)), true);
+    expect('the page header has Scan, Show all and Remove all…',
+        buttons(current()._pages.get('list').view.actions).map(buttonText), ['Scan', 'Show all', 'Remove all…']);
+    const titleLabel = find(row(root, NAMES), 'the title of the section', isLabel(NAMES));
+    const arrowImage = arrowButton(NAMES).child.get_first_child();
+    expect('the arrow and the title of a section are one button, the arrow first',
+        [arrowImage instanceof Gtk.Image, titleLabel.get_ancestor(Gtk.Button) === arrowImage.get_ancestor(Gtk.Button),
+            left(arrowImage) < left(titleLabel)], [true, true, true]);
+    arrowButton(NAMES).emit('clicked');
+    await waitFor('the rows of the section', () => rowNames(root).length === 1);
+    await sleep(300);
+    expect('the arrow opens its section, and the rows follow its header',
+        [rowNames(root), isOpen(NAMES), isOpen(GO), listView().length, toggleAll()],
+        [['/home/user/tmp/tmpk2j4h1x9'], true, false, 3, 'Show all']);
+    expect('the rows of an open section start under the title of the section',
+        left(find(root, 'the title of the row', isLabel('/home/user/tmp/tmpk2j4h1x9'))), left(titleLabel));
+    expect('the size of a section header is in the size column of its rows',
+        rightEdge(sizeOf(NAMES)), rightEdge(sizeOf('/home/user/tmp/tmpk2j4h1x9')));
+    arrowButton(NAMES).emit('clicked');
+    await waitFor('the section closes', () => rowNames(root).length === 0);
+    click(root, 'Show all');
+    await waitFor('all sections open', () => rowNames(root).length === 2);
+    expect('Show all opens all sections and becomes Collapse',
+        [rowNames(root), [GO, NAMES].map(isOpen), toggleAll()],
+        [['/home/user/.cache/go-build', '/home/user/tmp/tmpk2j4h1x9'], [true, true], 'Collapse']);
+    click(root, 'Collapse');
+    await waitFor('all sections close', () => rowNames(root).length === 0);
+    expect('Collapse closes all sections and becomes Show all', [[GO, NAMES].map(isOpen), toggleAll()],
+        [[false, false], 'Show all']);
+    arrowButton(GO).emit('clicked');
+    arrowButton(NAMES).emit('clicked');
+    await waitFor('the two sections open', () => rowNames(root).length === 2);
+    expect('with all sections open by their arrows, the button is Collapse', toggleAll(), 'Collapse');
+    await current().reload();
+    await quiet();
+    expect('the open sections stay open when the window reads the list again', rowNames(root),
+        ['/home/user/.cache/go-build', '/home/user/tmp/tmpk2j4h1x9']);
     expect('the title of the page', shows(root, 'Removal list'), true);
     expect('a list entry of 10 GB or more is orange', sizeClasses(root, '17 GB').includes('harava-size-orange'), true);
     expect('a list entry of 1 GB or more is brown', sizeClasses(root, '1.0 GB').includes('harava-size-brown'), true);
@@ -610,8 +703,6 @@ async function runChecks(app) {
     expect('the skipped entry stays in the list', rowNames(root).includes('/home/user/tmp/tmpk2j4h1x9'), true);
 
     // The question of the list.
-    const GO = 'Go build cache is larger than its limit · go cache';
-    const NAMES = 'Name of a temporary-file program';
     await open('dry-run', 'list');
     click(root, 'Remove all…');
     await waitForDialog();
@@ -994,6 +1085,7 @@ async function runChecks(app) {
     writeList(SMALL_LIST);
     await current().reload();
     await quiet();
+    await expandAll();
     const noIdRows = ['/home/user/tmp/tmpk2j4h1x9', '1100 items in /home/user/tmp'];
     expect('with no ID, an entry row and a group row have only Open and Rule…',
         noIdRows.map(name => buttons(row(root, name)).map(buttonText)), [['Open', 'Rule…'], ['Open', 'Rule…']]);
@@ -1016,7 +1108,6 @@ async function runChecks(app) {
     // large entries in the same directory and the two entries of the
     // fixture.
     const GROUP_TITLE = '1100 items in /home/user/tmp';
-    const listView = () => current()._pages.get('list').view.list;
     const groupHeader = () => find(row(root, GROUP_TITLE), 'the button of the group title',
         widget => widget instanceof Gtk.Button && /^pan-/.test(widget.child?.get_first_child()?.icon_name ?? ''));
     const SINGLES = ['/home/user/.cache/go-build', '/home/user/tmp/large-0', '/home/user/tmp/large-1',
@@ -1025,8 +1116,9 @@ async function runChecks(app) {
     writeList(SMALL_LIST);
     await current().reload();
     await quiet();
-    expect('one group row and four single rows', [listView().length, rowNames(root)],
-        [5, [...SINGLES, GROUP_TITLE]]);
+    await expandAll();
+    expect('one group row and four single rows in two sections', [listView().length, rowNames(root)],
+        [7, [...SINGLES, GROUP_TITLE]]);
     expect('the group row tells what it has', shows(row(root, GROUP_TITLE),
         'temporary · name of a temporary-file program · each smaller than 100\u00a0MB'), true);
     expect('the buttons of a group row', buttons(row(root, GROUP_TITLE)).map(buttonText), ['Remove…', 'Keep',
@@ -1047,14 +1139,13 @@ async function runChecks(app) {
     // The messages of the earlier checks do not cover the rows.
     current()._messages.forEach(toast => toast.dismiss());
     await sleep(300);
-    const left = widget => Math.round(widget.compute_point(root, new Graphene.Point({x: 0, y: 0}))[1].x);
     const titleLeft = name => left(find(row(root, name), `the title ${name}`, isLabel(name)));
-    expect('the arrow of a group starts where the titles of the other rows start',
-        left(groupHeader().child.get_first_child()), titleLeft(SINGLES[0]));
+    expect('the arrow of a group starts where the titles of the other rows start, under the title of its section',
+        [left(groupHeader().child.get_first_child()), titleLeft(NAMES)], [titleLeft(SINGLES[0]), titleLeft(SINGLES[0])]);
     expect('the title of a group is after its arrow', titleLeft(GROUP_TITLE) > titleLeft(SINGLES[0]), true);
     await shot('list-group-closed');
     groupHeader().emit('clicked');
-    await waitFor('the members of the group', () => listView().length === 1105);
+    await waitFor('the members of the group', () => listView().length === 1107);
     await sleep(300);
     expect('the arrow shows the members after the group row, the largest first', rowNames(root).slice(4, 7),
         [GROUP_TITLE, '/home/user/tmp/s1099', '/home/user/tmp/s1098']);
@@ -1066,9 +1157,9 @@ async function runChecks(app) {
     await shot('list-group-open');
     await current().reload();
     await quiet();
-    expect('an open group stays open when the window reads the list again', listView().length, 1105);
+    expect('an open group stays open when the window reads the list again', listView().length, 1107);
     groupHeader().emit('clicked');
-    await waitFor('the group closes', () => listView().length === 5);
+    await waitFor('the group closes', () => listView().length === 7);
 
     click(row(root, GROUP_TITLE), 'Remove…');
     await waitForDialog();
@@ -1106,13 +1197,13 @@ async function runChecks(app) {
     await current().reload();
     await quiet();
     expect('fewer than 10 small entries are single rows',
-        [listView().length, shows(root, /^\d+ items in /)], [10, false]);
+        [listView().length, shows(root, /^\d+ items in /)], [12, false]);
 
     writeList(SMALL_LIST);
     await current().reload();
     await quiet();
     groupHeader().emit('clicked');
-    await waitFor('the members of the group', () => listView().length === 1105);
+    await waitFor('the members of the group', () => listView().length === 1107);
     await sleep(300);
     click(row(root, '/home/user/tmp/s1099'), 'Remove…');
     await waitForDialog();
@@ -1121,8 +1212,48 @@ async function runChecks(app) {
     await waitForCall(`approve --plan ${LONG_PLAN} --only s1099 --json`);
     expect('the removal of one member has one --only', actions(), [`approve --plan ${LONG_PLAN} --only s1099 --json`]);
     groupHeader().emit('clicked');
-    await waitFor('the group closes', () => listView().length === 5);
+    await waitFor('the group closes', () => listView().length === 7);
 
+    // The transparent buttons of a section header only give the width of
+    // the button columns. A screen reader and the Tab key skip them.
+    const transparent = [...widgets(row(root, NAMES))].filter(widget => widget instanceof Gtk.Button &&
+        widget.opacity === 0);
+    expect('a section header has 4 transparent buttons in a box with the role PRESENTATION',
+        [transparent.length, new Set(transparent.map(widget => widget.get_parent().get_accessible_role())).size,
+            transparent[0].get_parent().get_accessible_role()], [4, 1, Gtk.AccessibleRole.PRESENTATION]);
+    await activate(window());
+    arrowButton(NAMES).grab_focus();
+    await pressKey('Tab');
+    expect('Tab from the arrow of a section goes to the first button of its first row',
+        [focusRow(), buttonText(window().get_focus()), window().get_focus().opacity],
+        [[SINGLES[1]], 'Remove…', 1]);
+
+    // Space on an arrow opens or closes the rows below it. The keyboard
+    // focus stays on the same arrow, so that a second Space closes them
+    // again.
+    await activate(window());
+    for (const [what, title, length] of [['the second section', NAMES, 2 + 4],
+        ['a directory group', GROUP_TITLE, 7 + 1100]]) {
+        if (title === NAMES) {
+            click(root, 'Collapse');
+            await waitFor('all sections close', () => listView().length === 2);
+        }
+        const arrow = arrowButton(title);
+        const closedLength = listView().length;
+        arrow.grab_focus();
+        await pressKey('space');
+        await waitFor(`${what} opens`, () => listView().length === length);
+        expect(`after Space on the arrow of ${what}, it is open and the same arrow has the keyboard focus`,
+            [isOpen(title), window().get_focus() === arrow, arrow.get_mapped()], [true, true, true]);
+        await pressKey('space');
+        await waitFor(`${what} closes`, () => listView().length === closedLength);
+        expect(`a second Space on the arrow of ${what} closes it, and the focus stays on the arrow`,
+            [isOpen(title), window().get_focus() === arrow], [false, true]);
+        if (title === NAMES) {
+            await expandAll();
+            await waitFor('all sections open', () => listView().length === 7);
+        }
+    }
 
     // From a list row to the rule setting.
     const GO_PATH = '/home/user/.cache/go-build';
@@ -1150,6 +1281,7 @@ async function runChecks(app) {
         writeList(RULE_LIST);
         await current().reload();
         await quiet();
+        await expandAll();
     };
     await ruleList();
     expect('each row has Rule…', [GO_PATH, CARGO_PATH, STANDING_PATH]
@@ -1261,6 +1393,7 @@ async function runChecks(app) {
         ]);
         await current().reload();
         await quiet();
+        await expandAll();
     };
     const imageList = async () => {
         root = await open('dry-run', 'list');
@@ -1339,12 +1472,19 @@ async function runChecks(app) {
         },
         image('f00d'.repeat(16), IMAGE_NAME, [IMAGE_NAME], 'pullable_image'),
     ].sort((a, b) => b.bytes - a.bytes);
+    // The list makes widgets only for the rows on the screen. With all
+    // sections open, all rows of KEEP_LIST show in a window 1000 pixels
+    // high.
+    const KEEP_HEIGHT = 1000;
     const keepList = async () => {
+        window().set_default_size(900, KEEP_HEIGHT);
+        await waitFor('a window 1000 pixels high', () => window().get_height() === KEEP_HEIGHT);
         root = await open('dry-run', 'list');
         current()._messages.forEach(toast => toast.dismiss());
         writeList(KEEP_LIST);
         await current().reload();
         await quiet();
+        await expandAll();
     };
     const kept = (place, it = 'it') => `Harava keeps ${place}. The removal list does not show ${it}. You can ` +
         `cancel the decision on the page Exceptions of the settings. Then the next scan lists ${it} again.`;
@@ -1367,7 +1507,7 @@ async function runChecks(app) {
             .map(widget => Math.round(widget.compute_bounds(widget)[1].size.height))))], [32]);
     const GROUP_DETAIL = 'temporary · name of a temporary-file program · each smaller than 100\u00a0MB';
     for (const width of [840, 1000]) {
-        window().set_default_size(width, 720);
+        window().set_default_size(width, KEEP_HEIGHT);
         await waitFor(`a window ${width} pixels wide`, () => window().get_width() === width);
         await sleep(300);
         expect(`the second line of a directory group is complete in a window ${width} pixels wide`,
@@ -1375,7 +1515,7 @@ async function runChecks(app) {
                 .get_layout().is_ellipsized(), false);
         await shot(`list-keep-${width}`);
     }
-    window().set_default_size(900, 720);
+    window().set_default_size(900, KEEP_HEIGHT);
     await waitFor('a window 900 pixels wide', () => window().get_width() === 900);
 
     click(row(root, ENTRY), 'Keep');
@@ -1388,25 +1528,23 @@ async function runChecks(app) {
         [messages(), current()._messages.map(toast => toast.timeout)], [[kept(ENTRY)], [0]]);
     await shot('list-keep-message');
 
-    // The keyboard focus after Keep: the row of the button goes.
+    // The keyboard focus after Keep: the row of the button goes, and the
+    // header of its section changes.
     await activate(window());
     writeFake('calls.log', '');
-    button(row(root, VOLUME_NAME), 'Keep').grab_focus();
+    button(row(root, '/home/user/tmp/large-0'), 'Keep').grab_focus();
     await pressKey('space');
-    await waitForCall('keep vol');
+    await waitForCall('keep large-0');
     await sleep(300);
-    expect('Keep of a volume with no path runs keep with its ID', [actions(), rowNames(root).includes(VOLUME_NAME)],
-        [['keep vol'], false]);
-    // The row of the widget with the keyboard focus.
-    const focusRow = () => {
-        let widget = window().get_focus();
-        while (widget && widget.get_css_name() !== 'row')
-            widget = widget.get_parent();
-        return widget ? rowNames(widget) : null;
-    };
     await waitFor('the keyboard focus', () => window().get_focus());
-    expect('after Keep, the keyboard focus is on the row that takes the place of the kept row',
-        [focusRow(), window().get_focus().tooltip_text], [[GROUP_TITLE], 'Show the items']);
+    expect('after Keep in an open section, the keyboard focus is on the row that takes the place of the kept row',
+        [rowNames(root).includes('/home/user/tmp/large-0'), focusRow(), buttonText(window().get_focus())],
+        [false, ['/home/user/tmp/large-1'], 'Remove…']);
+    click(row(root, VOLUME_NAME), 'Keep');
+    await waitForCall('keep vol');
+    expect('Keep of a volume with no path runs keep with its ID, and its section goes',
+        [actions(), rowNames(root).includes(VOLUME_NAME), sectionNames(root).length],
+        [['keep large-0', 'keep vol'], false, 3]);
 
     click(row(root, GROUP_TITLE), 'Keep');
     await waitForDialog();
@@ -1419,7 +1557,7 @@ async function runChecks(app) {
     await shot('keep-group-question');
     await answer('Cancel');
     await quiet();
-    expect('Cancel keeps no group', actions(), ['keep vol']);
+    expect('Cancel keeps no group', actions(), ['keep large-0', 'keep vol']);
     writeFake('calls.log', '');
     click(row(root, GROUP_TITLE), 'Keep');
     await waitForDialog();
@@ -1432,11 +1570,11 @@ async function runChecks(app) {
         [groupKeep.startsWith(prefix), groupKeep.slice(prefix.length).split(' ').sort()], [true, SMALL_IDS]);
     expect('the group row goes, and the message stays', [rowNames(root).includes(GROUP_TITLE), messages(),
         current()._messages.map(toast => toast.timeout)], [false, [kept(GROUP_TITLE, 'them')], [0]]);
-    // The question took the focus. The group was the last row, thus the
-    // focus goes to the new last row.
+    // The question took the focus. The group was the last row of its
+    // section, thus the focus goes to the header of the next section.
     await waitFor('the keyboard focus', () => window().get_focus());
     expect('after Keep of a group, the keyboard focus is on the row that takes its place',
-        [focusRow(), buttonText(window().get_focus())], [[IMAGE_NAME], 'Remove…']);
+        window().get_focus() === arrowButton('Unused image · container image'), true);
 
     await keepList();
     writeFake('busy', '');
@@ -1445,19 +1583,72 @@ async function runChecks(app) {
     expect('a refused Keep shows the reason, the message stays, and the row stays',
         [messages(), current()._messages.map(toast => toast.timeout), rowNames(root).includes(ENTRY)],
         [['another harava run is active'], [0], true]);
+    window().set_default_size(900, 720);
+    await waitFor('a window 720 pixels high', () => window().get_height() === 720);
 
-    // Scan again.
+    // Keep of the only row of a section, between two open sections: the
+    // header of the section goes too, and the focus goes to the header of
+    // the next section.
+    const VOLUME_SECTION = 'Empty anonymous volume';
     root = await open('dry-run', 'list');
-    expect('the list page has Scan again next to Remove all…',
-        buttons(root).map(buttonText).filter(text => ['Scan again', 'Remove all…'].includes(text)),
-        ['Scan again', 'Remove all…']);
-    click(root, 'Scan again');
+    current()._messages.forEach(toast => toast.dismiss());
+    writeList([...fixture('pending.json').entries, KEEP_LIST.find(entry => entry.id === 'vol')]);
+    await current().reload();
+    await quiet();
+    await expandAll();
+    expect('three open sections', [sectionNames(root), rowNames(root)], [[GO, NAMES, VOLUME_SECTION],
+        ['/home/user/.cache/go-build', ENTRY, VOLUME_NAME]]);
+    await activate(window());
+    button(row(root, ENTRY), 'Keep').grab_focus();
+    await pressKey('space');
+    await waitForCall(`keep ${TEMPORARY}`);
+    await sleep(500);
+    expect('after Keep of the only row of a section, its header goes, and the focus is on the header of the next ' +
+        'section', [sectionNames(root), window().get_focus() === arrowButton(VOLUME_SECTION)],
+    [[GO, VOLUME_SECTION], true]);
+
+    // The sections of a long list: all closed, and one open section, in a
+    // window 900 and 840 pixels wide.
+    root = await open('dry-run', 'list');
+    current()._messages.forEach(toast => toast.dismiss());
+    writeList([...LONG_LIST, ...['large-0', 'large-1'].map(id => listed(id, 5700000000, 'temporary', 'temp_name',
+        'name of a temporary-file program', `/home/user/tmp/${id}`))].sort((a, b) => b.bytes - a.bytes));
+    await current().reload();
+    await quiet();
+    await expandAll();
+    click(root, 'Collapse');
+    await waitFor('all sections close', () => listView().length === 8);
+    await sleep(300);
+    const cutSectionTexts = () => [...widgets(root)].filter(widget => widget instanceof Gtk.Label &&
+        widget.get_mapped() && inSection(widget) && widget.get_layout().is_ellipsized()).map(widget => widget.label);
+    for (const width of [900, 840]) {
+        window().set_default_size(width, 720);
+        await waitFor(`a window ${width} pixels wide`, () => window().get_width() === width);
+        await sleep(300);
+        expect(`the texts of the closed sections are complete in a window ${width} pixels wide`,
+            cutSectionTexts(), []);
+        await shot(`list-sections-closed-${width}`);
+        arrowButton(NAMES).emit('clicked');
+        await waitFor('the section opens', () => listView().length === 8 + 3);
+        await sleep(300);
+        expect(`the texts of the sections are complete with an open section, ${width} pixels wide`,
+            cutSectionTexts(), []);
+        await shot(`list-sections-open-${width}`);
+        arrowButton(NAMES).emit('clicked');
+        await waitFor('the section closes', () => listView().length === 8);
+    }
+    window().set_default_size(900, 720);
+    await waitFor('a window 900 pixels wide', () => window().get_width() === 900);
+
+    // Scan.
+    root = await open('dry-run', 'list');
+    click(root, 'Scan');
     await waitForCall('clean --dry-run');
-    expect('Scan again runs clean only with --dry-run', calls().filter(line => /^clean/.test(line)),
+    expect('Scan runs clean only with --dry-run', calls().filter(line => /^clean/.test(line)),
         ['clean --dry-run']);
     await waitFor('the end of the scan', () => shows(root, 'The scan is done. Nothing was removed.'));
     writeFake('busy', '');
-    click(root, 'Scan again');
+    click(root, 'Scan');
     await waitFor('the refused scan', () => shows(root, 'another harava run is active'));
 
     // Where is the rest?
@@ -1498,6 +1689,8 @@ async function runChecks(app) {
         }));
         await current().reload();
         await quiet();
+        if (page === 'list')
+            await expandAll();
         expect(`${page}: one size of each color`,
             ['17 GB', '2.4 GB', '420 MB', '52 MB'].map(text => sizeClasses(root, text).find(c => c.startsWith('harava-size-')) ?? null),
             ['harava-size-orange', 'harava-size-brown', 'harava-size-yellow', null]);

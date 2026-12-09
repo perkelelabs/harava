@@ -15,8 +15,8 @@ import {isCancelled, runHarava, runHaravaConfig, runHaravaJson} from '../harava.
 import {timerState} from '../timer.js';
 import {
     approveGroup, approveOne, decide, groupRuleEntry, historyRows, itemIds, itemNames, keepEntry, keepGroupQuestion,
-    keepImageCommand, keepImageQuestion, listRows, notRemovedRows, removalList, removalQuestion, removalResult,
-    ruleCommand, ruleQuestion,
+    keepImageCommand, keepImageQuestion, listSections, notRemovedRows, removalList, removalQuestion, removalResult,
+    ruleCommand, ruleQuestion, sectionKey,
 } from './decide.js';
 import {ask, askKeepImage, askRemoval, askRule} from './dialogs.js';
 import {RowList, hbox, label, plainRow, planRow, sizeCss, suggestionRow, usageRow, vbox} from './rows.js';
@@ -265,36 +265,48 @@ export class HaravaWindow {
     }
 
     _listPage() {
-        // The keys of the open groups stay when the window reads the list
-        // again. `shown` is the list that the page shows.
+        // The keys of the open sections and of the open directory groups
+        // stay when the window reads the list again. All sections are closed
+        // when the window opens. `shown` is the list that the page shows.
+        const openSections = new Set();
         const openGroups = new Set();
         let shown = null;
+        // The keys of the sections that the page shows.
+        let sectionKeys = [];
+        // A click on an arrow keeps its widget: the open state is not in the
+        // row data (RowList.update).
+        const toggle = (keys, key) => {
+            if (!keys.delete(key))
+                keys.add(key);
+            showList(shown);
+        };
         const view = new ListPage(row => planRow(row, {
+            isOpen: key => openSections.has(key),
+            toggleSection: key => toggle(openSections, key),
             remove: item => this._removeListed(item),
-            keep: item => keepRow(row => row.entry?.id === item.id, () => this._keepListed(item)),
+            keep: item => keepRow(row => row.entry?.id === item.id, sectionKey(item), () => this._keepListed(item)),
             open: item => this._showInFileManager(item.path, true),
             rule: item => this._askRule(item),
             keepImage: item => this._keepImage(item),
             removeGroup: group => this._removeGroup(group),
-            keepGroup: group => keepRow(row => row.group?.key === group.key, () => this._keepGroup(group)),
+            keepGroup: group => keepRow(row => row.group?.key === group.key, sectionKey(group.entries[0]),
+                () => this._keepGroup(group)),
             openGroup: group => this._showInFileManager(group.directory, false),
             ruleGroup: group => this._askRule(groupRuleEntry(group, HOME)),
-            toggle: group => {
-                if (!openGroups.delete(group.key))
-                    openGroups.add(group.key);
-                showList(shown);
-            },
+            isGroupOpen: key => openGroups.has(key),
+            toggle: group => toggle(openGroups, group.key),
         }));
         // The button of a row is not sensitive while its command runs, thus
         // it loses the keyboard focus, and its row can go. A question gives
         // the focus to the first control of the window when it closes. Then
         // the focus goes to the row at the same place, not to the top of the
-        // window.
-        const keepRow = async (isRow, keep) => {
+        // window. When the kept row was the only row of its section, the
+        // header of the section goes too, thus that place is one row higher.
+        const keepRow = async (isRow, section, keep) => {
             const position = view.list.find(isRow);
             await keep();
             if (this.window.get_focus() === null || view.list.find(isRow) === -1)
-                view.list.focus(position);
+                view.list.focus(sectionKeys.includes(section) ? position : position - 1);
         };
         const showList = pending => {
             shown = pending;
@@ -306,13 +318,25 @@ export class HaravaWindow {
             }
             const {summary, detail, canApprove} = removalList(pending, new Date());
             removeAll.visible = canApprove;
-            view.showRows(summary, detail, listRows(pending, openGroups));
+            const rows = listSections(pending, openSections, openGroups);
+            sectionKeys = rows.filter(row => row.section).map(row => row.section.key);
+            showAll.label = sectionKeys.every(key => openSections.has(key)) ? 'Collapse' : 'Show all';
+            view.showRows(summary, detail, rows);
         };
         // A new list replaces the list that the page shows. The scan removes
         // nothing in any mode (ADR 0007).
-        const scan = new Gtk.Button({label: 'Scan again'});
+        const scan = new Gtk.Button({label: 'Scan'});
         scan.connect('clicked', () => this._command(['clean', '--dry-run'], 'The scan is done. Nothing was removed.'));
         view.actions.append(scan);
+        const showAll = new Gtk.Button({label: 'Show all'});
+        showAll.connect('clicked', () => {
+            if (sectionKeys.every(key => openSections.has(key)))
+                openSections.clear();
+            else
+                sectionKeys.forEach(key => openSections.add(key));
+            showList(shown);
+        });
+        view.actions.append(showAll);
         const removeAll = new Gtk.Button({label: 'Remove all…', css_classes: ['destructive-action']});
         removeAll.connect('clicked', () => this._removeList());
         view.actions.append(removeAll);

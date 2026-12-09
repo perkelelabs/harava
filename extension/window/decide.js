@@ -107,13 +107,19 @@ function groupTitle(entry) {
         reason.toLowerCase().includes(itemClass) ? null : itemClass);
 }
 
-// The entries of the list by class and reason, the largest group first.
+// The key of the section of an entry on the page with the removal list.
+export function sectionKey(entry) {
+    return JSON.stringify([entry.class, entry.reason]);
+}
+
+// The entries of the list by class and reason, the largest group first. The
+// page shows each group as a section, and `key` identifies it.
 export function removalGroups(entries) {
     const groups = new Map();
     for (const entry of entries) {
-        const key = JSON.stringify([entry.class, entry.reason]);
+        const key = sectionKey(entry);
         if (!groups.has(key))
-            groups.set(key, {title: groupTitle(entry), entries: [], count: 0, bytes: 0});
+            groups.set(key, {key, title: groupTitle(entry), entries: [], count: 0, bytes: 0});
         const group = groups.get(key);
         group.entries.push(entry);
         group.count++;
@@ -262,14 +268,15 @@ export function approveOne(entry, home) {
 export const GROUP_MIN_COUNT = 10;
 export const GROUP_MAX_BYTES = 100e6;
 
-// The rows of the page with the removal list, the largest first. A group is
-// at the place of its sum. An open group (its key is in `openGroups`) has its
-// members after its row. Rows: {entry, canApprove, member} or {group: {key,
-// directory, entries, count, bytes}, canApprove, open}.
-export function listRows(pending, openGroups) {
-    const canApprove = typeof pending.plan_id === 'string';
+// The rows of the entries of one section of the page with the removal list,
+// the largest first. A group is at the place of its sum. An open group (its
+// key is in `openGroups`) has its members after its row. Rows: {entry,
+// canApprove, member} or {group: {key, directory, entries, count, bytes},
+// canApprove}. The row data does not tell if a group is open: the widget
+// asks, so that the arrow keeps its widget and the keyboard focus.
+export function listRows(entries, openGroups, canApprove) {
     const candidates = new Map();
-    for (const entry of pending.entries) {
+    for (const entry of entries) {
         if (entry.path === null || entry.bytes >= GROUP_MAX_BYTES)
             continue;
         const directory = GLib.path_get_dirname(entry.path);
@@ -281,21 +288,34 @@ export function listRows(pending, openGroups) {
     const groups = [...candidates.values()].filter(group => group.entries.length >= GROUP_MIN_COUNT);
     const grouped = new Set(groups.flatMap(group => group.entries));
     // Each block is a single row, or a group row with its open members.
-    const blocks = pending.entries.filter(entry => !grouped.has(entry))
+    const blocks = entries.filter(entry => !grouped.has(entry))
         .map(entry => ({bytes: entry.bytes, rows: [{entry, canApprove, member: false}]}));
-    for (const {key, directory, entries} of groups) {
-        const members = [...entries].sort((a, b) => b.bytes - a.bytes);
+    for (const candidate of groups) {
+        const {key, directory} = candidate;
+        const members = [...candidate.entries].sort((a, b) => b.bytes - a.bytes);
         const group = {
             key, directory, entries: members, count: members.length,
             bytes: members.reduce((sum, entry) => sum + entry.bytes, 0),
         };
-        const open = openGroups.has(key);
         blocks.push({bytes: group.bytes, rows: [
-            {group, canApprove, open},
-            ...open ? members.map(entry => ({entry, canApprove, member: true})) : [],
+            {group, canApprove},
+            ...openGroups.has(key) ? members.map(entry => ({entry, canApprove, member: true})) : [],
         ]});
     }
     return blocks.sort((a, b) => b.bytes - a.bytes).flatMap(block => block.rows);
+}
+
+// The rows of the page with the removal list: a header row for each group
+// of removalGroups, {section: {key, title, count, bytes}}, and after the
+// header of an open section (its key is in `openSections`) the rows of
+// listRows for its entries. As for a group row, the row data does not tell
+// if a section is open.
+export function listSections(pending, openSections, openGroups) {
+    const canApprove = typeof pending.plan_id === 'string';
+    return removalGroups(pending.entries).flatMap(({key, title, count, bytes, entries}) => [
+        {section: {key, title, count, bytes}},
+        ...openSections.has(key) ? listRows(entries, openGroups, canApprove) : [],
+    ]);
 }
 
 // The approval of the members of a group row, as approveOne: `command` gets

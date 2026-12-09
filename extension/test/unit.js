@@ -11,8 +11,8 @@ import {
 } from '../format.js';
 import {
     GROUP_MAX_BYTES, GROUP_MIN_COUNT, approveGroup, approveOne, automaticText, decide, groupRuleEntry, historyRows,
-    itemIds, keepEntry, keepGroupQuestion, keepImageCommand, keepImageQuestion, listRows, mergeRows, notRemovedRows,
-    removalGroups, removalList, removalQuestion, removalResult, ruleCommand, ruleQuestion,
+    itemIds, keepEntry, keepGroupQuestion, keepImageCommand, keepImageQuestion, listRows, listSections, mergeRows,
+    notRemovedRows, removalGroups, sectionKey, removalList, removalQuestion, removalResult, ruleCommand, ruleQuestion,
 } from '../window/decide.js';
 
 let failures = 0;
@@ -199,12 +199,15 @@ const four = {
 };
 const listGroups = removalGroups(four.entries);
 check('one group for each class and reason, the largest first',
-    listGroups.map(g => [g.title, g.count, g.bytes, g.entries.map(e => e.id).join('')]), [
-        ['Dangling image · container image', 2, 7000000000, 'bc'],
-        ['Name of a temporary-file program', 1, 5000000000, 'a'],
-        ['Unused image that can be pulled again · container image', 1, 2000000000, 'd'],
-        ['Cargo build output', 1, 1000000000, 'e'],
+    listGroups.map(g => [g.key, g.title, g.count, g.bytes, g.entries.map(e => e.id).join('')]), [
+        ['["container_image","dangling_image"]', 'Dangling image · container image', 2, 7000000000, 'bc'],
+        ['["temporary","temp_name"]', 'Name of a temporary-file program', 1, 5000000000, 'a'],
+        ['["container_image","pullable_image"]', 'Unused image that can be pulled again · container image', 1,
+            2000000000, 'd'],
+        ['["build_output","cargo_target"]', 'Cargo build output', 1, 1000000000, 'e'],
     ]);
+check('the key of a group is the section key of each of its entries',
+    listGroups.every(group => group.entries.every(entry => sectionKey(entry) === group.key)), true);
 check('one reason in two classes gives two groups', removalGroups([
     listed('a', 2, 'build_output', 'package_cache', 'package download cache'),
     listed('b', 1, 'package_cache', 'package_cache', 'package download cache'),
@@ -384,45 +387,90 @@ const many = (count, prefix, options = {}) =>
 const planOf = entries => ({...four, entries});
 const shape = rows => rows.map(row => row.group ? `group ${row.group.count}` : row.entry.id);
 const closed = new Set();
-const [groupOfTen] = listRows(planOf(many(10, 'n')), closed);
+// The rows of the entries of one section, in a list with a plan ID.
+const rowsOf = (entries, openGroups = closed) => listRows(entries, openGroups, true);
+const [groupOfTen] = rowsOf(many(10, 'n'));
 check('10 small entries make one group row', shape([groupOfTen]), ['group 10']);
-check('the group row', [groupOfTen.group.key, groupOfTen.group.directory, groupOfTen.group.bytes, groupOfTen.open,
+check('the group row', [groupOfTen.group.key, groupOfTen.group.directory, groupOfTen.group.bytes,
     groupOfTen.canApprove], [JSON.stringify(['/home/user/tmp', 'temporary', 'temp_name']), '/home/user/tmp',
-    200045, false, true]);
+    200045, true]);
+check('the row data of a group does not tell if it is open, so that the arrow keeps its widget',
+    Object.keys(groupOfTen).sort(), ['canApprove', 'group']);
 check('the constants', [GROUP_MIN_COUNT, GROUP_MAX_BYTES], [10, 100e6]);
-check('9 small entries make no group', shape(listRows(planOf(many(9, 'n')), closed)).length, 9);
-check('9 single rows are not members', listRows(planOf(many(9, 'n')), closed).every(row => row.member === false), true);
+check('9 small entries make no group', shape(rowsOf(many(9, 'n'))).length, 9);
+check('9 single rows are not members', rowsOf(many(9, 'n')).every(row => row.member === false), true);
 const large = small('large', {bytes: 100e6});
-check('an entry of 100 MB stays out of the group', shape(listRows(planOf([...many(10, 'n'), large]), closed)),
+check('an entry of 100 MB stays out of the group', shape(rowsOf([...many(10, 'n'), large])),
     ['large', 'group 10']);
 check('9 small entries and one of 100 MB make no group',
-    shape(listRows(planOf([...many(9, 'n'), large]), closed)).filter(text => text.startsWith('group')), []);
+    shape(rowsOf([...many(9, 'n'), large])).filter(text => text.startsWith('group')), []);
 check('a different directory makes a different group',
-    shape(listRows(planOf([...many(10, 'a'), ...many(10, 'b', {directory: '/home/user/other', bytes: 30000})]),
-        closed)), ['group 10', 'group 10']);
-check('a different class makes a different group', listRows(planOf([...many(10, 'a'),
-    ...many(10, 'b', {itemClass: 'build_output', bytes: 30000})]), closed).map(row => row.group.key), [
+    shape(rowsOf([...many(10, 'a'), ...many(10, 'b', {directory: '/home/user/other', bytes: 30000})])),
+    ['group 10', 'group 10']);
+check('a different class makes a different group', rowsOf([...many(10, 'a'),
+    ...many(10, 'b', {itemClass: 'build_output', bytes: 30000})]).map(row => row.group.key), [
     JSON.stringify(['/home/user/tmp', 'build_output', 'temp_name']),
     JSON.stringify(['/home/user/tmp', 'temporary', 'temp_name']),
 ]);
-check('a different reason makes a different group', listRows(planOf([...many(10, 'a'),
-    ...many(10, 'b', {reason: 'cachedir_tag', bytes: 10})]), closed).map(row => row.group.count), [10, 10]);
+check('a different reason makes a different group', rowsOf([...many(10, 'a'),
+    ...many(10, 'b', {reason: 'cachedir_tag', bytes: 10})]).map(row => row.group.count), [10, 10]);
 check('an entry with no path is never in a group',
-    shape(listRows(planOf(Array.from({length: 12}, (_, i) => listed(`p${i}`, 1000, 'container_image',
-        'dangling_image', 'dangling image'))), closed)).length, 12);
-const ordered = listRows(planOf([small('mid', {bytes: 150e6}), ...many(10, 'n'), small('top', {bytes: 5e9}),
-    small('low', {bytes: 100, directory: '/home/user/other'})]), closed);
+    shape(rowsOf(Array.from({length: 12}, (_, i) => listed(`p${i}`, 1000, 'container_image',
+        'dangling_image', 'dangling image')))).length, 12);
+const ordered = rowsOf([small('mid', {bytes: 150e6}), ...many(10, 'n'), small('top', {bytes: 5e9}),
+    small('low', {bytes: 100, directory: '/home/user/other'})]);
 check('the rows by size, a group at the place of its sum', shape(ordered), ['top', 'mid', 'group 10', 'low']);
-const opened = listRows(planOf([small('top', {bytes: 5e9}), ...many(10, 'n')]),
-    new Set([groupOfTen.group.key]));
-check('an open group gives its members after its row, the largest first', [opened[1].open,
-    ...opened.slice(2).map(row => [row.entry.id, row.member])].flat(2), [true,
+const opened = rowsOf([small('top', {bytes: 5e9}), ...many(10, 'n')], new Set([groupOfTen.group.key]));
+check('an open group gives its members after its row, the largest first', [shape(opened.slice(0, 2)),
+    ...opened.slice(2).map(row => [row.entry.id, row.member])].flat(2), ['top', 'group 10',
     ...Array.from({length: 10}, (_, i) => [`n${9 - i}`, true])].flat());
-check('a group of a list with no ID has no approval',
-    listRows({...planOf(many(10, 'n')), plan_id: undefined}, closed)[0].canApprove, false);
+check('a group of a list with no ID has no approval', listRows(many(10, 'n'), closed, false)[0].canApprove, false);
+
+// The sections of the page: one for each class and reason, the largest
+// first. Only an open section gives the rows of its entries.
+const sectionList = planOf([
+    small('top', {bytes: 5e9}),
+    ...many(10, 'n'),
+    listed('b', 4000000000, 'container_image', 'dangling_image', 'dangling image'),
+    listed('c', 3000000000, 'container_image', 'dangling_image', 'dangling image'),
+    listed('e', 1000000000, 'build_output', 'cargo_target', 'Cargo build output'),
+]);
+const TEMPORARY_KEY = JSON.stringify(['temporary', 'temp_name']);
+const DANGLING_KEY = JSON.stringify(['container_image', 'dangling_image']);
+const CARGO_KEY = JSON.stringify(['build_output', 'cargo_target']);
+const sectionShape = rows => rows.map(row => row.section ? `section ${row.section.key}` : shape([row])[0]);
+check('closed sections: one header row for each class and reason, the largest first',
+    listSections(sectionList, closed, closed), [
+        {section: {key: DANGLING_KEY, title: 'Dangling image · container image', count: 2, bytes: 7000000000}},
+        {section: {key: TEMPORARY_KEY, title: 'Name of a temporary-file program', count: 11, bytes: 5000200045}},
+        {section: {key: CARGO_KEY, title: 'Cargo build output', count: 1, bytes: 1000000000}},
+    ]);
+check('the keys of the sections are the keys of the groups of the question',
+    listSections(sectionList, closed, closed).map(row => row.section.key),
+    removalGroups(sectionList.entries).map(group => group.key));
+check('an open section gives the rows of its entries after its header, with its directory group',
+    sectionShape(listSections(sectionList, new Set([TEMPORARY_KEY]), closed)),
+    [`section ${DANGLING_KEY}`, `section ${TEMPORARY_KEY}`, 'top', 'group 10', `section ${CARGO_KEY}`]);
+check('the rows of an open section are the rows of listRows for its entries',
+    listSections(sectionList, new Set([TEMPORARY_KEY]), closed).slice(2, 4),
+    rowsOf(sectionList.entries.filter(entry => entry.class === 'temporary')));
+check('all sections open, and an open directory group with its members',
+    sectionShape(listSections(sectionList, new Set([DANGLING_KEY, TEMPORARY_KEY, CARGO_KEY]),
+        new Set([groupOfTen.group.key]))), [
+        `section ${DANGLING_KEY}`, 'b', 'c',
+        `section ${TEMPORARY_KEY}`, 'top', 'group 10', ...Array.from({length: 10}, (_, i) => `n${9 - i}`),
+        `section ${CARGO_KEY}`, 'e',
+    ]);
+check('an open directory group of a closed section gives no rows',
+    sectionShape(listSections(sectionList, closed, new Set([groupOfTen.group.key]))).length, 3);
+check('the key of an open section that is gone changes nothing',
+    sectionShape(listSections(sectionList, new Set([JSON.stringify(['worktree', 'merged_pull_request'])]), closed))
+        .length, 3);
+check('the rows of a section of a list with no ID have no approval',
+    listSections({...sectionList, plan_id: undefined}, new Set([CARGO_KEY]), closed).at(-1).canApprove, false);
 
 // The removal of a group row.
-const groupRow = listRows(planOf([...many(12, 'g'), small('top', {bytes: 5e9})]), closed)
+const groupRow = rowsOf([...many(12, 'g'), small('top', {bytes: 5e9})])
     .find(row => row.group).group;
 const removeGroupRow = approveGroup(groupRow, '/home/user');
 check('the removal of a group asks', [removeGroupRow.question.title, labels(removeGroupRow.question),
