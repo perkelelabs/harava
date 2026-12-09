@@ -1090,32 +1090,33 @@ pub fn config(ctx: &Context, command: &ConfigCommand, out: &mut dyn Write) -> an
             let _lock = RunLock::acquire(&ctx.paths)?;
             let config = Config::load(&ctx.paths)?.with_value(key, value, &ctx.paths)?;
             config.save(&ctx.paths)?;
-            drop_from_pending(&ctx.paths, |entry| match &entry.action {
+            let dropped = drop_from_pending(&ctx.paths, |entry| match &entry.action {
                 model::Action::PodmanImageRm { id, names, .. } => {
                     podman::keeps_image(&config.keep_images, id, names)
                 }
                 _ => false,
             })?;
+            update_last_scan(ctx, &HashSet::new(), Vec::new(), dropped)?;
         }
     }
     Ok(())
 }
 
 /// Removes the entries that `drop` selects from the pending plan. With no
-/// entry left, it removes the plan.
-fn drop_from_pending(paths: &Paths, drop: impl Fn(&PlanEntry) -> bool) -> anyhow::Result<()> {
+/// entry left, it removes the plan. Returns the bytes of the removed
+/// entries, which the last scan can no longer reclaim.
+fn drop_from_pending(paths: &Paths, drop: impl Fn(&PlanEntry) -> bool) -> anyhow::Result<u64> {
     let Some(mut plan) = state::load_pending(paths)? else {
-        return Ok(());
+        return Ok(0);
     };
-    let count = plan.entries.len();
+    let (count, bytes) = (plan.entries.len(), plan.bytes());
     plan.entries.retain(|entry| !drop(entry));
     if plan.entries.is_empty() {
-        state::clear_pending(paths)
+        state::clear_pending(paths)?;
     } else if plan.entries.len() < count {
-        state::save_pending(paths, &plan)
-    } else {
-        Ok(())
+        state::save_pending(paths, &plan)?;
     }
+    Ok(bytes - plan.bytes())
 }
 
 fn write_json(out: &mut dyn Write, value: &impl Serialize) -> anyhow::Result<()> {
@@ -1591,7 +1592,15 @@ mod tests {
     fn config_set_removes_the_kept_images_from_the_pending_plan() {
         let home = TempDir::new().unwrap();
         let ctx = context(&home);
+        write_example_state(&ctx.paths);
+        let reclaimable = || {
+            build_status(&ctx, &Config::default(), EXAMPLE_SPACE)
+                .unwrap()
+                .reclaimable_bytes
+        };
+        let before = reclaimable();
         let plan = plan_with_images(&[&["docker.io/library/ubuntu:26.04"], &[]]);
+        let image_bytes = plan.entries[2].subject.bytes;
         state::save_pending(&ctx.paths, &plan).unwrap();
 
         run_line(&ctx, r#"harava config set keep_images ["fedora:44"]"#).unwrap();
@@ -1601,8 +1610,11 @@ mod tests {
             "a rule that keeps no image of the plan does not change it"
         );
 
+        assert_eq!(reclaimable(), before);
+
         run_line(&ctx, r#"harava config set keep_images ["ubuntu:26.04"]"#).unwrap();
         assert_eq!(pending_ids(&ctx.paths).unwrap()[2..], ["image1".to_owned()]);
+        assert_eq!(reclaimable(), before - image_bytes);
 
         let line = format!(r#"harava config set keep_images ["{}"]"#, image_id(1));
         run_line(&ctx, &line).unwrap();

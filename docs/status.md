@@ -34,7 +34,7 @@ This file defines each field. The Rust types are in `src/report.rs` and `src/mod
 | `freed_today_bytes` | integer | Sum of the removals since 00:00 local time. Dry run lines are not included. |
 | `freed_total_bytes` | integer | Sum of all removals. Dry run lines are not included. |
 | `freed_since` | time or null | The time of the first removal that is not a dry run. |
-| `reclaimable_bytes` | integer | Size of the items that the automatic removal removes, from the last `scan` or `clean`. After a `clean` in mode `apply`, only the items whose removal failed. `approve` subtracts the items that it removed. |
+| `reclaimable_bytes` | integer | Size of the items that the automatic removal removes, from the last `scan` or `clean`. After a `clean` in mode `apply`, only the items whose removal failed. `approve` subtracts the items that it removed, and `config set keep_images` subtracts the images that it takes out of the pending plan. |
 | `suggested_bytes` | integer | Sum of `bytes` of all `suggestions`. |
 | `suggested_count` | integer | Number of suggested items. A group counts its members. |
 | `pending_count` | integer | Number of entries in the pending plan. 0 when there is no pending plan. |
