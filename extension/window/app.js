@@ -16,7 +16,7 @@ import {timerState} from '../timer.js';
 import {
     approveGroup, approveOne, decide, groupRuleEntry, historyRows, itemIds, itemNames, keepEntry, keepGroupQuestion,
     keepImageCommand, keepImageQuestion, listRowKey, listSections, newScanMessage, newUnselected, notRemovedRows,
-    removalList, removalQuestion, removalResult, ruleCommand, ruleQuestion, sectionKey, selection,
+    progressStatus, removalList, removalQuestion, removalResult, ruleCommand, ruleQuestion, sectionKey, selection,
 } from './decide.js';
 import {ask, askKeepImage, askRemoval, askRule} from './dialogs.js';
 import {RowList, hbox, label, plainRow, planRow, sizeCss, suggestionRow, usageRow, vbox} from './rows.js';
@@ -127,7 +127,12 @@ export class HaravaWindow {
         this._cancellable = new Gio.Cancellable();
         // The commands run one after the other, in the order of the clicks.
         this._queue = Promise.resolve();
-        this._waiting = 0;
+        // Active task and queued count for the spinner tooltip and Stop UI.
+        this._activeTask = null;
+        this._queuedCount = 0;
+        this._progressTimer = 0;
+        this._pendingProgress = null;
+        this._hasAppliedProgress = false;
         // The question of the removal list opens or is open.
         this._asking = false;
         // The messages that show or wait.
@@ -149,11 +154,21 @@ export class HaravaWindow {
         }
 
         this._spinner = new Gtk.Spinner();
+        this._stopButton = new Gtk.Button({
+            icon_name: 'process-stop-symbolic',
+            css_classes: ['flat', 'harava-header-stop'],
+        });
+        this._stopButton.connect('clicked', () => this._stopActiveRemoval());
+        this._stopWrap = hbox(0, [this._stopButton], {
+            visible: false,
+            tooltip_text: 'Stop removal',
+            valign: Gtk.Align.CENTER,
+        });
         const header = new Adw.HeaderBar({
             title_widget: new Adw.ViewSwitcher({stack: this._stack, policy: Adw.ViewSwitcherPolicy.WIDE}),
         });
         header.pack_end(this._settingsButton());
-        header.pack_end(this._spinner);
+        header.pack_end(hbox(2, [this._spinner, this._stopWrap], {valign: Gtk.Align.CENTER}));
         this._toasts = new Adw.ToastOverlay({child: this._stack});
         const content = new Adw.ToolbarView({content: this._toasts});
         content.add_top_bar(header);
@@ -180,6 +195,7 @@ export class HaravaWindow {
                 this.reload();
         });
         this.window.connect('close-request', () => {
+            this._clearProgressTimer();
             this._cancellable.cancel();
             return false;
         });
@@ -246,7 +262,7 @@ export class HaravaWindow {
             remove: item => this._decide(item, 'remove'),
             keep: item => this._decide(item, 'keep'),
             keepDays: (item, days) => this._command(['keep', '--days', String(days), ...itemIds(item)],
-                `Harava keeps ${itemNames(item)} for ${days} days.`),
+                `Harava keeps ${itemNames(item)} for ${days} days.`, false, {kind: 'keep', label: 'Keeping…'}),
             open: item => this._showInFileManager(item.path, item.kind === 'item'),
         }));
         return {
@@ -283,6 +299,8 @@ export class HaravaWindow {
         // While "Scan" of the page runs, a list of a new scan gives no
         // message: the scan has its own message.
         let scanning = 0;
+        // True from confirming bulk removal until reload finishes.
+        let bulkRemoving = false;
         // A click on an arrow keeps its widget: the open state is not in the
         // row data (RowList.update).
         const toggle = (keys, key) => {
@@ -292,6 +310,7 @@ export class HaravaWindow {
         };
         const view = new ListPage(row => planRow(row, {
             isSelected: key => !unselected.has(key),
+            isLocked: () => bulkRemoving,
             // A click on a check box changes only the summary and the red
             // button, not the rows: the check box keeps the keyboard focus.
             select: (key, selected) => {
@@ -328,13 +347,49 @@ export class HaravaWindow {
             if (this.window.get_focus() === null || view.list.find(isRow) === -1)
                 view.list.focus(sectionKeys.includes(section) ? position : position - 1);
         };
+        const syncControls = () => {
+            const active = this._activeTask;
+            if (scanning > 0) {
+                scanStack.visible_child_name = 'busy';
+                scanSpinner.spinning = true;
+                scan.sensitive = false;
+                scanWrap.tooltip_text = 'Scanning…';
+            } else {
+                scanStack.visible_child_name = 'idle';
+                scanSpinner.spinning = false;
+                scan.sensitive = !bulkRemoving;
+                scanWrap.tooltip_text = bulkRemoving ? 'Wait for the removal to finish before scanning.' : null;
+            }
+            if (bulkRemoving) {
+                const task = active?.isBulkList ? active : {kind: 'remove', label: 'Removing…', total: 0, stopping: false};
+                const status = progressStatus(task, task.progress ?? null, this._queuedCount);
+                removeWrap.visible = true;
+                removeSelected.visible = true;
+                removeSelected.remove_css_class('destructive-action');
+                removeStack.visible_child_name = 'busy';
+                removeSpinner.spinning = true;
+                removeBusyLabel.label = status.button;
+                removeSelected.sensitive = !task.stopping;
+                removeWrap.tooltip_text = status.buttonTooltip;
+                return;
+            }
+            removeSelected.add_css_class('destructive-action');
+            removeStack.visible_child_name = 'idle';
+            removeSpinner.spinning = false;
+            removeWrap.tooltip_text = null;
+            if (shown === null)
+                return;
+            const {canApprove, selection: chosen} = removalList(shown, unselected, new Date());
+            removeWrap.visible = canApprove;
+            removeSelected.visible = canApprove;
+            removeSelected.sensitive = canApprove && chosen.sections.length > 0 && scanning === 0;
+        };
         // The summary tells the selection (removalList), and the red button
         // is active only with a selection.
         const showSummary = () => {
-            const {summary, detail, canApprove, selection: chosen} = removalList(shown, unselected, new Date());
+            const {summary, detail} = removalList(shown, unselected, new Date());
             view.showSummary(summary, detail);
-            removeSelected.visible = canApprove;
-            removeSelected.sensitive = canApprove && chosen.sections.length > 0;
+            syncControls();
         };
         const showList = pending => {
             const message = scanning === 0 ? newScanMessage(shown, pending, new Date()) : null;
@@ -358,16 +413,27 @@ export class HaravaWindow {
         };
         // A new list replaces the list that the page shows. The scan removes
         // nothing in any mode (ADR 0007).
-        const scan = new Gtk.Button({label: 'Scan'});
+        const scanSpinner = new Gtk.Spinner();
+        const scanStack = new Gtk.Stack({hhomogeneous: false});
+        scanStack.add_named(new Gtk.Label({label: 'Scan'}), 'idle');
+        scanStack.add_named(hbox(6, [scanSpinner, new Gtk.Label({label: 'Scanning…'})],
+            {halign: Gtk.Align.CENTER}), 'busy');
+        const scan = new Gtk.Button({child: scanStack});
+        const scanWrap = hbox(0, [scan], {valign: Gtk.Align.CENTER});
         scan.connect('clicked', async () => {
+            if (scanning > 0 || bulkRemoving)
+                return;
             scanning++;
+            syncControls();
             try {
-                await this._command(['clean', '--dry-run'], 'The scan is done. Nothing was removed.');
+                await this._command(['clean', '--dry-run'], 'The scan is done. Nothing was removed.', false,
+                    {kind: 'scan', label: 'Scanning…'});
             } finally {
                 scanning--;
+                syncControls();
             }
         });
-        view.actions.append(scan);
+        view.actions.append(scanWrap);
         const showAll = new Gtk.Button({label: 'Show all'});
         showAll.connect('clicked', () => {
             if (sectionKeys.every(key => openSections.has(key)))
@@ -377,9 +443,20 @@ export class HaravaWindow {
             showList(shown);
         });
         view.actions.append(showAll);
-        const removeSelected = new Gtk.Button({label: 'Remove selected…', css_classes: ['destructive-action']});
-        removeSelected.connect('clicked', () => this._removeList());
-        view.actions.append(removeSelected);
+        const removeSpinner = new Gtk.Spinner();
+        const removeBusyLabel = new Gtk.Label({label: 'Stop'});
+        const removeStack = new Gtk.Stack({hhomogeneous: true});
+        removeStack.add_named(new Gtk.Label({label: 'Remove selected…'}), 'idle');
+        removeStack.add_named(hbox(6, [removeSpinner, removeBusyLabel], {halign: Gtk.Align.CENTER}), 'busy');
+        const removeSelected = new Gtk.Button({child: removeStack, css_classes: ['destructive-action']});
+        const removeWrap = hbox(0, [removeSelected], {valign: Gtk.Align.CENTER});
+        removeSelected.connect('clicked', () => {
+            if (bulkRemoving)
+                this._stopActiveRemoval();
+            else
+                this._removeList();
+        });
+        view.actions.append(removeWrap);
         return {
             title: 'Removal list',
             icon: 'document-edit-symbolic',
@@ -395,6 +472,13 @@ export class HaravaWindow {
             // The list that the page shows, and its selection.
             shown: () => shown,
             selection: () => selection(shown, unselected),
+            isBusy: () => bulkRemoving || scanning > 0,
+            setBulkRemoving: active => {
+                bulkRemoving = active;
+                syncControls();
+                view.list.refresh();
+            },
+            syncControls,
         };
     }
 
@@ -451,7 +535,9 @@ export class HaravaWindow {
         if (scope === null)
             return;
         const [args, done] = command(scope);
-        await (decision === 'remove' ? this._remove(args) : this._command(args, done));
+        await (decision === 'remove'
+            ? this._remove(args, false, {total: itemIds(suggestion).length})
+            : this._command(args, done, false, {kind: 'keep', label: 'Keeping…'}));
     }
 
     // Asks about the selection of the page, and removes only that list:
@@ -463,11 +549,12 @@ export class HaravaWindow {
     // (only a scan changes `created`), or its plan ID is not the ID that the
     // page showed after the earlier commands.
     async _removeList() {
-        if (this._asking || this.window.visible_dialog !== null)
+        const page = this._pages.get('list');
+        if (this._asking || page.isBusy() || this.window.visible_dialog !== null)
             return;
         this._asking = true;
+        let runPromise = null;
         try {
-            const page = this._pages.get('list');
             const created = page.shown()?.created;
             await this._queue;
             const planId = page.shown()?.plan_id;
@@ -478,19 +565,25 @@ export class HaravaWindow {
                 this._showToast({text: 'The list changed. Examine it, then remove again.', stays: true});
                 return;
             }
-            const question = removalQuestion(list.pending, page.selection(),
+            const chosen = page.selection();
+            const question = removalQuestion(list.pending, chosen,
                 {status: list.status, timer, now: new Date()});
             if (question === null || this.window.visible_dialog !== null)
                 return;
             const answer = await askRemoval(this.window, question);
-            if (answer !== null)
-                this._remove(question.command(answer.turnOn), true);
+            if (answer !== null) {
+                page.setBulkRemoving(true);
+                runPromise = this._remove(question.command(answer.turnOn), true,
+                    {total: chosen.count, isBulkList: true}).finally(() => page.setBulkRemoving(false));
+            }
         } catch (error) {
             if (!isCancelled(error))
                 this._showToast({text: `Cannot read the list. ${error.reason ?? error.message}`, stays: true});
         } finally {
             this._asking = false;
         }
+        if (runPromise !== null)
+            await runPromise;
     }
 
     // Removes one entry of the removal list. The read has no cancellable: a
@@ -498,28 +591,30 @@ export class HaravaWindow {
     async _removeListed(entry) {
         const {question, command} = approveOne(entry, HOME);
         if (await ask(this.window, question) !== null)
-            await this._remove(async () => command(await runHaravaJson(['pending', '--json'], null)), true);
+            await this._remove(async () => command(await runHaravaJson(['pending', '--json'], null)), true, {total: 1});
     }
 
     // Removes the members of a group row that the window showed.
     async _removeGroup(group) {
         const {question, command} = approveGroup(group, HOME);
-        if (await ask(this.window, question) !== null)
-            await this._remove(async () => command(await runHaravaJson(['pending', '--json'], null)), true);
+        if (await ask(this.window, question) !== null) {
+            await this._remove(async () => command(await runHaravaJson(['pending', '--json'], null)), true,
+                {total: group.count});
+        }
     }
 
     // "Keep" of an entry of the removal list asks nothing. The message stays
     // until a person closes it.
     _keepListed(entry) {
         const {args, message} = keepEntry(entry, HOME);
-        return this._command(args, message, true);
+        return this._command(args, message, true, {kind: 'keep', label: 'Keeping…'});
     }
 
     // "Keep" of a group row asks, because it keeps many items.
     async _keepGroup(group) {
         const {question, args, message} = keepGroupQuestion(group, HOME);
         if (await ask(this.window, question) !== null)
-            await this._command(args, message, true);
+            await this._command(args, message, true, {kind: 'keep', label: 'Keeping…'});
     }
 
     // "Rule…" of a row: the question shows the value of the setting in the
@@ -563,7 +658,7 @@ export class HaravaWindow {
             const {args, message} = ruleCommand(setting, value, roots);
             await runHarava(args, null, this._app.terminate);
             return {text: message, stays: false};
-        });
+        }, {kind: 'rule', label: 'Saving setting…'});
     }
 
     // "Keep…" of an image row. The kept images come from the config at the
@@ -577,7 +672,7 @@ export class HaravaWindow {
             const current = await runHaravaConfig(['config', 'get', 'keep_images'], null);
             await runHarava(keepImageCommand(question.value, current), null, this._app.terminate);
             return {text: current.includes(question.value) ? question.already : question.added, stays: true};
-        });
+        }, {kind: 'keep', label: 'Keeping…'});
     }
 
     // harava refuses a path in the tool storage.
@@ -593,16 +688,17 @@ export class HaravaWindow {
         });
         if (answer !== null) {
             await this._command(['root', 'add', '--policy', 'suggest-only', '--', entry.path],
-                `${path} is a cleaning path now, with the policy suggest-only.`);
+                `${path} is a cleaning path now, with the policy suggest-only.`, false,
+                {kind: 'rule', label: 'Adding cleaning path…'});
         }
     }
 
     // A command that changes state, and the message for its end.
-    _command(args, done, stays = false) {
+    _command(args, done, stays = false, meta = {}) {
         return this._run(async () => {
             await runHarava(args, null, this._app.terminate);
             return {text: done, stays};
-        });
+        }, meta);
     }
 
     // A removal of suggestions, or of the removal list with `isList`. Its
@@ -610,46 +706,70 @@ export class HaravaWindow {
     // gives the arguments at the time of the command. The removal counts from
     // the click, also while it waits for the commands of the earlier clicks,
     // so that "Quit" asks before it drops the removal.
-    _remove(args, isList = false) {
+    _remove(args, isList = false, meta = {}) {
         this._app.countRemoval(1);
-        return this._run(async () => {
+        return this._run(async task => {
             try {
                 const command = typeof args === 'function' ? await args() : args;
-                const report = await runHaravaJson(command, null, this._app.terminate);
+                const fullCommand = command.includes('--progress') ? command : [...command, '--progress'];
+                const report = await runHaravaJson(fullCommand, {
+                    terminate: this._app.terminate,
+                    stop: task.stopCancellable,
+                    onProgress: event => this._onProgress(task, event),
+                });
+                this._flushProgress(task);
                 this._lastRemoval = {report, time: new Date()};
                 return removalResult(report, isList);
             } finally {
                 this._app.countRemoval(-1);
             }
-        });
+        }, {kind: 'remove', label: 'Removing…', ...meta});
     }
 
     // Runs a task after the tasks of the earlier clicks, shows the message
     // that it gives, and reads the list again. The application stays until
     // the task ends, also when the window closes: an exit in the middle would
-    // close the pipes of its command (harava.js). Only the action `quit` stops
-    // the command.
-    _run(task) {
+    // close the pipes of its command (harava.js). Only the action `quit` or
+    // the Stop button stops the command.
+    _run(taskFn, meta = {}) {
         // A person who starts a command saw the earlier messages.
         this._messages.forEach(toast => toast.dismiss());
         this._messages = [];
         this._app.hold();
-        this._setWaiting(1);
+        this._queuedCount++;
+        this._syncBusyUi();
         this._queue = this._queue.then(async () => {
+            this._queuedCount--;
+            const task = {
+                kind: meta.kind ?? 'other',
+                label: meta.label ?? 'Working…',
+                total: meta.total ?? 0,
+                progress: null,
+                stopping: false,
+                stopCancellable: meta.kind === 'remove' ? new Gio.Cancellable() : null,
+                isBulkList: Boolean(meta.isBulkList),
+            };
+            this._activeTask = task;
+            this._hasAppliedProgress = false;
+            this._pendingProgress = null;
+            this._syncBusyUi();
             try {
-                await this._runNow(task);
+                await this._runNow(taskFn, task);
             } finally {
-                this._setWaiting(-1);
+                this._clearProgressTimer();
+                this._pendingProgress = null;
+                this._activeTask = null;
+                this._syncBusyUi();
                 this._app.release();
             }
         });
         return this._queue;
     }
 
-    async _runNow(task) {
+    async _runNow(taskFn, task) {
         let message;
         try {
-            message = await task();
+            message = await taskFn(task);
         } catch (error) {
             message = {text: error.reason ?? error.message, stays: true};
         }
@@ -661,9 +781,79 @@ export class HaravaWindow {
         await this.reload();
     }
 
-    _setWaiting(change) {
-        this._waiting += change;
-        this._spinner.spinning = this._waiting > 0;
+    _clearProgressTimer() {
+        if (this._progressTimer !== 0) {
+            GLib.Source.remove(this._progressTimer);
+            this._progressTimer = 0;
+        }
+    }
+
+    // Applies the first progress event immediately, then coalesces rapid
+    // updates every 100 ms so large removals keep the window responsive.
+    _onProgress(task, event) {
+        if (this._activeTask !== task || this._cancellable.is_cancelled())
+            return;
+        if (!this._hasAppliedProgress) {
+            this._hasAppliedProgress = true;
+            task.progress = event;
+            this._syncBusyUi();
+            return;
+        }
+        this._pendingProgress = event;
+        if (this._progressTimer === 0) {
+            this._progressTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
+                this._progressTimer = 0;
+                if (this._activeTask === task && this._pendingProgress !== null && !this._cancellable.is_cancelled()) {
+                    task.progress = this._pendingProgress;
+                    this._pendingProgress = null;
+                    this._syncBusyUi();
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    }
+
+    _flushProgress(task) {
+        this._clearProgressTimer();
+        if (this._activeTask === task && this._pendingProgress !== null && !this._cancellable.is_cancelled()) {
+            task.progress = this._pendingProgress;
+            this._pendingProgress = null;
+            this._syncBusyUi();
+        }
+    }
+
+    _stopActiveRemoval() {
+        const task = this._activeTask;
+        if (!task || task.kind !== 'remove' || task.stopping)
+            return;
+        task.stopping = true;
+        this._flushProgress(task);
+        this._syncBusyUi();
+        task.stopCancellable?.cancel();
+    }
+
+    _syncBusyUi() {
+        if (this._cancellable.is_cancelled())
+            return;
+        const active = this._activeTask;
+        const busy = active !== null || this._queuedCount > 0;
+        this._spinner.spinning = busy;
+        if (active !== null) {
+            const status = progressStatus(active, active.progress, this._queuedCount);
+            this._spinner.tooltip_text = status.tooltip;
+        } else if (this._queuedCount > 0) {
+            this._spinner.tooltip_text = `${this._queuedCount} waiting.`;
+        } else {
+            this._spinner.tooltip_text = null;
+        }
+        const removing = active?.kind === 'remove';
+        this._stopWrap.visible = removing;
+        this._stopButton.visible = removing;
+        if (removing) {
+            this._stopButton.sensitive = !active.stopping;
+            this._stopWrap.tooltip_text = active.stopping ? 'Stopping removal…' : 'Stop removal';
+        }
+        this._pages.get('list')?.syncControls();
     }
 
     // A message with `stays`, for example an error, stays until a person
@@ -729,7 +919,8 @@ class HaravaApplication extends Adw.Application {
         super.vfunc_startup();
         const style = new Gtk.CssProvider();
         style.load_from_string('toast { border-radius: 24px; }\n' +
-            'button.harava-row-button { min-height: 24px; padding: 4px 6px; }');
+            'button.harava-row-button { min-height: 24px; padding: 4px 6px; }\n' +
+            'button.harava-header-stop { min-width: 20px; min-height: 24px; padding: 0 2px; }');
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), style,
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
         this._installSizeColors();

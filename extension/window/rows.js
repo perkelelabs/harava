@@ -298,6 +298,7 @@ function emptyColumns(buttons) {
 function sectionCheck(section, on) {
     const check = new Gtk.CheckButton({
         active: on.isSelected(section.key),
+        sensitive: !(on.isLocked?.() ?? false),
         tooltip_text: section.title,
         valign: Gtk.Align.CENTER,
     });
@@ -307,6 +308,7 @@ function sectionCheck(section, on) {
         const selected = on.isSelected(section.key);
         if (check.active !== selected)
             check.active = selected;
+        check.sensitive = !(on.isLocked?.() ?? false);
     };
     return {check, refresh};
 }
@@ -350,14 +352,19 @@ function planSectionRow({section, canApprove}, on) {
 // An entry starts under the title of its section, and a member of an open
 // group under the title of the group.
 function planEntryRow({entry, canApprove, member}, on) {
-    const widget = listRow(planTexts(entry), formatBytes(entry.bytes), [buttonColumns([
+    const columns = buttonColumns([
         canApprove ? planButton('Remove…', () => on.remove(entry), ['error']) : null,
         isImage(entry) ? planButton('Keep…', () => on.keepImage(entry))
             : canApprove ? planButton('Keep', () => on.keep(entry)) : null,
         entry.path !== null ? planButton('Open', () => on.open(entry)) : null,
         planButton('Rule…', () => on.rule(entry)),
-    ])], sizeBand(entry.bytes));
+    ]);
+    columns.sensitive = !(on.isLocked?.() ?? false);
+    const widget = listRow(planTexts(entry), formatBytes(entry.bytes), [columns], sizeBand(entry.bytes));
     widget.margin_start += SECTION_INDENT + (member ? ARROW_WIDTH : 0);
+    widget.refresh = () => {
+        columns.sensitive = !(on.isLocked?.() ?? false);
+    };
     return widget;
 }
 
@@ -376,16 +383,21 @@ function planGroupRow({group, canApprove}, on) {
         }),
     ]);
     const {button, refresh} = openButton(texts, () => on.isGroupOpen(group.key), () => on.toggle(group));
-    const widget = rowBox(button, formatBytes(group.bytes), [buttonColumns([
+    const columns = buttonColumns([
         canApprove ? planButton('Remove…', () => on.removeGroup(group), ['error']) : null,
         canApprove ? planButton('Keep', () => on.keepGroup(group)) : null,
         planButton('Open', () => on.openGroup(group)),
         planButton('Rule…', () => on.ruleGroup(group)),
-    ])], sizeBand(group.bytes));
+    ]);
+    columns.sensitive = !(on.isLocked?.() ?? false);
+    const widget = rowBox(button, formatBytes(group.bytes), [columns], sizeBand(group.bytes));
     // The arrow starts under the title of the section, where the texts of
     // the entry rows start.
     widget.margin_start += SECTION_INDENT - BUTTON_PADDING;
-    widget.refresh = refresh;
+    widget.refresh = () => {
+        refresh();
+        columns.sensitive = !(on.isLocked?.() ?? false);
+    };
     return widget;
 }
 
@@ -551,6 +563,11 @@ export class RowList {
             if (stays)
                 this._focusAgain(focus);
         }
+        this.refresh();
+    }
+
+    // Refreshes the widgets on the screen without rebuilding rows.
+    refresh() {
         for (let child = this._view.get_first_child(); child; child = child.get_next_sibling())
             child.get_first_child()?.refresh?.();
     }

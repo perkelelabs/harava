@@ -128,7 +128,20 @@ function shows(root, pattern) {
 }
 
 function buttonText(button) {
-    return button.label ?? button.child?.label;
+    if (button.label)
+        return button.label;
+    if (button.child instanceof Gtk.Label)
+        return button.child.label;
+    if (button.child instanceof Gtk.Stack) {
+        const visible = button.child.visible_child;
+        if (visible instanceof Gtk.Label)
+            return visible.label;
+        if (visible) {
+            const found = [...widgets(visible)].find(widget => widget instanceof Gtk.Label && widget.get_mapped());
+            return found?.label ?? null;
+        }
+    }
+    return null;
 }
 
 // The row of a list, from its name: the parent of the row content.
@@ -565,8 +578,8 @@ async function runChecks(app) {
     click(row(root, 'myapp-* (2)'), 'Remove all…');
     await waitForDialog();
     await answer('Remove these 2');
-    await waitForCall(`remove ${MEMBERS} --json`);
-    expect('remove a group one time', actions(), [`remove ${MEMBERS} --json`]);
+    await waitForCall(`remove ${MEMBERS} --json --progress`);
+    expect('remove a group one time', actions(), [`remove ${MEMBERS} --json --progress`]);
     expect('the result of the removal shows', shows(root, 'Removed 2 items, 4.4 GB.'), true);
     await waitFor('the menu reads the status', () => readFile(`${SHELL_FAKE}/calls.log`).includes('status'));
 
@@ -574,7 +587,7 @@ async function runChecks(app) {
     click(row(root, 'myapp-* (2)'), 'Remove all…');
     await waitForDialog();
     await answer('Remove now and later');
-    await waitForCall(`remove --standing ${GROUP} ${MEMBERS} --json`);
+    await waitForCall(`remove --standing ${GROUP} ${MEMBERS} --json --progress`);
     expect('the result tells the standing rule', shows(root, 'Removed 2 items, 4.4 GB.\n' +
         `The next clean removes old similar items: standing rule ${GROUP}.`), true);
 
@@ -744,8 +757,8 @@ async function runChecks(app) {
     writeFake('plan_id', 'feedfacecafebeef');
     writeFake('skipped', TEMPORARY);
     await answer('Remove this item');
-    await waitForCall(`approve --plan feedfacecafebeef --only ${TEMPORARY} --json`);
-    expect('only one command', actions(), [`approve --plan feedfacecafebeef --only ${TEMPORARY} --json`]);
+    await waitForCall(`approve --plan feedfacecafebeef --only ${TEMPORARY} --json --progress`);
+    expect('only one command', actions(), [`approve --plan feedfacecafebeef --only ${TEMPORARY} --json --progress`]);
     expect('the result of harava shows',
         shows(root, `Removed 0 items. Skipped 1. tmpk2j4h1x9: it changed after the plan\n${STAYS}`), true);
     expect('the skipped entry stays in the list', rowNames(root).includes('/home/user/tmp/tmpk2j4h1x9'), true);
@@ -798,8 +811,8 @@ async function runChecks(app) {
     click(root, REMOVE);
     await waitForDialog();
     await answer('Remove 2 items, 18 GB');
-    await waitForCall(`approve --plan ${PLAN} --json`);
-    expect('all sections: one command with no --only', actions(), [`approve --plan ${PLAN} --json`]);
+    await waitForCall(`approve --plan ${PLAN} --json --progress`);
+    expect('all sections: one command with no --only', actions(), [`approve --plan ${PLAN} --json --progress`]);
     await waitFor('the result', () => shows(root, 'Removed 2 items, 18 GB.'));
     click(root, 'History');
     await waitFor('the history', () => current()._stack.visible_child_name === 'history');
@@ -813,8 +826,8 @@ async function runChecks(app) {
         [{title: 'Remove 1 item, 1.0 GB?', buttons: ['Cancel', 'Remove 1 item, 1.0 GB']},
             [[NAMES, '1 item', '1.0 GB']], true]);
     await answer('Remove 1 item, 1.0 GB');
-    await waitForCall(`approve --plan ${PLAN} --only ${TEMPORARY} --json`);
-    expect('one section: one command with --only', actions(), [`approve --plan ${PLAN} --only ${TEMPORARY} --json`]);
+    await waitForCall(`approve --plan ${PLAN} --only ${TEMPORARY} --json --progress`);
+    expect('one section: one command with --only', actions(), [`approve --plan ${PLAN} --only ${TEMPORARY} --json --progress`]);
     await waitFor('the result', () => shows(root, 'Removed 1 item, 1.0 GB.'));
     // The fake removes nothing, thus the list stays the same.
     expect('the section that is not selected stays not selected after the removal',
@@ -869,7 +882,7 @@ async function runChecks(app) {
         .map(entry => entry.id);
     await waitFor('the command of the selection', () => actions().length === 1);
     expect('the command has each item of the selected sections', actions()[0].split(' ')
-        .filter(word => word !== '--only').sort(), ['approve', '--plan', LONG_PLAN, '--json', ...only].sort());
+        .filter(word => word !== '--only').sort(), ['approve', '--plan', LONG_PLAN, '--json', '--progress', ...only].sort());
     await quiet();
     sectionCheck('Dangling image · container image').active = true;
     sectionCheck(NAMES).active = true;
@@ -883,7 +896,7 @@ async function runChecks(app) {
     click(root, REMOVE);
     await waitForDialog();
     await answer('Remove 950 items, 108 GB');
-    await waitForCall(`approve --plan ${LONG_PLAN} --json`);
+    await waitForCall(`approve --plan ${LONG_PLAN} --json --progress`);
     const result = `Removed 947 items, 105 GB. Skipped 2. Failed 1.\n${STAYS}`;
     await waitFor('the result with skipped items', () => shows(root, result));
     await shot('result');
@@ -919,17 +932,17 @@ async function runChecks(app) {
     writeFake('plan_id', 'feedfacecafebeef');
     await current().reload();
     await answer('Remove 2 items, 18 GB');
-    await waitForCall(`approve --plan ${PLAN} --json`);
+    await waitForCall(`approve --plan ${PLAN} --json --progress`);
     expect('a list that a new scan replaced is refused',
         shows(root, /^the pending plan is feedfacecafebeef, not /), true);
-    expect('only one command for a refused list', actions(), [`approve --plan ${PLAN} --json`]);
+    expect('only one command for a refused list', actions(), [`approve --plan ${PLAN} --json --progress`]);
 
     await open('dry-run', 'list');
     click(root, REMOVE);
     await waitForDialog();
     writeFake('plan_id', 'null');
     await answer('Remove 2 items, 18 GB');
-    await waitForCall(`approve --plan ${PLAN} --json`);
+    await waitForCall(`approve --plan ${PLAN} --json --progress`);
     // The window reads the list again after the menu read the status.
     await waitFor('the empty list', () => shows(root, 'The removal list is empty'));
     expect('a list that the timer cleared is refused', [
@@ -1011,24 +1024,33 @@ async function runChecks(app) {
     await waitForDialog();
     expect('the second click asks about the new list', question().title, 'Remove 2 items, 18 GB?');
     await answer('Remove 2 items, 18 GB');
-    await waitForCall('approve --plan feedfacecafebeef --json');
+    await waitForCall('approve --plan feedfacecafebeef --json --progress');
     await waitFor('the result', () => shows(root, 'Removed 2 items, 18 GB.'));
 
-    // "Scan", then "Remove selected…" at once. The click waits for the
-    // scan, and the scan gives a list of a new scan: the person did not see
-    // it, thus no question opens.
+    // During "Scan", the Scan button shows "Scanning…" and is disabled with a
+    // wrapper tooltip, Remove selected… is disabled, and the spinner tooltip
+    // shows "Scanning…". After the scan ends, both buttons re-enable with the
+    // new list.
     root = await open('dry-run', 'list');
     await dismissAll();
     click(root, 'Scan');
     writeList([...fixture('pending.json').entries, listed('cargo', 300000000, 'build_output', 'cargo_target',
         'Cargo build output', '/home/user/tmp/myapp/target')], '2026-11-26T13:20:00Z');
-    click(root, REMOVE);
+    await waitFor('Scan shows Scanning…', () => shows(root, 'Scanning…'));
+    const scanBtn = button(root, 'Scanning…');
+    expect('during Scan, Scan and Remove selected… are disabled with Scanning… tooltips', [
+        scanBtn.is_sensitive(),
+        scanBtn.get_parent().tooltip_text,
+        button(root, REMOVE).is_sensitive(),
+        current()._spinner.spinning,
+        current()._spinner.tooltip_text,
+    ], [false, 'Scanning…', false, true, 'Scanning…']);
     await waitForCall('clean --dry-run');
     await waitFor('the end of the scan', () => shows(root, 'Cargo build output'));
     await quiet();
-    expect('a scan that ends while the click waits opens no question, and the message tells that the list changed',
-        [dialog(), messages().includes(LIST_CHANGED), actions(), pageSummary()],
-        [null, true, ['clean --dry-run'], ['Selected: 3 items, 19 GB', scanAt('2026-11-26T13:20:00Z')]]);
+    expect('after Scan, Scan and Remove selected… re-enable for the new list',
+        [button(root, 'Scan').is_sensitive(), button(root, REMOVE).is_sensitive(), actions(), pageSummary()],
+        [true, true, ['clean --dry-run'], ['Selected: 3 items, 19 GB', scanAt('2026-11-26T13:20:00Z')]]);
 
     // A read that gives the list of a new scan.
     root = await open('dry-run', 'list');
@@ -1094,9 +1116,9 @@ async function runChecks(app) {
         [question().title, questionRows(), messages().includes(LIST_CHANGED)],
         ['Remove 1 item, 17 GB?', [[GO, '1 item', '17 GB']], false]);
     await answer('Remove 1 item, 17 GB');
-    await waitForCall(`approve --plan ${keptPlan} --json`);
+    await waitForCall(`approve --plan ${keptPlan} --json --progress`);
     expect('the approval has the plan ID after the keep', actions(),
-        [`keep ${TEMPORARY}`, `approve --plan ${keptPlan} --json`]);
+        [`keep ${TEMPORARY}`, `approve --plan ${keptPlan} --json --progress`]);
 
     // Automatic removal: the check box of the question.
     const automatic = () => [...widgets(dialog())].filter(isLabel(/^• /)).at(-1).label;
@@ -1147,15 +1169,15 @@ async function runChecks(app) {
     click(root, REMOVE);
     await waitForDialog();
     await answer('Remove 2 items, 18 GB');
-    await waitForCall(`approve --plan ${PLAN} --json`);
-    expect('with the box off, the command has no --apply', actions(), [`approve --plan ${PLAN} --json`]);
+    await waitForCall(`approve --plan ${PLAN} --json --progress`);
+    expect('with the box off, the command has no --apply', actions(), [`approve --plan ${PLAN} --json --progress`]);
     await open('dry-run', 'list');
     click(root, REMOVE);
     await waitForDialog();
     turnOnBox().active = true;
     await answer('Remove 2 items, 18 GB');
-    await waitForCall(`approve --plan ${PLAN} --apply --json`);
-    expect('with the box on, the command has --apply', actions(), [`approve --plan ${PLAN} --apply --json`]);
+    await waitForCall(`approve --plan ${PLAN} --apply --json --progress`);
+    expect('with the box on, the command has --apply', actions(), [`approve --plan ${PLAN} --apply --json --progress`]);
     expect('the result tells the mode', shows(root, 'Removed 2 items, 18 GB.\nThe mode is now apply.'), true);
 
     const PAUSED = `• Automatic removal is paused until ${formatClock('2026-11-26T15:00:00Z', new Date())}.`;
@@ -1311,9 +1333,9 @@ async function runChecks(app) {
     await answer('Remove these 1100');
     await waitFor('the command of the group', () => actions().length === 1);
     const words = actions()[0].split(' ');
-    expect('the removal of a group has --only for exactly the members', [words.slice(0, 3), words.at(-1),
+    expect('the removal of a group has --only for exactly the members', [words.slice(0, 3), words.slice(-2),
         words.filter(word => word === '--only').length, words.filter((_, i) => words[i - 1] === '--only').sort()],
-    [['approve', '--plan', LONG_PLAN], '--json', 1100, SMALL_IDS]);
+    [['approve', '--plan', LONG_PLAN], ['--json', '--progress'], 1100, SMALL_IDS]);
     expect('the removal of a group has no large entry', words.some(word => /^large-|^5b4a|^0d9c/.test(word)), false);
     const notRemoved = new Set(['s0001', 's0002', 's0003', 's0004', 's0005', 's0006']);
     const removedBytes = SMALL_LIST.filter(entry => SMALL_IDS.includes(entry.id) && !notRemoved.has(entry.id))
@@ -1345,8 +1367,8 @@ async function runChecks(app) {
     await waitForDialog();
     expect('the removal of one member asks', question().title, 'Remove /home/user/tmp/s1099, 31 kB?');
     await answer('Remove this item');
-    await waitForCall(`approve --plan ${LONG_PLAN} --only s1099 --json`);
-    expect('the removal of one member has one --only', actions(), [`approve --plan ${LONG_PLAN} --only s1099 --json`]);
+    await waitForCall(`approve --plan ${LONG_PLAN} --only s1099 --json --progress`);
+    expect('the removal of one member has one --only', actions(), [`approve --plan ${LONG_PLAN} --only s1099 --json --progress`]);
     groupHeader().emit('clicked');
     await waitFor('the group closes', () => listView().length === 7);
 
@@ -1865,6 +1887,7 @@ async function runChecks(app) {
     expect('Scan runs clean only with --dry-run', calls().filter(line => /^clean/.test(line)),
         ['clean --dry-run']);
     await waitFor('the end of the scan', () => shows(root, 'The scan is done. Nothing was removed.'));
+    await quiet();
     writeFake('busy', '');
     click(root, 'Scan');
     await waitFor('the refused scan', () => shows(root, 'another harava run is active'));
@@ -1948,13 +1971,126 @@ async function runChecks(app) {
     current().showPage('no-such-page');
     expect('an unknown page', current()._stack.visible_child_name, 'suggestions');
 
+    // Live removal progress, busy button state, disabled list controls, and
+    // Stop on Removal list + Suggestions.
+    const PROG_LIST = [
+        listed('p1', 2e9, 'temporary', 'temp_name', 'name of a temporary-file program', '/home/user/tmp/tmp11111111'),
+        listed('p2', 3e9, 'temporary', 'temp_name', 'name of a temporary-file program', '/home/user/tmp/tmp22222222'),
+        listed('p3', 4e9, 'temporary', 'temp_name', 'name of a temporary-file program', '/home/user/tmp/tmp33333333'),
+        listed('p4', 5e9, 'build_output', 'cargo_target', 'Cargo build output', '/home/user/src/app/target'),
+    ];
+    root = await open('dry-run', 'list');
+    await dismissAll();
+    writeList(PROG_LIST);
+    await current().reload();
+    await quiet();
+    await expandAll();
+    writeFake('slow-approve', '1.2');
+    click(root, REMOVE);
+    await waitForDialog();
+    await answer('Remove 4 items, 14 GB');
+
+    // Wait for item 2 to be active so we see live progress (1 item completed,
+    // item 2 running -> "Stop (2 / 4)" and freed bytes in tooltip).
+    await waitFor('live progress reaches item 2 of 4', () =>
+        /^Removing 2 of 4 items: /.test(current()._spinner.tooltip_text ?? ''), 8000);
+    const stopListBtn = button(root, /^Stop \(2 \/ 4\)$/);
+    expect('bulk removal switches Remove selected… to neutral clickable Stop (X / Y)', [
+        stopListBtn.has_css_class('destructive-action'),
+        stopListBtn.is_sensitive(),
+        stopListBtn.get_parent().tooltip_text?.endsWith('Click to stop.'),
+        current()._spinner.spinning,
+        /^Removing 2 of 4 items: name-p2 \(2\.0 GB freed\)$/.test(current()._spinner.tooltip_text),
+        current()._stopButton.visible,
+        current()._stopButton.is_sensitive(),
+    ], [false, true, true, true, true, true, true]);
+    const listRowButtons = buttons(row(root, '/home/user/tmp/tmp11111111'));
+    const sectionArrow = [...widgets(row(root, NAMES))]
+        .find(widget => widget instanceof Gtk.Button && widget.opacity > 0 && widget.has_css_class('flat'));
+    expect('during bulk removal, Scan, section check boxes, and row buttons are disabled while section arrows stay active', [
+        button(root, 'Scan').is_sensitive(),
+        sectionCheck(NAMES).is_sensitive(),
+        listRowButtons.every(btn => !btn.is_sensitive()),
+        sectionArrow?.is_sensitive(),
+    ], [false, false, true, true]);
+
+    // Verify layout at 900 px and 840 px width during active removal.
+    window().set_default_size(900, 720);
+    await sleep(250);
+    expect('no clipped header titles at 900 px during removal', ellipsizedTitles(root), []);
+    await shot('removal-progress-900');
+    window().set_default_size(840, 720);
+    await sleep(250);
+    expect('no clipped header titles at 840 px during removal', ellipsizedTitles(root), []);
+    await shot('removal-progress-840');
+    window().set_default_size(900, 720);
+
+    // Click the in-place Stop button on Removal list.
+    const activeStopBtn = button(root, /^Stop \(\d+ \/ 4\)$/);
+    activeStopBtn.emit('clicked');
+    await waitFor('Stop transitions to disabled Stopping…', () => shows(root, 'Stopping…'));
+    const stoppingBtn = button(root, 'Stopping…');
+    expect('after clicking Stop, both stop buttons disable and show Stopping…', [
+        stoppingBtn.is_sensitive(),
+        /^Stopping after \d+ of 4 items…$/.test(stoppingBtn.get_parent().tooltip_text ?? ''),
+        current()._stopButton.is_sensitive(),
+        /^Stopping after \d+ of 4 items…$/.test(current()._spinner.tooltip_text ?? ''),
+    ], [false, true, false, true]);
+
+    await waitFor('stopped toast after list Stop', () =>
+        messages().some(text => /^Stopped\. Removed \d+ items?/.test(text)), 8000);
+    await quiet();
+    GLib.unlink(`${FAKE}/slow-approve`);
+    expect('after Stop, list reloads remaining items, controls re-enable, and header stop hides', [
+        current()._messages.at(-1).timeout,
+        button(root, REMOVE).has_css_class('destructive-action'),
+        button(root, REMOVE).is_sensitive(),
+        button(root, 'Scan').is_sensitive(),
+        sectionCheck(NAMES).is_sensitive(),
+        current()._stopButton.visible,
+        JSON.parse(readFile(`${FAKE}/pending.json`)).entries.length < 4,
+    ], [0, true, true, true, true, false, true]);
+
+    // A later command works in the same window after Stop.
+    await dismissAll();
+    const stayingRow = rowNames(root).find(name => name.startsWith('/home/user/'));
+    click(row(root, stayingRow), 'Keep');
+    await waitFor('Keep succeeds after Stop', () => shows(root, /^Harava keeps /));
+    await quiet();
+
+    // Header bar Stop icon button stops a Suggestions removal.
+    root = await open('ok', 'suggestions');
+    await dismissAll();
+    writeFake('slow', '30');
+    click(row(root, 'myapp-cache'), 'Remove…');
+    await waitForDialog();
+    await answer('Remove this item');
+    await waitFor('Suggestions removal shows live progress and header Stop icon', () =>
+        current()._stopButton.visible && current()._stopButton.is_sensitive() &&
+        current()._spinner.tooltip_text === 'Removing 1 of 1 item: myapp-cache', 8000);
+    current()._stopButton.emit('clicked');
+    expect('header Stop disables while stopping Suggestions removal', current()._stopButton.is_sensitive(), false);
+    await waitFor('Suggestions Stop shows stopped toast', () =>
+        messages().some(text => /^Stopped\. Removed 0 items\./.test(text)), 8000);
+    await quiet();
+    GLib.unlink(`${FAKE}/slow`);
+    expect('after Suggestions Stop, header Stop hides and next command works', [
+        current()._stopButton.visible,
+        current()._spinner.spinning,
+    ], [false, false]);
+    click(row(root, 'build-scratch'), 'Keep 7d');
+    await waitFor('Keep 7d works after Suggestions Stop', () => shows(root, 'Harava keeps build-scratch for 7 days.'));
+    await quiet();
+    // Reset output.log before the final close-during-removal check.
+    GLib.unlink(`${FAKE}/output.log`);
+
     // The window closes while a removal runs: the removal runs to its end.
     root = await open('ok', 'suggestions');
     writeFake('slow', '');
     click(row(root, 'myapp-cache'), 'Remove…');
     await waitForDialog();
     await answer('Remove this item');
-    await waitFor('the removal starts', () => actions().includes(`remove ${VOLUME} --json`));
+    await waitFor('the removal starts', () => actions().includes(`remove ${VOLUME} --json --progress`));
     expect('the spinner shows during the removal', current()._spinner.spinning, true);
     window().close();
     await sleep(200);
@@ -1997,8 +2133,8 @@ async function runQuitChecks(app) {
     await sleep(300);
     click(root.visible_dialog, 'Remove this item');
     await waitFor('the removal counts', () => removing());
-    expect('a removal that waits for an earlier command counts', calls().includes(`remove ${VOLUME} --json`), false);
-    await waitFor('the removal starts', () => calls().includes(`remove ${VOLUME} --json`), 15000);
+    expect('a removal that waits for an earlier command counts', calls().includes(`remove ${VOLUME} --json --progress`), false);
+    await waitFor('the removal starts', () => calls().includes(`remove ${VOLUME} --json --progress`), 15000);
     expect('a removal runs', removing(), true);
 
     expect('Quit asks during a removal', await quit(), ['Stop the removal?',

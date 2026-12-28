@@ -1,6 +1,6 @@
 # GNOME Shell extension
 
-The extension `harava@repo.pet` in `extension/` shows the state of harava in the GNOME Shell top bar. Its menu opens a window with the lists (`extension/window/`, ADR 0006). They only show the output of harava commands and call `harava` commands (ADR 0001). They do not remove files and do not write `config.json`. They run each command with an asynchronous `Gio.Subprocess`, so a slow command does not block the Shell. A command that changes state (for example `clean`, `remove` or `config set`) runs to its end, also when GNOME Shell disables the extension or a window closes. Then it shows no result. A disable, or the close of a window, stops only the commands that read (`status`, `pending`, `history`, `config get`, `rule list`). Only "Quit" of the context menu stops a command of the window that changes state (see "Context menu"). The window and the preferences window also read the state of `harava.timer` from systemd on the session bus. They do not start or change the timer.
+The extension `harava@repo.pet` in `extension/` shows the state of harava in the GNOME Shell top bar. Its menu opens a window with the lists (`extension/window/`, ADR 0006). They only show the output of harava commands and call `harava` commands (ADR 0001). They do not remove files and do not write `config.json`. They run each command with an asynchronous `Gio.Subprocess`, so a slow command does not block the Shell. A command that changes state (for example `clean`, `remove` or `config set`) runs to its end, also when GNOME Shell disables the extension or a window closes. Then it shows no result. A disable, or the close of a window, stops only the commands that read (`status`, `pending`, `history`, `config get`, `rule list`). Only "Quit" of the context menu or the Stop button stops a command of the window that changes state (see "Context menu" and "Window"). The window and the preferences window also read the state of `harava.timer` from systemd on the session bus. They do not start or change the timer.
 
 The extension supports GNOME Shell 46.
 
@@ -101,9 +101,18 @@ The extension reads `removing` with `Describe` and calls `quit` with `Activate`.
 
 The window reads the list of a page when the page shows, when the window gets the focus and after each command. Only the rows that changed are new, so the list does not scroll to the top after a decision. The lists have no row limit, because the window makes widgets only for the rows on the screen. When a read fails, the page shows the error and "Try again".
 
-The commands run one after the other, in the order of the clicks. A spinner shows while a command runs or waits. A message at the bottom tells the end of a command:
+The commands run one after the other, in the order of the clicks. A spinner in the header bar shows while a command runs or waits, and its hover tooltip shows the live status (for example "Scanning…", "Keeping…", or "Removing 42 of 1585 items: myapp-cache (12 GB freed)"), plus how many commands wait behind it.
 
-- After a removal, the message is the result that harava gives, for example "Removed 60 items, 101 GB. Skipped 2." When one item was skipped or failed, the message has its name and the reason. The button of the message shows the history. When the removal skipped items or could not remove them, its label is "Show details", and the history starts with these items (see the page History). Else its label is "History".
+While any removal runs (`approve` or `remove`, which pass `--progress` to harava), a compact flat stop icon button (`process-stop-symbolic`, tooltip "Stop removal") shows next to the header bar spinner. Clicking it sends `SIGTERM` to that removal only (without blocking later commands) and disables the button while stopping.
+
+On the page "Removal list":
+
+- While a scan runs, "Scan" is disabled and shows a spinner with "Scanning…" (with a hover tooltip on its wrapper box), and "Remove selected…" is disabled.
+- While a bulk removal from "Remove selected…" runs, the red "Remove selected…" button changes in place into a neutral clickable button with a spinner and live counter, for example "Stop (42 / 1585)", with the full status tooltip ending in "Click to stop." Clicking it sends `SIGTERM` to stop the removal cleanly and disables the button as "Stopping…". While the bulk removal runs, "Scan", the section check boxes, and the row action buttons on the page are disabled; section and group expand arrows stay active so you can inspect the list.
+
+A message at the bottom tells the end of a command:
+
+- After a removal, the message is the result that harava gives, for example "Removed 60 items, 101 GB. Skipped 2." When stopped early, it starts with "Stopped." and shows how many items stay in the list or remain, and stays until you close it or start a command. When one item was skipped or failed, the message has its name and the reason. The button of the message shows the history. When the removal skipped items or could not remove them, its label is "Show details", and the history starts with these items (see the page History). Else its label is "History".
 - After a different command, it is a short text.
 - When a command fails, it is the error text of harava.
 
@@ -119,9 +128,9 @@ The commands are in [status.md](status.md), "Commands for decisions".
 
 | Row button | Command |
 |---|---|
-| "Remove…" of an item | Only when the item has an `action`. A question comes first. Then `harava remove <ID> --json`. |
-| "Remove all…" of a group | Only when each member has an `action`. A question shows all members. "Remove these N" runs `harava remove <MEMBER_ID>... --json` with all members of the status that the window showed. |
-| "Remove now and later" | In the question of "Remove…" or "Remove all…", only when `group_decision` is `true`. `harava remove --standing <GROUP_ID> <MEMBER_ID>... --json`. For a single item, the two IDs are the ID of the item. |
+| "Remove…" of an item | Only when the item has an `action`. A question comes first. Then `harava remove <ID> --json --progress`. |
+| "Remove all…" of a group | Only when each member has an `action`. A question shows all members. "Remove these N" runs `harava remove <MEMBER_ID>... --json --progress` with all members of the status that the window showed. |
+| "Remove now and later" | In the question of "Remove…" or "Remove all…", only when `group_decision` is `true`. `harava remove --standing <GROUP_ID> <MEMBER_ID>... --json --progress`. For a single item, the two IDs are the ID of the item. |
 | "Keep" of an item | `harava keep <ID>`, with no question. With `group_decision`, a question offers "Keep this item" and "Keep now and later". |
 | "Keep all" of a group | A question offers "Keep these N" (`harava keep <MEMBER_ID>...`) and "Keep now and later" (`harava keep --standing <GROUP_ID>`). |
 | "Keep 7d" | `harava keep --days 7 <ID>...`. |
@@ -133,8 +142,8 @@ The commands are in [status.md](status.md), "Commands for decisions".
 | Row button | Command |
 |---|---|
 | Check box of a section | No command. It selects the section for "Remove selected…" of the page header, and changes the summary of the page. All sections are selected at the start. |
-| "Remove…" of an item | A short question comes first. Then `harava approve --plan <PLAN_ID> --only <ID> --json`. |
-| "Remove…" of a group row | A question shows all members of the row. "Remove these N" runs `harava approve --plan <PLAN_ID> --only <ID>... --json`, with one `--only` for each member that the row showed. The other items of the list stay. |
+| "Remove…" of an item | A short question comes first. Then `harava approve --plan <PLAN_ID> --only <ID> --json --progress`. |
+| "Remove…" of a group row | A question shows all members of the row. "Remove these N" runs `harava approve --plan <PLAN_ID> --only <ID>... --json --progress`, with one `--only` for each member that the row showed. The other items of the list stay. |
 | "Keep" of an item | `harava keep <ID>`, with no question and no time limit. harava takes the item out of the list. Each row that is not a container image has it, also a volume with no path. |
 | "Keep" of a group row | A question comes first: "Keep N items in DIRECTORY?" It tells that harava does not remove or list these items, that the page Exceptions of the settings shows them as one decision, that "Cancel" there lists them again at the next scan, and that new items in the directory are not kept. "Keep these N" runs `harava keep --group "N items in DIRECTORY" <ID>...`, with the IDs of the members that the row showed. harava refuses the command when a member is not in the list now. |
 | "Keep…" | Only on a row of a container image, at the place of "Keep". It keeps the image with a rule. See "Keep an image". |
@@ -164,9 +173,9 @@ The question has:
 - The red button "Remove N items, SIZE".
 - "Cancel" has the focus at the start, thus Enter cancels. Escape, and a close of the window, also cancel. Enter does not press the red button, also when the button has the focus. A click or the space bar presses it.
 
-With all sections selected, the command is `harava approve --plan <PLAN_ID> --json`. With a part of the sections, it has `--only <ID>` for each item of the selected sections. The plan ID and the item IDs come from the list that the window read before the question. When the list changed after that, for example because of a new scan, the timer or the removal of one item, harava refuses the plan ID and removes nothing.
+With all sections selected, the command is `harava approve --plan <PLAN_ID> --json --progress`. With a part of the sections, it has `--only <ID>` for each item of the selected sections. The plan ID and the item IDs come from the list that the window read before the question. When the list changed after that, for example because of a new scan, the timer or the removal of one item, harava refuses the plan ID and removes nothing.
 
-In the mode `dry-run`, the question has the check box "Turn on automatic removal" below "What happens next". It is off at the start of each question. harava changes the mode only together with the full list, thus the box is active only when all sections are selected. Else the text "Select all groups on the page to turn on automatic removal." shows below it. The box changes the last line of "What happens next" (see the table), but not the text of the red button. With the box on, the command is `harava approve --plan <PLAN_ID> --apply --json`. In the mode `apply`, the question has no check box.
+In the mode `dry-run`, the question has the check box "Turn on automatic removal" below "What happens next". It is off at the start of each question. harava changes the mode only together with the full list, thus the box is active only when all sections are selected. Else the text "Select all groups on the page to turn on automatic removal." shows below it. The box changes the last line of "What happens next" (see the table), but not the text of the red button. With the box on, the command is `harava approve --plan <PLAN_ID> --apply --json --progress`. In the mode `apply`, the question has no check box.
 
 | Mode and timer | The text about the automatic removal |
 |---|---|

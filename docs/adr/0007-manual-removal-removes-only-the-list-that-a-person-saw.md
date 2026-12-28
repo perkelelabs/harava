@@ -18,6 +18,6 @@ The button "Clean now" of the menu made a new list and removed it with no questi
 ## Consequences
 
 - The items that `harava approve` skipped or could not remove stay in the list until the next scan, also an item that is gone. Thus an approval never takes an item out of the list that it did not remove.
-- An `approve` that is killed in the middle writes no new list. The items that it already removed stay in the list until the next scan. Each later approval skips them, and the number on the button of the menu is too high until "Scan again".
+- An `approve` that stops on `SIGTERM` or `SIGINT` saves the remaining pending plan without the items that finished. Only a `SIGKILL` or a crash writes no new list: then the items that it already removed stay in the list until the next scan, each later approval skips them, and the number on the button of the menu is too high until "Scan again".
 - In the mode `apply`, each run of the timer clears the list, but not during a pause. harava refuses the approval of a question that was open at that time.
 - The extra scan when free space goes below the target (ADR 0003) does not refresh the list, because it would replace a list that a person examines. Until "Scan again", the sum of RECLAIMABLE and of the status card can be different from the sum of the list.

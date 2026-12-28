@@ -67,15 +67,22 @@ function parseOptions(cancellableOrOptions, terminate) {
 
 async function readAllUtf8(stream, cancellable) {
     const chunks = [];
-    const decoder = new TextDecoder('utf-8');
+    let total = 0;
     for (;;) {
         const bytes = await stream.read_bytes_async(65536, GLib.PRIORITY_DEFAULT, cancellable);
-        if (bytes.get_size() === 0)
+        const size = bytes.get_size();
+        if (size === 0)
             break;
-        chunks.push(decoder.decode(bytes.toArray(), {stream: true}));
+        chunks.push(bytes.toArray());
+        total += size;
     }
-    chunks.push(decoder.decode());
-    return chunks.join('');
+    const combined = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.length;
+    }
+    return new TextDecoder('utf-8').decode(combined);
 }
 
 async function readProgressStderr(stream, onProgress, cancellable) {

@@ -24,10 +24,12 @@
 #               copy of fixtures/config.json at the first call.
 #   slow        when it exists, `remove` takes the number of seconds in it, by
 #               default 1.
+#   slow-approve when it exists, `approve` sleeps this many seconds per item
+#               and supports live --progress events and graceful SIGTERM.
 #   slow-keep   when it exists, `keep` takes the number of seconds in it.
-#   output.log  for `clean` and a slow `remove`: one line for each call, which
-#               tells if the output got to the extension, the write failed, or
-#               a SIGTERM stopped the command.
+#   output.log  for `clean` and a slow `remove`/`approve`: one line for each
+#               call, which tells if the output got to the extension, the write
+#               failed, or a SIGTERM stopped the command.
 #
 # As harava, `keep` and `config set keep_images` remove the kept entries from
 # the removal list: they write pending.json and a new plan_id. With no entry
@@ -103,21 +105,131 @@ drop_entries() {
 
 # The output of a removal with --json, for the items in standard input.
 removal_report() {
+  local note="$1" stopped="${2:-false}" remaining="${3:-0}" extra_failed="${4:-[]}"
   jq --arg skipped "$(/usr/bin/cat "$state/skipped" 2>/dev/null)" \
     --arg failed "$(/usr/bin/cat "$state/failed" 2>/dev/null)" \
-    --arg notes "$1"$'\n'"$(/usr/bin/cat "$state/notes" 2>/dev/null)" '
+    --arg notes "$note"$'\n'"$(/usr/bin/cat "$state/notes" 2>/dev/null)" \
+    --argjson stopped "$stopped" \
+    --argjson remaining "$remaining" \
+    --argjson extra_failed "$extra_failed" '
     def listed($ids): .id as $id | $ids | split("\n") | index($id) != null;
     def not_removed($ids; $why): map(select(listed($ids)) | {id, name, path, why: $why});
     map(select(listed($skipped) or listed($failed) | not)) as $removed
     | {
         version: 1,
         dry_run: false,
+        stopped: $stopped,
+        remaining_count: $remaining,
         removed_count: ($removed | length),
         removed_bytes: ($removed | map(.bytes) | add // 0),
         skipped: not_removed($skipped; "it changed after the plan"),
-        failed: not_removed($failed; "fake failure"),
+        failed: (not_removed($failed; "fake failure") + $extra_failed),
         notes: ($notes | split("\n") | map(select(. != "")))
       }'
+}
+
+has_arg() {
+  local needle="$1"
+  shift
+  local arg
+  for arg in "$@"; do
+    [[ $arg == "$needle" ]] && return 0
+  done
+  return 1
+}
+
+emit_progress() {
+  jq -cn --argjson done "$1" --argjson total "$2" --argjson current "$3" \
+    --argjson rc "$4" --argjson rb "$5" --argjson sc "$6" --argjson fc "$7" \
+    '{version: 1, event: "progress", done: $done, total: $total, current: $current,
+      removed_count: $rc, removed_bytes: $rb, skipped_count: $sc, failed_count: $fc}' >&2
+}
+
+# run_progressive COMMAND ITEMS_JSON NOTE STEP_SECONDS PROGRESS DROP_ON_STOP
+# Emits NDJSON progress events on stderr (when PROGRESS=1), sleeps STEP_SECONDS
+# per item, and handles SIGTERM cleanly by emitting a stopped RemovalReport
+# JSON on stdout and dropping only completed items from pending.json.
+run_progressive() {
+  local cmd="$1" items_json="$2" note="$3" step="$4" progress="$5" drop_on_stop="$6"
+  local total stopped=0 sleep_pid=""
+  total=$(jq 'length' <<< "$items_json")
+  local skipped_ids failed_ids
+  skipped_ids=$(/usr/bin/cat "$state/skipped" 2>/dev/null || true)
+  failed_ids=$(/usr/bin/cat "$state/failed" 2>/dev/null || true)
+
+  local removed_count=0 removed_bytes=0 skipped_count=0 failed_count=0
+  local completed_items='[]' extra_failed='[]' remaining=0
+  local i item id name bytes path
+
+  trap 'stopped=1; [[ -n $sleep_pid ]] && kill "$sleep_pid" 2>/dev/null || true' TERM
+
+  for ((i = 0; i < total; i++)); do
+    if ((stopped)); then
+      remaining=$((total - i))
+      break
+    fi
+    item=$(jq -c ".[$i]" <<< "$items_json")
+    id=$(jq -r '.id' <<< "$item")
+    name=$(jq -r '.name' <<< "$item")
+    bytes=$(jq -r '.bytes' <<< "$item")
+    path=$(jq -c '.path // null' <<< "$item")
+    if ((progress)); then
+      emit_progress "$i" "$total" "$(jq -Rn --arg n "$name" '$n')" \
+        "$removed_count" "$removed_bytes" "$skipped_count" "$failed_count"
+    fi
+    sleep "$step" &
+    sleep_pid=$!
+    wait "$sleep_pid" 2>/dev/null || true
+    sleep_pid=""
+    if ((stopped)); then
+      failed_count=$((failed_count + 1))
+      extra_failed=$(jq -cn --arg id "$id" --arg name "$name" --argjson path "$path" \
+        '[{id: $id, name: $name, path: $path, why: "stopped before removal finished"}]')
+      remaining=$((total - i - 1))
+      if ((progress)); then
+        emit_progress $((i + 1)) "$total" null \
+          "$removed_count" "$removed_bytes" "$skipped_count" "$failed_count"
+      fi
+      break
+    fi
+    if grep -qxF "$id" <<< "$skipped_ids"; then
+      skipped_count=$((skipped_count + 1))
+    elif grep -qxF "$id" <<< "$failed_ids"; then
+      failed_count=$((failed_count + 1))
+    else
+      removed_count=$((removed_count + 1))
+      removed_bytes=$((removed_bytes + bytes))
+    fi
+    completed_items=$(jq -c --argjson item "$item" '. + [$item]' <<< "$completed_items")
+    if ((progress)); then
+      emit_progress $((i + 1)) "$total" null \
+        "$removed_count" "$removed_bytes" "$skipped_count" "$failed_count"
+    fi
+  done
+
+  trap - TERM
+  if ((stopped)); then
+    echo "$cmd: terminated" >> "$state/output.log"
+    if ((drop_on_stop && removed_count > 0)); then
+      local removed_ids
+      removed_ids=$(jq -c --arg skipped "$skipped_ids" --arg failed "$failed_ids" '
+        def listed($ids): .id as $id | $ids | split("\n") | index($id) != null;
+        map(select(listed($skipped) or listed($failed) | not) | .id)' <<< "$completed_items")
+      drop_entries '.id | IN($drop[])' "$removed_ids"
+    fi
+    # Do not claim mode apply when stopped early.
+    note=""
+    removal_report "$note" true "$remaining" "$extra_failed" <<< "$completed_items"
+  else
+    local output
+    output=$(removal_report "$note" false 0 '[]' <<< "$completed_items")
+    trap '' PIPE
+    if echo "$output"; then
+      echo "$cmd: output written" >> "$state/output.log"
+    else
+      echo "$cmd: output write failed" >> "$state/output.log"
+    fi
+  fi
 }
 
 edit_config() {
@@ -155,7 +267,7 @@ case "${1:-} ${2:-}" in
     esac
     ;;
   "approve "*)
-    # approve --plan ID [--apply | --only ITEM_ID...] [--json]
+    # approve --plan ID [--apply | --only ITEM_ID...] [--json] [--progress]
     if [[ $(plan_id) == null ]]; then
       echo "there is no pending plan: harava clean --dry-run makes one" >&2
       exit 1
@@ -165,12 +277,19 @@ case "${1:-} ${2:-}" in
         "Examine it with harava pending, then approve its ID" >&2
       exit 1
     fi
-    if [[ ${*: -1} == --json ]]; then
+    if has_arg --json "$@"; then
       note=
-      [[ ${4:-} != --apply ]] || note='The mode is now apply.'
-      pending | jq --arg only "${*:4}" '($only | split(" ")) as $only
-        | .entries | map(select(.id as $id | $only | index("--only") == null or index($id) != null))' |
-        removal_report "$note"
+      has_arg --apply "$@" && note='The mode is now apply.'
+      items_json=$(pending | jq -c --arg only "${*:4}" '($only | split(" ")) as $only
+        | .entries | map(select(.id as $id | $only | index("--only") == null or index($id) != null))')
+      progress=0
+      has_arg --progress "$@" && progress=1
+      if [[ -f $state/slow-approve ]]; then
+        step=$(/usr/bin/cat "$state/slow-approve")
+        run_progressive approve "$items_json" "$note" "${step:-0.4}" "$progress" 1
+      else
+        removal_report "$note" <<< "$items_json"
+      fi
     elif [[ ${4:-} == --only ]]; then
       printf 'Skipped %s: fake harava\nRemoved 0 items, 0B.\n' "$5"
     fi
@@ -235,19 +354,27 @@ case "${1:-} ${2:-}" in
     slow_output clean 2 'fake clean: nothing removed'
     ;;
   "remove "*)
-    # remove [--standing GROUP_ID] ID... [--json]
+    # remove [--standing GROUP_ID] ID... [--json] [--progress]
     output='fake remove: nothing removed'
-    if [[ ${*: -1} == --json ]]; then
-      note=
+    items_json='[]'
+    note=
+    if has_arg --json "$@"; then
       [[ $2 != --standing ]] || note="The next clean removes old similar items: standing rule $3."
-      output=$(status | jq --arg ids "${*:2}" '.suggestions
+      items_json=$(status | jq -c --arg ids "${*:2}" '.suggestions
         | map(if .kind == "group" then .members[] else . end)
-        | map(select(.id as $id | $ids | split(" ") | index($id) != null))' | removal_report "$note")
+        | map(select(.id as $id | $ids | split(" ") | index($id) != null))')
+      output=$(removal_report "$note" <<< "$items_json")
     fi
     if [[ -f $state/slow ]]; then
       seconds=$(/usr/bin/cat "$state/slow")
-      slow_output remove "${seconds:-1}" "$output"
-    elif [[ ${*: -1} == --json ]]; then
+      progress=0
+      has_arg --progress "$@" && progress=1
+      if has_arg --json "$@" && ((progress)); then
+        run_progressive remove "$items_json" "$note" "${seconds:-1}" "$progress" 0
+      else
+        slow_output remove "${seconds:-1}" "$output"
+      fi
+    elif has_arg --json "$@"; then
       echo "$output"
     fi
     ;;
