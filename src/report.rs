@@ -247,6 +247,8 @@ impl Setting {
 pub struct RemovalReport {
     pub version: u32,
     pub dry_run: bool,
+    pub stopped: bool,
+    pub remaining_count: usize,
     pub removed_count: usize,
     pub removed_bytes: u64,
     /// The check before the removal found a change. Nothing was removed.
@@ -255,6 +257,44 @@ pub struct RemovalReport {
     pub failed: Vec<NotRemoved>,
     /// The notes of the command, of the removed items and of the run.
     pub notes: Vec<String>,
+}
+
+/// One live progress line written to standard error when `--progress` is set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressEvent {
+    pub version: u32,
+    pub event: String,
+    pub done: usize,
+    pub total: usize,
+    pub current: Option<String>,
+    pub removed_count: usize,
+    pub removed_bytes: u64,
+    pub skipped_count: usize,
+    pub failed_count: usize,
+}
+
+impl ProgressEvent {
+    pub fn new(
+        done: usize,
+        total: usize,
+        current: Option<String>,
+        removed_count: usize,
+        removed_bytes: u64,
+        skipped_count: usize,
+        failed_count: usize,
+    ) -> Self {
+        Self {
+            version: FORMAT_VERSION,
+            event: "progress".to_owned(),
+            done,
+            total,
+            current,
+            removed_count,
+            removed_bytes,
+            skipped_count,
+            failed_count,
+        }
+    }
 }
 
 /// An entry that a removal command did not remove.
@@ -584,7 +624,16 @@ mod tests {
     fn removal_example_matches_the_type() {
         let removal: RemovalReport = round_trip("removal");
         assert_eq!(removal.version, FORMAT_VERSION);
+        assert!(!removal.stopped);
+        assert_eq!(removal.remaining_count, 0);
         assert_eq!((removal.skipped.len(), removal.failed.len()), (1, 1));
+    }
+
+    #[test]
+    fn progress_example_matches_the_type() {
+        let progress: ProgressEvent = round_trip("progress");
+        assert_eq!(progress.version, FORMAT_VERSION);
+        assert_eq!(progress.event, "progress");
     }
 
     #[test]

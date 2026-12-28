@@ -17,6 +17,7 @@ use super::keep;
 use crate::fsops::{self, MountTable, Removal, RemoveOptions};
 use crate::model::{Action, PlanEntry};
 use crate::run::Runner;
+use crate::stop::StopFlag;
 
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -212,6 +213,7 @@ pub fn internal_remove(
     root: &Path,
     path: &Path,
     dry_run: bool,
+    stop: &StopFlag,
     out: &mut dyn Write,
 ) -> anyhow::Result<()> {
     let mounts = MountTable::from_proc()?;
@@ -219,7 +221,7 @@ pub fn internal_remove(
         root,
         mounts: &mounts,
         dry_run,
-        stop: &crate::stop::StopFlag::never(),
+        stop,
     };
     let removal = fsops::remove_tree(path, &options)?;
     serde_json::to_writer(&mut *out, &removal)?;
@@ -809,17 +811,24 @@ mod tests {
         let tree = Tree::new();
         tree.file("root/buildah-cache-1000/layer/file");
         let target = tree.path("root/buildah-cache-1000");
+        let stop = StopFlag::never();
         let mut out = Vec::new();
-        internal_remove(&tree.path("root"), &target, true, &mut out).unwrap();
+        internal_remove(&tree.path("root"), &target, true, &stop, &mut out).unwrap();
         let removal: fsops::Removal = serde_json::from_slice(&out).unwrap();
         assert!(removal.dry_run && removal.is_complete(), "{removal:?}");
         assert!(target.exists());
         let mut out = Vec::new();
-        internal_remove(&tree.path("root"), &target, false, &mut out).unwrap();
+        internal_remove(&tree.path("root"), &target, false, &stop, &mut out).unwrap();
         let removal: fsops::Removal = serde_json::from_slice(&out).unwrap();
         assert!(removal.is_complete() && removal.bytes > 0, "{removal:?}");
         assert!(!target.exists());
-        let error = internal_remove(&tree.path("root"), &tree.path("outside"), false, &mut out);
+        let error = internal_remove(
+            &tree.path("root"),
+            &tree.path("outside"),
+            false,
+            &stop,
+            &mut out,
+        );
         assert!(error.is_err());
         assert!(tree.path("outside").exists());
     }

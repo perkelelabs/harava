@@ -37,6 +37,7 @@ use crate::model::{
     UsageEntry, group_suggestions,
 };
 use crate::podman::{self, Findings, Inventory, PodmanError};
+use crate::report::ProgressEvent;
 use crate::run::RunError;
 use crate::state::{self, KeepDecision, RunLock};
 use crate::usage::{self, UsageOptions};
@@ -53,10 +54,12 @@ pub struct Scan {
     pub notes: Vec<String>,
 }
 
-/// The result of [`Engine::execute`].
+/// The result of [`Engine::execute`] or [`Engine::execute_checked`].
 #[derive(Debug, Clone, Default)]
 pub struct Summary {
     pub dry_run: bool,
+    pub stopped: bool,
+    pub remaining_count: usize,
     pub results: Vec<Executed>,
     /// Entries that became suggestions, for example a worktree that git
     /// refused to remove.
@@ -245,6 +248,7 @@ impl<'a> Engine<'a> {
             bind_sources: &self.bind_sources,
             unreadable_worktrees,
             protected: &self.tool_storage,
+            stop: self.ctx.stop(),
         }
     }
 
@@ -778,33 +782,136 @@ impl<'a> Engine<'a> {
     pub fn execute(&self, entries: impl IntoIterator<Item = Checked>, dry_run: bool) -> Summary {
         let mut summary = Summary {
             dry_run,
-            results: Vec::new(),
-            suggestions: Vec::new(),
-            notes: Vec::new(),
+            ..Summary::default()
         };
-        for checked in entries {
-            let entry = match checked {
-                Checked::Execute(entry) => entry,
-                Checked::Skip(entry, why) => {
-                    let outcome = Outcome::Skipped(why);
-                    summary.results.push(Executed { entry, outcome });
-                    continue;
-                }
-            };
-            let outcome = self.execute_one(&entry, dry_run, &mut summary.suggestions);
-            if let Outcome::Removed { bytes, .. } = outcome {
-                let line = HistoryEntry::from_plan_entry(&entry, self.ctx.now, bytes, dry_run);
-                // A full disk must not stop the removals that free space.
-                if let Err(error) = state::append_history(&self.ctx.paths, &[line]) {
-                    let note = format!("{error:#}");
-                    if !summary.notes.contains(&note) {
-                        summary.notes.push(note);
-                    }
-                }
+        let stop = self.ctx.stop();
+        let mut iter = entries.into_iter();
+        loop {
+            if stop.is_requested() {
+                summary.stopped = true;
+                break;
             }
-            summary.results.push(Executed { entry, outcome });
+            let Some(checked) = iter.next() else {
+                break;
+            };
+            if stop.is_requested() {
+                summary.stopped = true;
+                break;
+            }
+            let (entry, outcome) = match checked {
+                Checked::Execute(entry) => {
+                    let outcome = self.execute_one(&entry, dry_run, &mut summary.suggestions);
+                    (entry, outcome)
+                }
+                Checked::Skip(entry, why) => (entry, Outcome::Skipped(why)),
+            };
+            self.record_outcome(&mut summary, entry, outcome, dry_run);
+            if stop.is_requested() {
+                summary.stopped = true;
+                break;
+            }
         }
         summary
+    }
+
+    /// Runs the remover for each selected item in `items`, calling `check`
+    /// right before each item, emitting [`ProgressEvent`] before and after
+    /// each item, and stopping cleanly when the stop flag is requested.
+    pub fn execute_checked<T>(
+        &self,
+        items: &[T],
+        dry_run: bool,
+        mut name: impl FnMut(&T) -> String,
+        mut check: impl FnMut(&T) -> Checked,
+        mut on_progress: impl FnMut(&ProgressEvent),
+    ) -> Summary {
+        let total = items.len();
+        let mut summary = Summary {
+            dry_run,
+            ..Summary::default()
+        };
+        let stop = self.ctx.stop();
+        let mut removed_count = 0usize;
+        let mut removed_bytes = 0u64;
+        let mut skipped_count = 0usize;
+        let mut failed_count = 0usize;
+
+        for (index, item) in items.iter().enumerate() {
+            if stop.is_requested() {
+                summary.stopped = true;
+                summary.remaining_count = total - index;
+                break;
+            }
+            let item_name = name(item);
+            on_progress(&ProgressEvent::new(
+                index,
+                total,
+                Some(item_name),
+                removed_count,
+                removed_bytes,
+                skipped_count,
+                failed_count,
+            ));
+            let checked = check(item);
+            if stop.is_requested() {
+                summary.stopped = true;
+                summary.remaining_count = total - index;
+                break;
+            }
+            let (entry, outcome) = match checked {
+                Checked::Execute(entry) => {
+                    let outcome = self.execute_one(&entry, dry_run, &mut summary.suggestions);
+                    (entry, outcome)
+                }
+                Checked::Skip(entry, why) => (entry, Outcome::Skipped(why)),
+            };
+            match &outcome {
+                Outcome::Removed { bytes, .. } => {
+                    removed_count += 1;
+                    removed_bytes += *bytes;
+                }
+                Outcome::Skipped(_) => skipped_count += 1,
+                Outcome::Failed(_) => failed_count += 1,
+            }
+            self.record_outcome(&mut summary, entry, outcome, dry_run);
+            let done = index + 1;
+            let stopped_now = stop.is_requested();
+            on_progress(&ProgressEvent::new(
+                done,
+                total,
+                None,
+                removed_count,
+                removed_bytes,
+                skipped_count,
+                failed_count,
+            ));
+            if stopped_now {
+                summary.stopped = true;
+                summary.remaining_count = total - done;
+                break;
+            }
+        }
+        summary
+    }
+
+    fn record_outcome(
+        &self,
+        summary: &mut Summary,
+        entry: PlanEntry,
+        outcome: Outcome,
+        dry_run: bool,
+    ) {
+        if let Outcome::Removed { bytes, .. } = outcome {
+            let line = HistoryEntry::from_plan_entry(&entry, self.ctx.now, bytes, dry_run);
+            // A full disk must not stop the removals that free space.
+            if let Err(error) = state::append_history(&self.ctx.paths, &[line]) {
+                let note = format!("{error:#}");
+                if !summary.notes.contains(&note) {
+                    summary.notes.push(note);
+                }
+            }
+        }
+        summary.results.push(Executed { entry, outcome });
     }
 
     fn execute_one(
@@ -821,6 +928,9 @@ impl<'a> Engine<'a> {
                         bytes: entry.subject.bytes,
                         note: None,
                     },
+                    Err(PodmanError::Run(RunError::Interrupted { .. })) => {
+                        Outcome::Failed(stopped_reason(!dry_run))
+                    }
                     Err(error) => Outcome::Failed(error.to_string()),
                 }
             }
@@ -834,6 +944,12 @@ impl<'a> Engine<'a> {
                             BranchOutcome::Deleted | BranchOutcome::NotChanged => None,
                         },
                     },
+                    Err(worktree::RemoveError::Interrupted { partial }) => {
+                        Outcome::Failed(stopped_reason(partial))
+                    }
+                    Err(worktree::RemoveError::Git(RunError::Interrupted { .. })) => {
+                        Outcome::Failed(stopped_reason(false))
+                    }
                     Err(error) => {
                         if let Some(reason) = error.suggestion_reason() {
                             let mut suggestion = Suggestion::item(
@@ -856,11 +972,19 @@ impl<'a> Engine<'a> {
             | Action::PodmanUnshareRm { .. } => {
                 match podman::execute(runner, mounts, entry, &self.config.keep_images, dry_run) {
                     Ok(bytes) => Outcome::Removed { bytes, note: None },
+                    Err(PodmanError::Run(RunError::Interrupted { .. })) => {
+                        let partial =
+                            !dry_run && matches!(entry.action, Action::PodmanUnshareRm { .. });
+                        Outcome::Failed(stopped_reason(partial))
+                    }
                     Err(error) => Outcome::Failed(error.to_string()),
                 }
             }
             Action::GoCleanCache => match gocache::execute(runner, entry, dry_run) {
                 Ok(bytes) => Outcome::Removed { bytes, note: None },
+                Err(gocache::GoCacheError::Run(RunError::Interrupted { .. })) => {
+                    Outcome::Failed(stopped_reason(false))
+                }
                 Err(error) => Outcome::Failed(error.to_string()),
             },
         }
@@ -880,6 +1004,9 @@ impl<'a> Engine<'a> {
             Ok(removal) => removal,
             Err(error) => return Outcome::Failed(error.to_string()),
         };
+        if removal.stopped {
+            return Outcome::Failed(stopped_reason(!dry_run && removal.bytes > 0));
+        }
         if removal.is_complete() {
             return Outcome::Removed {
                 bytes: removal.bytes,
@@ -899,6 +1026,9 @@ impl<'a> Engine<'a> {
                         bytes: removal.bytes.max(entry.subject.bytes),
                         note: Some("podman unshare removes the parts of other user IDs".into()),
                     };
+                }
+                Err(PodmanError::Run(RunError::Interrupted { .. })) => {
+                    return Outcome::Failed(stopped_reason(!dry_run && removal.bytes > 0));
                 }
                 Err(error) => unshare_error = Some(error.to_string()),
             }
@@ -930,6 +1060,14 @@ impl<'a> Engine<'a> {
         } else {
             Outcome::Failed(note)
         }
+    }
+}
+
+fn stopped_reason(partial: bool) -> String {
+    if partial {
+        "stopped before removal finished; part of the item may remain".to_owned()
+    } else {
+        "stopped before removal finished".to_owned()
     }
 }
 

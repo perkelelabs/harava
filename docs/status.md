@@ -259,7 +259,7 @@ The same object is in `recent`, in `harava history --json` and in each line of `
 
 ## `harava pending --json`
 
-The plan of the last dry run of `harava clean`, without the entries that `approve` removed or `keep` kept after it, and without the images that `harava config set` found in `keep_images` after it. `harava clean --dry-run` makes the plan in the two modes, also during a pause. During a pause, `harava clean` with no option does not change the plan. With no pause, it makes the plan in mode `dry-run`, and removes the pending plan in mode `apply`. When a pending plan exists, `plan_id` is always a string. When there is no pending plan, the output is `{"version": 1, "plan_id": null, "created": null, "count": 0, "bytes": 0, "entries": []}`. A dry run that finds nothing to remove removes the pending plan, and so does an `approve` that removes the last entry. An `approve` that is killed in the middle writes no new plan: the items that it already removed stay in the plan until the next dry run, and each later `approve` skips them.
+The plan of the last dry run of `harava clean`, without the entries that `approve` removed or `keep` kept after it, and without the images that `harava config set` found in `keep_images` after it. `harava clean --dry-run` makes the plan in the two modes, also during a pause. During a pause, `harava clean` with no option does not change the plan. With no pause, it makes the plan in mode `dry-run`, and removes the pending plan in mode `apply`. When a pending plan exists, `plan_id` is always a string. When there is no pending plan, the output is `{"version": 1, "plan_id": null, "created": null, "count": 0, "bytes": 0, "entries": []}`. A dry run that finds nothing to remove removes the pending plan, and so does an `approve` that removes the last entry. An `approve` that receives `SIGTERM` or `SIGINT` stops cleanly: it saves the items that were not removed back to the pending plan, updates the last scan for the completed removals, stops any running child process group, and does not change the mode to `apply` when `--apply` was set. Only a `SIGKILL` or a crash writes no new plan: then the items that it already removed stay in the plan until the next dry run, and each later `approve` skips them.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -422,19 +422,21 @@ The same object is in `standing_rules` in the config ([config.md](config.md)).
 
 ## `harava approve --json` and `harava remove --json`
 
-The result of the removal. The exit code is 0 also when harava skipped items or a removal failed. When harava refuses the command, for example because of the plan ID or the run lock, it prints no JSON. Then the exit code is 1, and the reason is on standard error.
+The result of the removal. The exit code is 0 also when harava skipped items, when a removal failed, or when `SIGTERM` or `SIGINT` stopped the removal cleanly (so the caller still receives the JSON report). Without `--json`, a stopped removal prints the summary and a `Stopped.` line with the remaining count, and exits with code 130 (`SIGINT`) or 143 (`SIGTERM`). When harava refuses the command, for example because of the plan ID or the run lock, it prints no JSON. Then the exit code is 1, and the reason is on standard error.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `version` | integer | The format version. |
 | `dry_run` | boolean | `true`: the command had `--dry-run`, and removed nothing. |
+| `stopped` | boolean | `true`: `SIGTERM` or `SIGINT` stopped the command before all selected items finished. |
+| `remaining_count` | integer | Number of selected items that were not started because of stop. `0` on normal completion. |
 | `removed_count` | integer | Number of items that were removed (in a dry run: would be removed). |
 | `removed_bytes` | integer | Sum of their sizes. |
 | `skipped` | list of item | The check right before the removal found a change. Nothing of the item was removed. |
-| `failed` | list of item | The removal failed. |
+| `failed` | list of item | The removal failed, or stopped while removing the item. |
 | `notes` | list of string | More information in English, for example the new standing rule, the new mode, or a part of a removed item that stayed. A note about one item starts with its path or its name. |
 
-An item that harava removed only in part counts as removed, and a note tells what stayed.
+An item that harava removed only in part counts as removed, and a note tells what stayed. An item interrupted by stop during its removal does not count as removed and appears in `failed` instead.
 
 An item of `skipped` and `failed` has `id`, `name` and `path` as in a plan entry, and `why`, the reason in English.
 
@@ -443,6 +445,8 @@ An item of `skipped` and `failed` has `id`, `name` and `path` as in a plan entry
 {
   "version": 1,
   "dry_run": false,
+  "stopped": false,
+  "remaining_count": 0,
   "removed_count": 60,
   "removed_bytes": 101000000000,
   "skipped": [
@@ -465,6 +469,39 @@ An item of `skipped` and `failed` has `id`, `name` and `path` as in a plan entry
 }
 ```
 
+### Live progress (`--progress`)
+
+`harava approve` and `harava remove` accept `--progress`. When `--progress` is set, harava writes one JSON object per line (NDJSON) to standard error and flushes each line. Standard output keeps only the normal text or the single `RemovalReport` JSON object.
+
+harava writes one event before it rechecks each item (with `current` set to the display name of the item) and one event after each item finishes (with `done` incremented and `current` set to `null`).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | integer | The format version (`1`). |
+| `event` | string | Always `"progress"`. |
+| `done` | integer | Number of items completed so far (`0..=total`). |
+| `total` | integer | Total number of items selected for this command. |
+| `current` | string or null | Display name of the item being examined or removed now, or `null` after an item finishes. |
+| `removed_count` | integer | Running count of removed items. |
+| `removed_bytes` | integer | Running sum of freed bytes. |
+| `skipped_count` | integer | Running count of skipped items. |
+| `failed_count` | integer | Running count of failed items. |
+
+<!-- example: progress -->
+```json
+{
+  "version": 1,
+  "event": "progress",
+  "done": 0,
+  "total": 1585,
+  "current": "myapp-cache",
+  "removed_count": 0,
+  "removed_bytes": 0,
+  "skipped_count": 0,
+  "failed_count": 0
+}
+```
+
 ## Commands for decisions
 
 The extension does not change files. It calls these commands with an asynchronous `Gio.Subprocess`:
@@ -472,17 +509,17 @@ The extension does not change files. It calls these commands with an asynchronou
 | Menu choice | Command |
 |---|---|
 | Make the pending plan, and remove nothing | `harava clean --dry-run` |
-| Remove one item | `harava remove <ID> --json` |
-| Remove the shown members of a group, one time | `harava remove <MEMBER_ID>... --json` |
-| Remove the shown members, and similar items in the future | `harava remove --standing <GROUP_ID> <MEMBER_ID>... --json` |
+| Remove one item | `harava remove <ID> --json --progress` |
+| Remove the shown members of a group, one time | `harava remove <MEMBER_ID>... --json --progress` |
+| Remove the shown members, and similar items in the future | `harava remove --standing <GROUP_ID> <MEMBER_ID>... --json --progress` |
 | Keep one item or the shown members | `harava keep <ID>... [--days N]` |
 | Keep the entries of a directory group of the removal list as one decision | `harava keep --group <NAME> <ID>...` |
 | Keep similar items now and in the future | `harava keep --standing <GROUP_ID>` |
 | Cancel a keep decision or a group decision | `harava unkeep <ID>` |
 | Show or cancel the standing rules | `harava rule list --json`, `harava rule cancel <RULE_ID>` |
-| Remove the items of the pending plan | `harava approve --plan <PLAN_ID> --json` |
-| Remove only some items of the pending plan | `harava approve --plan <PLAN_ID> --only <ID>... --json` (`--only` before each ID) |
-| Remove the items of the pending plan, and turn on the automatic removal | `harava approve --plan <PLAN_ID> --apply --json` |
+| Remove the items of the pending plan | `harava approve --plan <PLAN_ID> --json --progress` |
+| Remove only some items of the pending plan | `harava approve --plan <PLAN_ID> --only <ID>... --json --progress` (`--only` before each ID) |
+| Remove the items of the pending plan, and turn on the automatic removal | `harava approve --plan <PLAN_ID> --apply --json --progress` |
 | Read or change a setting | `harava config get <KEY>`, `harava config set <KEY> <VALUE>` |
 | Add a cleaning path | `harava root add --policy suggest-only -- <PATH>` |
 | Remove a cleaning path | `harava root remove <PATH>`, with the path as `harava config get roots` shows it |
@@ -493,7 +530,7 @@ The extension does not change files. It calls these commands with an asynchronou
 - `keep <ID>` accepts the ID of an item suggestion of the last scan and the ID of an entry of the pending plan. It works also with a pending plan and no last scan. It finds all IDs before it writes a file: when one ID is in none of the two lists, or is the ID of a group of suggestions, it gives an error and changes no file. An ID that is in the two lists gets one decision. A kept entry leaves the pending plan, which then has a new `plan_id` and the same `created`. An entry that holds a kept item, for example the worktree of a kept `target`, also leaves the pending plan, because its removal would remove the kept item. When no entry stays, there is no pending plan.
 - `keep --group <NAME> <ID>...` accepts only IDs of entries of the pending plan. It writes one keep decision with the IDs in `members`, and the entries leave the pending plan. The engine keeps each member, thus a later scan does not list it. `harava unkeep` of the ID of the decision cancels it for all members, and the next scan lists them again. A new item in the same directory is not kept. With an ID that is not an entry of the pending plan, or with no pending plan, it gives an error and changes no file. `--group` and `--standing` do not go together.
 - `remove --standing` and `keep --standing` refuse a suggestion of the class `git_repository` or `worktree`, because a person decides about each git repository and each worktree (ADR 0002). Such a suggestion has `group_decision: false`. `keep <ID>` accepts it.
-- `approve` needs the `plan_id` of the list that the person saw. When the pending plan changed after that, because of a later dry run or an earlier approval, `approve` refuses and removes nothing. The entries that it removed leave the plan, which then has a new ID. The entries that it skipped or could not remove stay in the plan. When no entry stays, there is no pending plan. With `--apply`, it changes the mode to `apply`, also when entries stay. With `--only`, it removes only these entries, and the other entries stay in the plan. An ID that is not in the plan is an error, and then harava removes nothing. `--only` and `--apply` do not go together.
+- `approve` needs the `plan_id` of the list that the person saw. When the pending plan changed after that, because of a later dry run or an earlier approval, `approve` refuses and removes nothing. The entries that it removed leave the plan, which then has a new ID. The entries that it skipped or could not remove stay in the plan. When no entry stays, there is no pending plan. With `--apply`, it changes the mode to `apply`, also when entries stay, except when a stop signal ended the run early. With `--only`, it removes only these entries, and the other entries stay in the plan. An ID that is not in the plan is an error, and then harava removes nothing. `--only` and `--apply` do not go together.
 - `remove` and `approve` remove in all modes, because a person selected the items. `--dry-run` does all checks and removes nothing. Right before each removal, harava examines the item again with the current config, keep rules, processes and container mounts. It skips an item that is no longer a suggestion (or no longer removed by the same rule for `approve`), that has a different ID or a different removal (for example a new head commit of a worktree), that is newer than shown, or whose root is no longer in the config or is refused now. `remove` also skips a tree or a worktree when podman is installed but fails, because a running container can mount it (reason `containers_unknown`). The Go build cache must only be the same directory and have no keep decision. `approve` removes it also when it is no longer larger than its limit. The output tells why an item was skipped.
 - `remove` of a worktree suggestion removes the worktree directory but keeps the branch, because its commits can exist nowhere else. Only the automatic removal of a worktree with a merged pull request deletes the branch.
 - A command that writes the config (`config set`, `root add`, `root remove`, a standing rule, `approve --apply`) holds the run lock. During a long `clean`, such a command fails with "another harava run is active". Try again later.

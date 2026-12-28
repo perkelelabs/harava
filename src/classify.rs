@@ -43,6 +43,7 @@ use crate::model::{
     age_days,
 };
 use crate::paths::Paths;
+use crate::stop::StopFlag;
 
 pub use git::is_repository_path;
 pub use names::{is_temporary_name, needs_podman_unshare};
@@ -108,6 +109,9 @@ pub struct Inputs<'a> {
     /// `GOCACHE` and `GOMODCACHE`. An item that is, holds or is in one of
     /// these paths is skipped.
     pub protected: &'a [PathBuf],
+    /// Checked during directory walks so a stop request interrupts a slow
+    /// recheck.
+    pub stop: &'a StopFlag,
 }
 
 /// The result for one root.
@@ -437,9 +441,17 @@ impl<'a> Scanner<'a> {
             }
             survey.visit(dir)
         };
-        let walk = match fsops::walk(path, self.inputs.mounts, depth, visit) {
+        let walk = match fsops::walk_until(path, self.inputs.mounts, self.inputs.stop, depth, visit)
+        {
             Ok(walk) => walk,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::Interrupted
+                ) =>
+            {
+                return;
+            }
             Err(error) => {
                 scan.skipped.push(skip(&error.to_string()));
                 return;

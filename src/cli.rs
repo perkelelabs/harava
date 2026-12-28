@@ -116,6 +116,9 @@ pub struct ApproveArgs {
     /// Print the result as JSON (docs/status.md).
     #[arg(long)]
     pub json: bool,
+    /// Write live NDJSON progress events to standard error (docs/status.md).
+    #[arg(long)]
+    pub progress: bool,
 }
 
 #[derive(Debug, Args)]
@@ -136,6 +139,9 @@ pub struct RemoveArgs {
     /// Print the result as JSON (docs/status.md).
     #[arg(long)]
     pub json: bool,
+    /// Write live NDJSON progress events to standard error (docs/status.md).
+    #[arg(long)]
+    pub progress: bool,
 }
 
 #[derive(Debug, Args)]
@@ -333,15 +339,22 @@ mod tests {
     fn approve_and_remove_give_json_in_the_forms_that_the_extension_uses() {
         for line in [
             "harava approve --plan 01 --json",
-            "harava approve --plan 01 --only a1 --only b2 --json",
-            "harava approve --plan 01 --apply --json",
-            "harava remove a1 b2 --json",
-            "harava remove --standing g1 a1 --json",
+            "harava approve --plan 01 --json --progress",
+            "harava approve --plan 01 --only a1 --only b2 --json --progress",
+            "harava approve --plan 01 --apply --json --progress",
+            "harava remove a1 b2 --json --progress",
+            "harava remove --standing g1 a1 --json --progress",
             "harava remove --standing g1 --json",
         ] {
             match parse(line).unwrap() {
-                Command::Approve(args) => assert!(args.json, "{line}"),
-                Command::Remove(args) => assert!(args.json, "{line}"),
+                Command::Approve(args) => {
+                    assert!(args.json, "{line}");
+                    assert_eq!(args.progress, line.contains("--progress"), "{line}");
+                }
+                Command::Remove(args) => {
+                    assert!(args.json, "{line}");
+                    assert_eq!(args.progress, line.contains("--progress"), "{line}");
+                }
                 other => panic!("{line}: {other:?}"),
             }
         }

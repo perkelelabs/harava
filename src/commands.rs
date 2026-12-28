@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
 
 use anyhow::{Context as _, bail, ensure};
 use jiff::tz::TimeZone;
@@ -37,10 +38,12 @@ use crate::model::{
 use crate::paths::Paths;
 use crate::podman;
 use crate::report::{
-    FORMAT_VERSION, HistoryReport, NotRemoved, PendingReport, RemovalReport, RuleReport, Status,
+    FORMAT_VERSION, HistoryReport, NotRemoved, PendingReport, ProgressEvent, RemovalReport,
+    RuleReport, Status,
 };
 use crate::run::Runner;
 use crate::state::{self, KeepDecision, LastScan, Pause, RunLock};
+use crate::stop::StopFlag;
 
 /// The number of history entries in `recent` of `harava status`.
 pub const RECENT_COUNT: usize = 10;
@@ -71,6 +74,15 @@ impl Context {
         })
     }
 
+    pub fn with_stop(mut self, stop: StopFlag) -> Self {
+        self.runner = self.runner.with_stop(stop);
+        self
+    }
+
+    pub fn stop(&self) -> &StopFlag {
+        self.runner.stop()
+    }
+
     /// A time in the local time zone, for human output.
     fn local(&self, time: Timestamp) -> String {
         time.to_zoned_datetime(self.time_zone.clone())
@@ -80,28 +92,42 @@ impl Context {
 }
 
 pub fn run(ctx: &Context, command: &Command, out: &mut dyn Write) -> anyhow::Result<()> {
+    run_with_io(ctx, command, out, &mut io::sink()).map(|_| ())
+}
+
+pub fn run_with_io(
+    ctx: &Context,
+    command: &Command,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> anyhow::Result<ExitCode> {
     let out = &mut HumanOutput {
         inner: out,
         closed: false,
     };
+    let err = &mut HumanOutput {
+        inner: err,
+        closed: false,
+    };
     match command {
-        Command::Scan => scan(ctx, out),
-        Command::Clean(args) => clean(ctx, args, out),
-        Command::Pending(args) => pending(ctx, args, out),
-        Command::Approve(args) => approve(ctx, args, out),
-        Command::Remove(args) => remove(ctx, args, out),
-        Command::Keep(args) => keep(ctx, args, out),
-        Command::Unkeep(args) => unkeep(ctx, args, out),
-        Command::Rule(command) => rule(ctx, command, out),
-        Command::Pause(args) => pause(ctx, args, out),
-        Command::Resume => resume(ctx, out),
-        Command::Status => status(ctx, out),
-        Command::History(args) => history(ctx, args, out),
-        Command::Config(command) => config(ctx, command, out),
-        Command::Root(command) => root(ctx, command, out),
+        Command::Scan => scan(ctx, out).map(|()| ExitCode::SUCCESS),
+        Command::Clean(args) => clean(ctx, args, out).map(|()| ExitCode::SUCCESS),
+        Command::Pending(args) => pending(ctx, args, out).map(|()| ExitCode::SUCCESS),
+        Command::Approve(args) => approve_with_progress(ctx, args, out, err),
+        Command::Remove(args) => remove_with_progress(ctx, args, out, err),
+        Command::Keep(args) => keep(ctx, args, out).map(|()| ExitCode::SUCCESS),
+        Command::Unkeep(args) => unkeep(ctx, args, out).map(|()| ExitCode::SUCCESS),
+        Command::Rule(command) => rule(ctx, command, out).map(|()| ExitCode::SUCCESS),
+        Command::Pause(args) => pause(ctx, args, out).map(|()| ExitCode::SUCCESS),
+        Command::Resume => resume(ctx, out).map(|()| ExitCode::SUCCESS),
+        Command::Status => status(ctx, out).map(|()| ExitCode::SUCCESS),
+        Command::History(args) => history(ctx, args, out).map(|()| ExitCode::SUCCESS),
+        Command::Config(command) => config(ctx, command, out).map(|()| ExitCode::SUCCESS),
+        Command::Root(command) => root(ctx, command, out).map(|()| ExitCode::SUCCESS),
         // The parent harava holds the run lock.
         Command::InternalRemove(args) => {
-            podman::internal_remove(&args.root, &args.path, args.dry_run, out)
+            podman::internal_remove(&args.root, &args.path, args.dry_run, ctx.stop(), out)
+                .map(|()| ExitCode::SUCCESS)
         }
     }
 }
@@ -268,11 +294,20 @@ pub fn clean(ctx: &Context, args: &CleanArgs, out: &mut dyn Write) -> anyhow::Re
     write_notes(out, &notes)
 }
 
-/// `approve --plan <PLAN_ID> [--only <ID>]... [--apply] [--dry-run]`: removes
-/// the entries of the pending plan, in all modes. It refuses a plan with
-/// another ID, and skips each entry that changed after the plan. The entries
-/// that it did not remove stay in the plan.
+/// `approve --plan <PLAN_ID> [--only <ID>]... [--apply] [--dry-run] [--progress]`:
+/// removes the entries of the pending plan, in all modes. It refuses a plan
+/// with another ID, and skips each entry that changed after the plan. The
+/// entries that it did not remove stay in the plan.
 pub fn approve(ctx: &Context, args: &ApproveArgs, out: &mut dyn Write) -> anyhow::Result<()> {
+    approve_with_progress(ctx, args, out, &mut io::sink()).map(|_| ())
+}
+
+fn approve_with_progress(
+    ctx: &Context,
+    args: &ApproveArgs,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> anyhow::Result<ExitCode> {
     let lock = RunLock::acquire(&ctx.paths)?;
     let plan = state::load_pending(&ctx.paths)?
         .context("there is no pending plan: harava clean --dry-run makes one")?;
@@ -292,22 +327,42 @@ pub fn approve(ctx: &Context, args: &ApproveArgs, out: &mut dyn Write) -> anyhow
             args.plan
         );
     }
-    let is_selected = |entry: &&PlanEntry| {
-        args.only.is_empty() || args.only.iter().any(|id| entry.subject.id.as_str() == id)
-    };
+    let selected: Vec<&PlanEntry> = plan
+        .entries
+        .iter()
+        .filter(|entry| {
+            args.only.is_empty() || args.only.iter().any(|id| entry.subject.id.as_str() == id)
+        })
+        .collect();
     let config = Config::load(&ctx.paths)?;
     let engine = Engine::new(ctx, &config, &lock)?;
-    let checked = plan.entries.iter().filter(is_selected).map(|planned| {
-        match engine.recheck_approved(planned) {
-            // A person approved the list.
-            Ok(fresh) => Checked::Execute(PlanEntry {
-                trigger: Trigger::Manual,
-                ..fresh
-            }),
-            Err(why) => Checked::Skip(planned.clone(), why),
+    let summary = if ctx.stop().is_requested() {
+        Summary {
+            dry_run: args.dry_run,
+            stopped: true,
+            remaining_count: selected.len(),
+            ..Summary::default()
         }
-    });
-    let summary = engine.execute(checked, args.dry_run);
+    } else {
+        engine.execute_checked(
+            &selected,
+            args.dry_run,
+            |planned| planned.subject.name.clone(),
+            |planned| match engine.recheck_approved(planned) {
+                // A person approved the list.
+                Ok(fresh) => Checked::Execute(PlanEntry {
+                    trigger: Trigger::Manual,
+                    ..fresh
+                }),
+                Err(why) => Checked::Skip((*planned).clone(), why),
+            },
+            |event| {
+                if args.progress {
+                    write_progress(err, event);
+                }
+            },
+        )
+    };
     if !args.dry_run {
         let removed: HashSet<&ItemId> = summary
             .removed()
@@ -337,29 +392,43 @@ pub fn approve(ctx: &Context, args: &ApproveArgs, out: &mut dyn Write) -> anyhow
             summary.suggestions.clone(),
             removed_bytes,
         )?;
-        if args.apply {
+        if args.apply && !summary.stopped {
             let mut config = Config::load(&ctx.paths)?;
             config.mode = Mode::Apply;
             config.save(&ctx.paths)?;
         }
     }
-    let note = args.apply.then(|| {
+    let note = (args.apply && !summary.stopped).then(|| {
         "The mode is now apply: harava clean removes the proven items automatically.".to_owned()
     });
     if args.json {
-        return write_json(out, &removal_report(ctx, &summary, note));
+        write_json(out, &removal_report(ctx, &summary, note))?;
+        return Ok(ExitCode::SUCCESS);
     }
     write_summary(ctx, out, &summary)?;
     if let Some(note) = note {
         writeln!(out, "{note}")?;
     }
-    Ok(())
+    if summary.stopped {
+        write_stopped(out, summary.remaining_count)?;
+        return Ok(ExitCode::from(ctx.stop().exit_code()));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
-/// `remove <ID>... [--standing <GROUP_ID>] [--dry-run]`: removes suggestions
-/// that a person selected, in all modes. Each item must still be a
-/// suggestion (or removed automatically now) and not newer than shown.
+/// `remove <ID>... [--standing <GROUP_ID>] [--dry-run] [--progress]`: removes
+/// suggestions that a person selected, in all modes. Each item must still be
+/// a suggestion (or removed automatically now) and not newer than shown.
 pub fn remove(ctx: &Context, args: &RemoveArgs, out: &mut dyn Write) -> anyhow::Result<()> {
+    remove_with_progress(ctx, args, out, &mut io::sink()).map(|_| ())
+}
+
+fn remove_with_progress(
+    ctx: &Context,
+    args: &RemoveArgs,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> anyhow::Result<ExitCode> {
     let lock = RunLock::acquire(&ctx.paths)?;
     let scan = state::load_last_scan(&ctx.paths)?
         .context("there are no suggestions yet: run harava scan first")?;
@@ -421,22 +490,38 @@ pub fn remove(ctx: &Context, args: &RemoveArgs, out: &mut dyn Write) -> anyhow::
             };
             write_json(out, &removal_report(ctx, &summary, note))?;
         }
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     let config = Config::load(&ctx.paths)?;
     let engine = Engine::new(ctx, &config, &lock)?;
-    let checked = items
-        .iter()
-        .map(|item| match engine.recheck_suggestion(item) {
-            Ok(entry) => Checked::Execute(entry),
-            Err(why) => {
-                let action = item.action.clone().expect("refused above when missing");
-                let entry =
-                    PlanEntry::manual(item.subject.clone(), action, item.class, item.reason);
-                Checked::Skip(entry, why)
-            }
-        });
-    let summary = engine.execute(checked, args.dry_run);
+    let summary = if ctx.stop().is_requested() {
+        Summary {
+            dry_run: args.dry_run,
+            stopped: true,
+            remaining_count: items.len(),
+            ..Summary::default()
+        }
+    } else {
+        engine.execute_checked(
+            &items,
+            args.dry_run,
+            |item| item.subject.name.clone(),
+            |item| match engine.recheck_suggestion(item) {
+                Ok(entry) => Checked::Execute(entry),
+                Err(why) => {
+                    let action = item.action.clone().expect("refused above when missing");
+                    let entry =
+                        PlanEntry::manual(item.subject.clone(), action, item.class, item.reason);
+                    Checked::Skip(entry, why)
+                }
+            },
+            |event| {
+                if args.progress {
+                    write_progress(err, event);
+                }
+            },
+        )
+    };
     if !args.dry_run {
         let removed: HashSet<ItemId> = summary
             .removed()
@@ -445,9 +530,32 @@ pub fn remove(ctx: &Context, args: &RemoveArgs, out: &mut dyn Write) -> anyhow::
         update_last_scan(ctx, &removed, summary.suggestions.clone(), 0)?;
     }
     if args.json {
-        return write_json(out, &removal_report(ctx, &summary, note));
+        write_json(out, &removal_report(ctx, &summary, note))?;
+        return Ok(ExitCode::SUCCESS);
     }
-    write_summary(ctx, out, &summary)
+    write_summary(ctx, out, &summary)?;
+    if summary.stopped {
+        write_stopped(out, summary.remaining_count)?;
+        return Ok(ExitCode::from(ctx.stop().exit_code()));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn write_progress(err: &mut dyn Write, event: &ProgressEvent) {
+    if let Ok(line) = serde_json::to_string(event) {
+        let _ = writeln!(err, "{line}");
+        let _ = err.flush();
+    }
+}
+
+fn write_stopped(out: &mut dyn Write, remaining_count: usize) -> anyhow::Result<()> {
+    let items = if remaining_count == 1 {
+        "item"
+    } else {
+        "items"
+    };
+    writeln!(out, "Stopped. {remaining_count} {items} remaining.")?;
+    Ok(())
 }
 
 /// Refuses a suggestion that harava does not remove itself, with the text
@@ -561,6 +669,8 @@ fn removal_report(ctx: &Context, summary: &Summary, note: Option<String>) -> Rem
     RemovalReport {
         version: FORMAT_VERSION,
         dry_run: summary.dry_run,
+        stopped: summary.stopped,
+        remaining_count: summary.remaining_count,
         removed_count: summary.removed().count(),
         removed_bytes: summary.removed_bytes(),
         skipped,

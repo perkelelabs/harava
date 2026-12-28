@@ -439,6 +439,8 @@ pub enum RemoveError {
     Refused { path: PathBuf, message: String },
     #[error("cannot measure {path}: {source}")]
     Io { path: PathBuf, source: io::Error },
+    #[error("stopped before removal finished")]
+    Interrupted { partial: bool },
     #[error(transparent)]
     Git(#[from] RunError),
 }
@@ -511,10 +513,17 @@ pub fn remove(
             });
         }
     }
-    let walk = fsops::walk(&link.worktree, mounts, 0, |_| Visit::SkipBelow).map_err(|source| {
-        RemoveError::Io {
-            path: worktree.clone(),
-            source,
+    let walk = fsops::walk_until(&link.worktree, mounts, runner.stop(), 0, |_| {
+        Visit::SkipBelow
+    })
+    .map_err(|source| {
+        if source.kind() == io::ErrorKind::Interrupted {
+            RemoveError::Interrupted { partial: false }
+        } else {
+            RemoveError::Io {
+                path: worktree.clone(),
+                source,
+            }
         }
     })?;
     if !walk.not_entered.is_empty() {
@@ -528,14 +537,19 @@ pub fn remove(
             branch: BranchOutcome::NotChanged,
         });
     }
-    let output = runner.run(&git(
-        &link.repository,
-        [
-            OsString::from("worktree"),
-            "remove".into(),
-            link.worktree.clone().into(),
-        ],
-    ))?;
+    let output = runner
+        .run(&git(
+            &link.repository,
+            [
+                OsString::from("worktree"),
+                "remove".into(),
+                link.worktree.clone().into(),
+            ],
+        ))
+        .map_err(|error| match error {
+            RunError::Interrupted { .. } => RemoveError::Interrupted { partial: true },
+            other => RemoveError::Git(other),
+        })?;
     if !output.success() {
         return Err(RemoveError::Refused {
             path: worktree.clone(),
@@ -543,7 +557,13 @@ pub fn remove(
         });
     }
     let branch = if *delete_branch {
-        delete_branch_at_head(runner, &link.repository, branch, head)
+        if runner.stop().is_requested() {
+            BranchOutcome::Kept(format!(
+                "the branch {branch} stays: stopped after removing the worktree"
+            ))
+        } else {
+            delete_branch_at_head(runner, &link.repository, branch, head)
+        }
     } else {
         BranchOutcome::Kept(format!(
             "the branch {branch} stays: only a merged pull request removes it"

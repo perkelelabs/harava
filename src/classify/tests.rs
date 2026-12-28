@@ -16,6 +16,7 @@ use crate::config::{ByteSize, Config, Policy, Root, StandingRule};
 use crate::fsops::MountTable;
 use crate::model::{Action, Class, Decision, ItemId, Reason, SuggestionKind, group_suggestions};
 use crate::paths::Paths;
+use crate::stop::StopFlag;
 
 const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55\n";
 
@@ -31,6 +32,7 @@ struct Fixture {
     protected: Vec<PathBuf>,
     mounts: MountTable,
     time_zone: TimeZone,
+    stop: StopFlag,
 }
 
 fn fixture(policy: Policy) -> Fixture {
@@ -57,6 +59,7 @@ fn fixture(policy: Policy) -> Fixture {
         protected: Vec::new(),
         mounts: MountTable::default(),
         time_zone: TimeZone::UTC,
+        stop: StopFlag::never(),
     }
 }
 
@@ -105,6 +108,7 @@ impl Fixture {
             bind_sources: &self.bind_sources,
             unreadable_worktrees: &self.unreadable_worktrees,
             protected: &self.protected,
+            stop: &self.stop,
         }
     }
 

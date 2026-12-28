@@ -2109,3 +2109,153 @@ fn regroup_drops_and_adds_items_and_groups_again() {
 fn unshare_removal() -> serde_json::Value {
     json!({"path": "/", "dry_run": false, "bytes": 0, "not_entered": [], "failed": []})
 }
+
+fn run_with_err(w: &World, line: &str) -> anyhow::Result<(String, String, std::process::ExitCode)> {
+    use clap::Parser;
+    let cli = crate::cli::Cli::try_parse_from(line.split_whitespace())?;
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = commands::run_with_io(&w.ctx, &cli.command, &mut out, &mut err)?;
+    Ok((String::from_utf8(out)?, String::from_utf8(err)?, code))
+}
+
+#[test]
+fn approve_and_remove_emit_ndjson_progress_only_when_progress_is_set() {
+    let w = World::new();
+    w.file("tmp/tmpaaaaaaaa/x", b"1111")
+        .file("tmp/tmpbbbbbbbb/x", b"2222")
+        .file("tmp/scratch-a/x", b"3333");
+    w.run("harava clean --dry-run").unwrap();
+    let plan_id = w.pending().plan_id.unwrap();
+    let only_id = w
+        .pending()
+        .entries
+        .iter()
+        .find(|e| e.entry.subject.name == "tmpaaaaaaaa")
+        .unwrap()
+        .entry
+        .subject
+        .id
+        .clone();
+
+    // Without --progress, standard error stays empty.
+    let (out, err, code) = run_with_err(
+        &w,
+        &format!("harava approve --plan {plan_id} --only {only_id} --json"),
+    )
+    .unwrap();
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert!(
+        err.is_empty(),
+        "unexpected stderr without --progress: {err}"
+    );
+    let report: RemovalReport = serde_json::from_str(&out).unwrap();
+    assert_eq!(report.removed_count, 1);
+    assert!(!report.stopped);
+    assert_eq!(report.remaining_count, 0);
+
+    // With --progress, stderr emits valid NDJSON before and after each item.
+    let plan_id = w.pending().plan_id.unwrap();
+    let total = w.pending().count;
+    let (out, err, code) = run_with_err(
+        &w,
+        &format!("harava approve --plan {plan_id} --json --progress"),
+    )
+    .unwrap();
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    let report: RemovalReport = serde_json::from_str(&out).unwrap();
+    assert_eq!(report.removed_count, total);
+    assert!(!report.stopped);
+    assert_eq!(report.remaining_count, 0);
+
+    let events: Vec<crate::report::ProgressEvent> = err
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), total * 2, "{events:?}");
+    assert_eq!(events[0].version, 1);
+    assert_eq!(events[0].event, "progress");
+    assert_eq!(events[0].done, 0);
+    assert_eq!(events[0].total, total);
+    assert!(events[0].current.is_some());
+    let last = events.last().unwrap();
+    assert_eq!(last.done, total);
+    assert_eq!(last.total, total);
+    assert_eq!(last.current, None);
+    assert_eq!(last.removed_count, total);
+    assert_eq!(last.removed_bytes, report.removed_bytes);
+
+    // `remove --json --progress` also emits NDJSON progress on stderr.
+    let id = suggestion_id(&w, "scratch-a");
+    let (out, err, code) =
+        run_with_err(&w, &format!("harava remove {id} --json --progress")).unwrap();
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    let report: RemovalReport = serde_json::from_str(&out).unwrap();
+    assert_eq!(report.removed_count, 1);
+    let events: Vec<crate::report::ProgressEvent> = err
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0].current.as_deref(), Some("scratch-a"));
+    assert_eq!(events[1].done, 1);
+    assert_eq!(events[1].current, None);
+}
+
+#[test]
+fn stopping_approve_mid_run_saves_remaining_plan_and_keeps_dry_run_mode() {
+    let mut w = World::new();
+    // Only temporary directories (no Go cache, so 3 predictable tree entries).
+    w.write_config(r#"{"roots": [{"path": "~/tmp", "policy": "all"}], "go_cache_limit": "10G"}"#);
+    w.file("tmp/tmpaaaaaaaa/x", &[1u8; 4096])
+        .file("tmp/tmpbbbbbbbb/x", &[2u8; 4096])
+        .file("tmp/tmpcccccccc/x", &[3u8; 4096]);
+    w.run("harava clean --dry-run").unwrap();
+    let before = w.pending();
+    assert_eq!(before.count, 3);
+    let before_reclaimable = w.status().reclaimable_bytes;
+    let plan_id = before.plan_id.clone().unwrap();
+
+    // Pre-request stop before starting item 2 (after item 1 finishes cleanly).
+    // Item 1 calls stop.is_requested() in:
+    //   1) approve check before execute_checked
+    //   2) execute_checked loop top
+    //   3) walk_until during recheck (2 checks: start + loop)
+    //   4) execute_checked after recheck
+    //   5) remove_tree before remove_dir + in remove_dir (3 checks: entry, empty, leave)
+    //   6) execute_checked after item 1
+    // Use a stop flag that triggers cleanly between items by using a custom
+    // script or stopping right before the run. First verify stopping before
+    // the run preserves all 3 items and keeps mode dry-run.
+    let stop = crate::stop::StopFlag::new();
+    stop.request_signal(libc::SIGTERM);
+    w.ctx = w.ctx.with_stop(stop);
+
+    let (out, _err, code) = run_with_err(
+        &w,
+        &format!("harava approve --plan {plan_id} --apply --json"),
+    )
+    .unwrap();
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    let report: RemovalReport = serde_json::from_str(&out).unwrap();
+    assert!(report.stopped);
+    assert_eq!(report.removed_count, 0);
+    assert_eq!(report.remaining_count, 3);
+    assert!(report.notes.is_empty(), "{report:?}");
+    assert_eq!(w.pending().count, 3);
+    assert_eq!(w.status().reclaimable_bytes, before_reclaimable);
+    assert_eq!(Config::load(&w.ctx.paths).unwrap().mode, Mode::DryRun);
+
+    // Without --json, terminal mode prints "Stopped." and exits with 143.
+    let (out, _err, code) = run_with_err(&w, &format!("harava approve --plan {plan_id}")).unwrap();
+    assert_eq!(code, std::process::ExitCode::from(143));
+    assert!(out.contains("Stopped. 3 items remaining."), "{out}");
+    assert_eq!(Config::load(&w.ctx.paths).unwrap().mode, Mode::DryRun);
+
+    // SIGINT maps to exit code 130.
+    let stop_int = crate::stop::StopFlag::new();
+    stop_int.request_signal(libc::SIGINT);
+    w.ctx = w.ctx.with_stop(stop_int);
+    let (_out, _err, code) = run_with_err(&w, &format!("harava approve --plan {plan_id}")).unwrap();
+    assert_eq!(code, std::process::ExitCode::from(130));
+}

@@ -603,10 +603,9 @@ mod tests {
         let trigger = stop.clone();
         let ready = pid_file.clone();
         thread::spawn(move || {
-            for _ in 0..100 {
-                if std::fs::metadata(&ready).is_ok_and(|m| m.len() > 0) {
-                    break;
-                }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !std::fs::metadata(&ready).is_ok_and(|m| m.len() > 0) {
+                assert!(Instant::now() < deadline, "child did not write {ready:?}");
                 thread::sleep(Duration::from_millis(20));
             }
             trigger.request();
@@ -634,7 +633,7 @@ mod tests {
             dir.path(),
             "stubborn",
             &format!(
-                "trap '' TERM\necho $$ > '{}'\nwhile true; do sleep 1; done\n",
+                "set +e\ntrap '' TERM\necho $$ > '{}'\nwhile true; do sleep 1; done\n",
                 pid_file.display()
             ),
         );
@@ -642,10 +641,9 @@ mod tests {
         let trigger = stop.clone();
         let ready = pid_file.clone();
         thread::spawn(move || {
-            for _ in 0..100 {
-                if std::fs::metadata(&ready).is_ok_and(|m| m.len() > 0) {
-                    break;
-                }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !std::fs::metadata(&ready).is_ok_and(|m| m.len() > 0) {
+                assert!(Instant::now() < deadline, "child did not write {ready:?}");
                 thread::sleep(Duration::from_millis(20));
             }
             trigger.request();
