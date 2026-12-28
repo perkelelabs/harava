@@ -874,6 +874,7 @@ impl<'a> Engine<'a> {
             root,
             mounts: &self.ctx.mounts,
             dry_run,
+            stop: self.ctx.runner.stop(),
         };
         let removal = match fsops::remove_tree(path, &options) {
             Ok(removal) => removal,

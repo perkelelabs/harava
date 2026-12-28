@@ -219,6 +219,7 @@ pub fn internal_remove(
         root,
         mounts: &mounts,
         dry_run,
+        stop: &crate::stop::StopFlag::never(),
     };
     let removal = fsops::remove_tree(path, &options)?;
     serde_json::to_writer(&mut *out, &removal)?;

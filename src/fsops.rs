@@ -24,6 +24,7 @@ use rustix::fs::{Access, AtFlags, FileType, Mode, OFlags, StatxAttributes, Statx
 use serde::{Deserialize, Serialize};
 
 use crate::model::Item;
+use crate::stop::StopFlag;
 
 /// The mount points of the system, from `/proc/self/mountinfo`. Tests make a
 /// table with [`MountTable::from_points`] to simulate a bind mount.
@@ -195,6 +196,21 @@ pub fn walk(
     visit_depth: usize,
     visitor: impl FnMut(&DirVisit<'_>) -> Visit,
 ) -> io::Result<Walk> {
+    walk_until(start, mounts, &StopFlag::never(), visit_depth, visitor)
+}
+
+/// Like [`walk`], but stops with [`io::ErrorKind::Interrupted`] when `stop`
+/// is requested.
+pub fn walk_until(
+    start: &Path,
+    mounts: &MountTable,
+    stop: &StopFlag,
+    visit_depth: usize,
+    visitor: impl FnMut(&DirVisit<'_>) -> Visit,
+) -> io::Result<Walk> {
+    if stop.is_requested() {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+    }
     let start = canonical_parent(start)?;
     let node = Node::of_path(&start)?;
     let mut walker = Walker {
@@ -226,6 +242,9 @@ pub fn walk(
     let mut marked = Vec::new();
     let mut stack = vec![walker.read(&cursor, node, 0, true)];
     loop {
+        if stop.is_requested() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+        }
         let frame = stack.last_mut().expect("stack is not empty");
         if let Some((name, node)) = frame.subdirs.pop() {
             let (depth, visit) = (frame.depth + 1, frame.visit_below);
@@ -414,6 +433,8 @@ pub struct RemoveOptions<'a> {
     pub mounts: &'a MountTable,
     /// Do all checks and count the bytes, but remove nothing.
     pub dry_run: bool,
+    /// Checked between entries and subdirectories to stop early.
+    pub stop: &'a StopFlag,
 }
 
 /// An entry that could not be removed.
@@ -439,11 +460,14 @@ pub struct Removal {
     /// directories above them were kept too.
     pub not_entered: Vec<PathBuf>,
     pub failed: Vec<Failure>,
+    /// True when the stop flag ended the removal before the tree finished.
+    #[serde(default)]
+    pub stopped: bool,
 }
 
 impl Removal {
     pub fn is_complete(&self) -> bool {
-        self.not_entered.is_empty() && self.failed.is_empty()
+        !self.stopped && self.not_entered.is_empty() && self.failed.is_empty()
     }
 }
 
@@ -554,6 +578,7 @@ fn remove_tree_as(
         device: root_node.device,
         mounts: options.mounts,
         check_mounts: options.mounts.has_points_below(&target),
+        stop: options.stop,
         euid,
         seen_links: HashSet::new(),
         path: current,
@@ -563,8 +588,13 @@ fn remove_tree_as(
             bytes: 0,
             not_entered: Vec::new(),
             failed: Vec::new(),
+            stopped: false,
         },
     };
+    if options.stop.is_requested() {
+        remover.removal.stopped = true;
+        return Ok(remover.removal);
+    }
     if node.kind == FileType::Directory {
         remover.remove_dir(&mut cursor, name, node);
     } else if let Err(error) = remover.unlink(cursor.fd(), name, &node) {
@@ -592,6 +622,7 @@ struct Remover<'a> {
     device: u64,
     mounts: &'a MountTable,
     check_mounts: bool,
+    stop: &'a StopFlag,
     /// The user of the removal, for the check of a dry run.
     euid: u32,
     seen_links: HashSet<u64>,
@@ -635,6 +666,16 @@ impl Remover<'_> {
         };
         let mut stack = vec![top];
         loop {
+            if self.stop.is_requested() {
+                self.removal.stopped = true;
+                while let Some(mut level) = stack.pop() {
+                    level.empty = false;
+                    if self.leave(cursor, level).is_none() {
+                        return false;
+                    }
+                }
+                return false;
+            }
             let level = stack.last_mut().expect("the stack is not empty");
             if let Some(name) = level.names.pop() {
                 let removed = match self.examine(cursor, name) {
@@ -1049,6 +1090,7 @@ mod tests {
                 root,
                 mounts,
                 dry_run: false,
+                stop: &StopFlag::never(),
             },
         )
     }
@@ -1228,6 +1270,7 @@ mod tests {
                 root: &t.root(),
                 mounts: &no_mounts(),
                 dry_run: true,
+                stop: &StopFlag::never(),
             },
         )
         .unwrap();
@@ -1266,6 +1309,68 @@ mod tests {
         assert_eq!(removal.not_entered, vec![t.path("root/item/ro/mnt")]);
         assert!(!t.path("root/item/ro/out.o").exists());
         assert_eq!(mode & 0o7777, 0o555, "the kept directory keeps its mode");
+    }
+
+    #[test]
+    fn stopping_mid_tree_leaves_remaining_files_and_restores_read_only_mode() {
+        let t = tree();
+        t.file("root/item/ro/a.txt", b"aaaa");
+        t.file("root/item/ro/b.txt", b"bbbb");
+        t.file("root/item/ro/c.txt", b"cccc");
+        let read_only = t.path("root/item/ro");
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o555)).unwrap();
+        // Check 1: before entering `item`; check 2: in `item` before entering
+        // `ro`; check 3: in `ro` before first file; check 4: stops before
+        // second file.
+        let stop = StopFlag::after_checks(3);
+        let removal = remove_tree(
+            &t.path("root/item"),
+            &RemoveOptions {
+                root: &t.root(),
+                mounts: &no_mounts(),
+                dry_run: false,
+                stop: &stop,
+            },
+        )
+        .unwrap();
+        let mode = fs::metadata(&read_only).unwrap().permissions().mode();
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(removal.stopped, "{removal:?}");
+        assert!(!removal.is_complete());
+        assert!(removal.failed.is_empty(), "{removal:?}");
+        assert!(removal.bytes > 0, "one file was unlinked before stop");
+        let remaining: usize = ["a.txt", "b.txt", "c.txt"]
+            .iter()
+            .filter(|name| read_only.join(name).exists())
+            .count();
+        assert_eq!(remaining, 2, "two files must stay after stopping mid-tree");
+        assert_eq!(
+            mode & 0o7777,
+            0o555,
+            "the unwound directory gets its mode back"
+        );
+    }
+
+    #[test]
+    fn stop_requested_before_remove_tree_removes_nothing() {
+        let t = tree();
+        let file = t.file("root/item/keep.txt", b"content");
+        let stop = StopFlag::new();
+        stop.request();
+        let removal = remove_tree(
+            &t.path("root/item"),
+            &RemoveOptions {
+                root: &t.root(),
+                mounts: &no_mounts(),
+                dry_run: false,
+                stop: &stop,
+            },
+        )
+        .unwrap();
+        assert!(removal.stopped);
+        assert!(!removal.is_complete());
+        assert_eq!(removal.bytes, 0);
+        assert!(file.exists());
     }
 
     /// Makes `depth` nested directories below `top`, relative to the open
@@ -1312,6 +1417,7 @@ mod tests {
             root: &t.root(),
             mounts: &no_mounts(),
             dry_run: true,
+            stop: &StopFlag::never(),
         };
         // Another user owns the directory, as a subuid of Podman does.
         let other_user = rustix::process::geteuid().as_raw() + 1;

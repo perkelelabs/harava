@@ -9,11 +9,16 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+
+use crate::stop::StopFlag;
+
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
 
 /// The git variables that select one repository, as `git rev-parse
 /// --local-env-vars` lists them. A command inherits none of them. Thus,
@@ -42,6 +47,7 @@ pub const GIT_REPOSITORY_VARIABLES: [&str; 15] = [
 #[derive(Debug, Clone, Default)]
 pub struct Runner {
     env: Vec<(OsString, OsString)>,
+    stop: StopFlag,
 }
 
 impl Runner {
@@ -60,15 +66,34 @@ impl Runner {
         self
     }
 
+    /// Sets the stop flag that interrupts running commands and their process
+    /// groups.
+    pub fn with_stop(mut self, stop: StopFlag) -> Self {
+        self.stop = stop;
+        self
+    }
+
+    pub fn stop(&self) -> &StopFlag {
+        &self.stop
+    }
+
     /// Runs the command and returns its output, also when the exit status is
     /// not zero. Standard input is empty.
     ///
     /// The command runs in a new process group. At the timeout, harava kills
-    /// the whole group, so that no child of the command runs on. The timeout
-    /// also covers the output: when a child keeps the output open after the
-    /// command stopped, the run ends at the timeout. The new group also
-    /// means that Ctrl+C in a terminal does not stop the command.
+    /// the whole group, so that no child of the command runs on. When the stop
+    /// flag is set, harava sends `SIGTERM` to the group, waits up to two
+    /// seconds, and sends `SIGKILL` if any process still runs. The timeout
+    /// and stop check also cover the output: when a child keeps the output
+    /// open after the command stopped, the run ends at the timeout or stop.
+    /// The new group also means that Ctrl+C in a terminal goes only to
+    /// harava, which stops the group cleanly.
     pub fn run(&self, cmd: &Cmd) -> Result<Output, RunError> {
+        if self.stop.is_requested() {
+            return Err(RunError::Interrupted {
+                command: cmd.display(),
+            });
+        }
         let mut command = self.command(cmd);
         let deadline = cmd.timeout.map(|timeout| Instant::now() + timeout);
         let mut child = spawn(&mut command).map_err(|source| match source.kind() {
@@ -90,17 +115,33 @@ impl Runner {
                 after: cmd.timeout.unwrap_or_default(),
             }
         };
-        let status = wait(&mut child, deadline).map_err(|source| RunError::Spawn {
-            command: cmd.display(),
-            source,
-        })?;
-        let Some(status) = status else {
-            let error = timed_out();
-            let _ = child.wait();
-            return Err(error);
-        };
-        let Some((stdout, stderr)) = collect(&receiver, deadline) else {
-            return Err(timed_out());
+        let status =
+            match wait(&mut child, deadline, &self.stop).map_err(|source| RunError::Spawn {
+                command: cmd.display(),
+                source,
+            })? {
+                WaitOutcome::Exited(status) => status,
+                WaitOutcome::TimedOut => {
+                    let error = timed_out();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+                WaitOutcome::Interrupted => {
+                    interrupt_process_group(group, Some(&mut child));
+                    return Err(RunError::Interrupted {
+                        command: cmd.display(),
+                    });
+                }
+            };
+        let (stdout, stderr) = match collect(&receiver, deadline, &self.stop) {
+            CollectOutcome::Done(stdout, stderr) => (stdout, stderr),
+            CollectOutcome::TimedOut => return Err(timed_out()),
+            CollectOutcome::Interrupted => {
+                interrupt_process_group(group, None);
+                return Err(RunError::Interrupted {
+                    command: cmd.display(),
+                });
+            }
         };
         Ok(Output {
             code: status.code(),
@@ -188,45 +229,97 @@ fn read_in_thread(
     });
 }
 
-/// The standard output and the standard error. `None` when the deadline
-/// ends first.
+enum WaitOutcome {
+    Exited(std::process::ExitStatus),
+    TimedOut,
+    Interrupted,
+}
+
+enum CollectOutcome {
+    Done(String, String),
+    TimedOut,
+    Interrupted,
+}
+
+/// The standard output and the standard error, polling every 20 ms so a stop
+/// request interrupts a child that keeps the output open.
 fn collect(
     receiver: &Receiver<(Stream, String)>,
     deadline: Option<Instant>,
-) -> Option<(String, String)> {
+    stop: &StopFlag,
+) -> CollectOutcome {
     let (mut stdout, mut stderr) = (None, None);
     while stdout.is_none() || stderr.is_none() {
-        let received = match deadline {
-            Some(deadline) => receiver
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .ok()?,
-            None => receiver.recv().ok()?,
+        let slice = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return CollectOutcome::TimedOut;
+                }
+                remaining.min(POLL_INTERVAL)
+            }
+            None => POLL_INTERVAL,
         };
-        match received {
-            (Stream::Stdout, text) => stdout = Some(text),
-            (Stream::Stderr, text) => stderr = Some(text),
+        match receiver.recv_timeout(slice) {
+            Ok((Stream::Stdout, text)) => stdout = Some(text),
+            Ok((Stream::Stderr, text)) => stderr = Some(text),
+            Err(RecvTimeoutError::Timeout) => {
+                if stop.is_requested() {
+                    return CollectOutcome::Interrupted;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    stdout.zip(stderr)
+    match stdout.zip(stderr) {
+        Some((stdout, stderr)) => CollectOutcome::Done(stdout, stderr),
+        None => CollectOutcome::TimedOut,
+    }
 }
 
-/// Waits for the child. Returns `None` when the deadline ends first. The
-/// caller then kills the process group.
+/// Waits for the child, polling every 20 ms for a stop request or a timeout.
 fn wait(
     child: &mut Child,
     deadline: Option<Instant>,
-) -> std::io::Result<Option<std::process::ExitStatus>> {
-    let Some(deadline) = deadline else {
-        return child.wait().map(Some);
-    };
+    stop: &StopFlag,
+) -> std::io::Result<WaitOutcome> {
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
+            return Ok(WaitOutcome::Exited(status));
+        }
+        if stop.is_requested() {
+            return Ok(WaitOutcome::Interrupted);
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Ok(WaitOutcome::TimedOut);
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Sends `SIGTERM` to the process group and waits up to [`INTERRUPT_GRACE`]
+/// for the child and all members of the group to exit. Escalates to `SIGKILL`
+/// if any process in the group still runs.
+fn interrupt_process_group(group: Pid, mut child: Option<&mut Child>) {
+    let _ = kill_process_group(group, Signal::TERM);
+    let deadline = Instant::now() + INTERRUPT_GRACE;
+    loop {
+        if let Some(process) = child.as_deref_mut()
+            && matches!(process.try_wait(), Ok(Some(_)) | Err(_))
+        {
+            child = None;
+        }
+        if child.is_none() && test_kill_process_group(group).is_err() {
+            return;
         }
         if Instant::now() >= deadline {
-            return Ok(None);
+            break;
         }
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(POLL_INTERVAL);
+    }
+    let _ = kill_process_group(group, Signal::KILL);
+    if let Some(process) = child {
+        let _ = process.wait();
     }
 }
 
@@ -326,6 +419,8 @@ pub enum RunError {
     },
     #[error("{command} did not stop in {after:?}")]
     TimedOut { command: String, after: Duration },
+    #[error("{command} was stopped")]
+    Interrupted { command: String },
     #[error("{command} failed (exit code {code:?}): {stderr}")]
     Failed {
         command: String,
@@ -490,5 +585,84 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, RunError::TimedOut { .. }), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn stop_flag_kills_slow_command_and_its_process_group() {
+        let dir = exec_tempdir();
+        let pid_file = dir.path().join("grandchild");
+        write_script(
+            dir.path(),
+            "spawner",
+            &format!(
+                "sleep 10 &\necho $! > '{}'\nexec sleep 10\n",
+                pid_file.display()
+            ),
+        );
+        let stop = StopFlag::new();
+        let trigger = stop.clone();
+        let ready = pid_file.clone();
+        thread::spawn(move || {
+            for _ in 0..100 {
+                if std::fs::metadata(&ready).is_ok_and(|m| m.len() > 0) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            trigger.request();
+        });
+        let runner = Runner::new()
+            .with_path(format!("{}:/usr/bin:/bin", dir.path().display()))
+            .with_stop(stop);
+        let started = Instant::now();
+        let error = runner.run(&Cmd::new("spawner")).unwrap_err();
+        assert!(matches!(error, RunError::Interrupted { .. }), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(is_stopped(pid.trim()), "the grandchild {pid} runs on");
+    }
+
+    #[test]
+    fn stop_flag_escalates_to_sigkill_when_child_ignores_sigterm() {
+        let dir = exec_tempdir();
+        let pid_file = dir.path().join("stubborn");
+        write_script(
+            dir.path(),
+            "stubborn",
+            &format!(
+                "trap '' TERM\necho $$ > '{}'\nwhile true; do sleep 1; done\n",
+                pid_file.display()
+            ),
+        );
+        let stop = StopFlag::new();
+        let trigger = stop.clone();
+        let ready = pid_file.clone();
+        thread::spawn(move || {
+            for _ in 0..100 {
+                if std::fs::metadata(&ready).is_ok_and(|m| m.len() > 0) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            trigger.request();
+        });
+        let runner = Runner::new()
+            .with_path(format!("{}:/usr/bin:/bin", dir.path().display()))
+            .with_stop(stop);
+        let started = Instant::now();
+        let error = runner.run(&Cmd::new("stubborn")).unwrap_err();
+        assert!(matches!(error, RunError::Interrupted { .. }), "{error}");
+        assert!(
+            started.elapsed() >= Duration::from_millis(1800)
+                && started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(is_stopped(pid.trim()), "the stubborn process {pid} runs on");
     }
 }

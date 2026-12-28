@@ -14,6 +14,7 @@ pub mod podman;
 pub mod report;
 pub mod run;
 pub mod state;
+pub mod stop;
 pub mod usage;
 pub mod worktree;
 

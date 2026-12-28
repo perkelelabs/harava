@@ -206,6 +206,7 @@ fn describe(error: &RunError) -> String {
             format!("gh failed: {line}")
         }
         RunError::Spawn { source, .. } => format!("cannot run gh: {source}"),
+        RunError::Interrupted { .. } => "gh was stopped".to_owned(),
     }
 }
 
