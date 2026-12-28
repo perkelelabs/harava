@@ -13,8 +13,8 @@ import {
     GROUP_MAX_BYTES, GROUP_MIN_COUNT, approveGroup, approveOne, automaticText, decide, groupRuleEntry, historyRows,
     itemIds, keepEntry, keepGroupQuestion, keepImageCommand, keepImageQuestion, listRowKey, listRows, listSections,
     mergeRows,
-    newScanMessage, newUnselected, notRemovedRows, removalGroups, sectionKey, removalList, removalQuestion, removalResult,
-    ruleCommand, ruleQuestion, selection,
+    newScanMessage, newUnselected, notRemovedRows, progressStatus, removalGroups, sectionKey, removalList,
+    removalQuestion, removalResult, ruleCommand, ruleQuestion, selection,
 } from '../window/decide.js';
 
 let failures = 0;
@@ -779,6 +779,87 @@ const monday = new Date(2026, 10, 23, 12, 0);
 check('on a Monday, Sunday is yesterday and nothing is "This week"',
     groupHistory([entry(local(2026, 11, 22, 9), 1), entry(local(2026, 11, 20, 9), 2)], monday)
         .map(g => g.title), ['Yesterday', 'Older']);
+
+// Live removal progress formatting.
+check('progressStatus before first event with known total',
+    progressStatus({kind: 'remove', total: 1585, stopping: false}, null, 0), {
+        tooltip: 'Removing 1585 items…',
+        buttonTooltip: 'Removing 1585 items… Click to stop.',
+        counter: null,
+        button: 'Stop',
+    });
+check('progressStatus for non-removal task with queued items',
+    progressStatus({kind: 'scan', label: 'Scanning…'}, null, 2), {
+        tooltip: 'Scanning…\n2 more waiting.',
+        buttonTooltip: 'Scanning…',
+        counter: null,
+        button: 'Scanning…',
+    });
+check('progressStatus with active item and freed bytes',
+    progressStatus({kind: 'remove', total: 1585, stopping: false}, {
+        done: 41, total: 1585, current: 'myapp-cache', removed_bytes: 2.4e9,
+    }, 0), {
+        tooltip: 'Removing 42 of 1585 items: myapp-cache (2.4 GB freed)',
+        buttonTooltip: 'Removing 42 of 1585 items: myapp-cache (2.4 GB freed). Click to stop.',
+        counter: '42 / 1585',
+        button: 'Stop (42 / 1585)',
+    });
+check('progressStatus singular item with 0 freed bytes omits bytes',
+    progressStatus({kind: 'remove', total: 1, stopping: false}, {
+        done: 0, total: 1, current: 'myapp-cache', removed_bytes: 0,
+    }, 0), {
+        tooltip: 'Removing 1 of 1 item: myapp-cache',
+        buttonTooltip: 'Removing 1 of 1 item: myapp-cache. Click to stop.',
+        counter: '1 / 1',
+        button: 'Stop (1 / 1)',
+    });
+check('progressStatus after item finishes with current null shows done count',
+    progressStatus({kind: 'remove', total: 1585, stopping: false}, {
+        done: 42, total: 1585, current: null, removed_bytes: 12e9,
+    }, 1), {
+        tooltip: 'Removing 42 of 1585 items (12 GB freed)\n1 more waiting.',
+        buttonTooltip: 'Removing 42 of 1585 items (12 GB freed). Click to stop.',
+        counter: '42 / 1585',
+        button: 'Stop (42 / 1585)',
+    });
+check('progressStatus while stopping',
+    progressStatus({kind: 'remove', total: 1585, stopping: true}, {
+        done: 42, total: 1585, current: 'myapp-cache', removed_bytes: 12e9,
+    }, 0), {
+        tooltip: 'Stopping after 42 of 1585 items…',
+        buttonTooltip: 'Stopping after 42 of 1585 items…',
+        counter: null,
+        button: 'Stopping…',
+    });
+check('progressStatus while stopping before first event',
+    progressStatus({kind: 'remove', total: 0, stopping: true}, null, 0), {
+        tooltip: 'Stopping removal…',
+        buttonTooltip: 'Stopping removal…',
+        counter: null,
+        button: 'Stopping…',
+    });
+
+// Stopped removalResult formatting.
+check('removalResult when list approval stopped early',
+    removalResult({
+        version: 1, dry_run: false, stopped: true, remaining_count: 1543,
+        removed_count: 42, removed_bytes: 12e9, skipped: [], failed: [], notes: [],
+    }, true), {
+        text: 'Stopped. Removed 42 items, 12 GB. 1543 items stay in the list.',
+        stays: true,
+        button: 'History',
+    });
+check('removalResult when suggestion removal stopped with one failed item',
+    removalResult({
+        version: 1, dry_run: false, stopped: true, remaining_count: 1,
+        removed_count: 1, removed_bytes: 1e6, skipped: [],
+        failed: [{id: 'x', name: 'myapp-cache', path: null, why: 'stopped before removal finished'}],
+        notes: [],
+    }, false), {
+        text: 'Stopped. Removed 1 item, 1.0 MB. 1 item remaining. Failed 1. myapp-cache: stopped before removal finished',
+        stays: true,
+        button: 'Show details',
+    });
 
 if (failures > 0) {
     print(`${failures} failed`);

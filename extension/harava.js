@@ -5,6 +5,9 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 Gio._promisify(Gio.Subprocess.prototype, 'communicate_utf8_async');
+Gio._promisify(Gio.Subprocess.prototype, 'wait_async');
+Gio._promisify(Gio.InputStream.prototype, 'read_bytes_async');
+Gio._promisify(Gio.DataInputStream.prototype, 'read_line_async', 'read_line_finish_utf8');
 
 // The highest version of the JSON format (docs/status.md) that this code
 // knows.
@@ -44,6 +47,65 @@ export function isCancelled(error) {
         error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED);
 }
 
+function parseOptions(cancellableOrOptions, terminate) {
+    if (cancellableOrOptions !== null && cancellableOrOptions !== undefined &&
+        !(cancellableOrOptions instanceof Gio.Cancellable)) {
+        return {
+            cancellable: cancellableOrOptions.cancellable ?? null,
+            terminate: cancellableOrOptions.terminate ?? null,
+            stop: cancellableOrOptions.stop ?? null,
+            onProgress: cancellableOrOptions.onProgress ?? null,
+        };
+    }
+    return {
+        cancellable: cancellableOrOptions ?? null,
+        terminate: terminate ?? null,
+        stop: null,
+        onProgress: null,
+    };
+}
+
+async function readAllUtf8(stream, cancellable) {
+    const chunks = [];
+    const decoder = new TextDecoder('utf-8');
+    for (;;) {
+        const bytes = await stream.read_bytes_async(65536, GLib.PRIORITY_DEFAULT, cancellable);
+        if (bytes.get_size() === 0)
+            break;
+        chunks.push(decoder.decode(bytes.toArray(), {stream: true}));
+    }
+    chunks.push(decoder.decode());
+    return chunks.join('');
+}
+
+async function readProgressStderr(stream, onProgress, cancellable) {
+    const data = new Gio.DataInputStream({base_stream: stream});
+    const errors = [];
+    for (;;) {
+        const [line] = await data.read_line_async(GLib.PRIORITY_DEFAULT, cancellable);
+        if (line === null)
+            break;
+        let parsed = null;
+        if (line.startsWith('{')) {
+            try {
+                parsed = JSON.parse(line);
+            } catch {
+                parsed = null;
+            }
+        }
+        if (parsed !== null && typeof parsed === 'object' && parsed.event === 'progress') {
+            try {
+                onProgress(parsed);
+            } catch {
+                // Keep reading so the subprocess finishes cleanly.
+            }
+        } else {
+            errors.push(line);
+        }
+    }
+    return errors.join('\n');
+}
+
 // Runs `harava ARGS` and gives its standard output. Throws
 // HaravaMissingError, HaravaError (exit code not 0, with the message from
 // standard error), or a cancel error from Gio.
@@ -51,10 +113,14 @@ export function isCancelled(error) {
 // Give a cancellable only to a command that changes nothing. A cancel closes
 // the pipes, and a command that writes after that gets EPIPE in the middle
 // of its work. A command that changes state gets null and runs to its end.
-// Only `terminate` can stop it: a cancel of `terminate` sends SIGTERM to the
-// command and keeps the pipes open.
-export async function runHarava(args, cancellable, terminate = null) {
-    // After a cancel, no new command starts.
+// `terminate` is the application-wide quit cancellable (blocks new commands
+// and sends SIGTERM). `stop` is a per-command cancellable that sends SIGTERM
+// to this subprocess only and does not block future commands. When
+// `onProgress` is provided, stdout and stderr are read concurrently so
+// NDJSON progress events on stderr stream live without pipe deadlocks.
+export async function runHarava(args, cancellableOrOptions = null, terminateArg = null) {
+    const {cancellable, terminate, stop, onProgress} = parseOptions(cancellableOrOptions, terminateArg);
+    // After a cancel or application terminate, no new command starts.
     cancellable?.set_error_if_cancelled();
     terminate?.set_error_if_cancelled();
     const binary = findHarava();
@@ -63,11 +129,23 @@ export async function runHarava(args, cancellable, terminate = null) {
     const proc = Gio.Subprocess.new([binary, ...args],
         Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
     const terminateId = terminate?.connect(() => proc.send_signal(SIGTERM));
+    const stopId = stop?.connect(() => proc.send_signal(SIGTERM));
     let stdout, stderr;
     try {
-        [stdout, stderr] = await proc.communicate_utf8_async(null, cancellable);
+        if (onProgress !== null) {
+            [stdout, stderr] = await Promise.all([
+                readAllUtf8(proc.get_stdout_pipe(), cancellable),
+                readProgressStderr(proc.get_stderr_pipe(), onProgress, cancellable),
+                proc.wait_async(cancellable),
+            ]);
+        } else {
+            [stdout, stderr] = await proc.communicate_utf8_async(null, cancellable);
+        }
     } finally {
-        terminate?.disconnect(terminateId);
+        if (terminateId)
+            terminate.disconnect(terminateId);
+        if (stopId)
+            stop.disconnect(stopId);
     }
     if (!proc.get_successful()) {
         const message = stderr.trim() || (proc.get_if_signaled()
@@ -88,8 +166,8 @@ function parseJson(args, stdout) {
 
 // Runs a command with one of the JSON outputs of docs/status.md: an object
 // with a format version that this code knows.
-export async function runHaravaJson(args, cancellable, terminate = null) {
-    const value = parseJson(args, await runHarava(args, cancellable, terminate));
+export async function runHaravaJson(args, cancellableOrOptions = null, terminate = null) {
+    const value = parseJson(args, await runHarava(args, cancellableOrOptions, terminate));
     if (typeof value !== 'object' || value === null || typeof value.version !== 'number')
         throw new HaravaError(args, 'the output is not a JSON object with a format version');
     if (value.version > FORMAT_VERSION) {

@@ -244,25 +244,92 @@ export function removalQuestion(pending, chosen, {status, timer, now}) {
     };
 }
 
+// Formats the tooltip text and short button label from the active task and
+// the latest progress event. `task` has `{kind, label, total, stopping}`.
+// `queued` is the number of tasks waiting behind the active task.
+export function progressStatus(task, progress = null, queued = 0) {
+    if (!task)
+        return {tooltip: '', buttonTooltip: '', counter: null, button: ''};
+    const waiting = queued > 0 ? `\n${queued} more waiting.` : '';
+    if (task.kind !== 'remove') {
+        const base = task.label ?? 'Working…';
+        return {
+            tooltip: `${base}${waiting}`,
+            buttonTooltip: base,
+            counter: null,
+            button: base,
+        };
+    }
+    const total = progress?.total ?? task.total ?? 0;
+    const itemWord = total === 1 ? 'item' : 'items';
+    if (task.stopping) {
+        const base = progress && total > 0
+            ? `Stopping after ${progress.done} of ${total} ${itemWord}…`
+            : 'Stopping removal…';
+        return {
+            tooltip: `${base}${waiting}`,
+            buttonTooltip: base,
+            counter: null,
+            button: 'Stopping…',
+        };
+    }
+    if (progress && total > 0) {
+        const shown = progress.current !== null ? Math.min(progress.done + 1, total) : progress.done;
+        let base = `Removing ${shown} of ${total} ${itemWord}`;
+        if (progress.current !== null)
+            base += `: ${progress.current}`;
+        if (progress.removed_bytes > 0)
+            base += ` (${formatBytes(progress.removed_bytes)} freed)`;
+        const counter = `${shown} / ${total}`;
+        return {
+            tooltip: `${base}${waiting}`,
+            buttonTooltip: `${base}. Click to stop.`,
+            counter,
+            button: `Stop (${counter})`,
+        };
+    }
+    const base = total > 0 ? `Removing ${plural(total, 'item', 'items')}…` : task.label ?? 'Removing…';
+    return {
+        tooltip: `${base}${waiting}`,
+        buttonTooltip: `${base} Click to stop.`,
+        counter: null,
+        button: 'Stop',
+    };
+}
+
 // The message for the output of `harava approve --json` (`isList`) and
 // `harava remove --json`. It stays when there is more to read than the sum.
 // Its button shows the history, and on top of it the items that the removal
 // did not remove (`notRemovedRows`).
 export function removalResult(report, isList = false) {
-    const {removed_count: count, removed_bytes: bytes, skipped, failed, notes} = report;
+    const {
+        removed_count: count,
+        removed_bytes: bytes,
+        skipped,
+        failed,
+        notes,
+        stopped = false,
+        remaining_count: remaining = 0,
+    } = report;
     const notRemoved = [...skipped, ...failed];
     const result = [
+        ...stopped ? ['Stopped.'] : [],
         count === 0 ? 'Removed 0 items.' : `Removed ${itemsText(count, bytes)}.`,
+        ...stopped && remaining > 0
+            ? [isList
+                ? `${plural(remaining, 'item', 'items')} ${remaining === 1 ? 'stays' : 'stay'} in the list.`
+                : `${plural(remaining, 'item', 'items')} remaining.`]
+            : [],
         ...skipped.length > 0 ? [`Skipped ${skipped.length}.`] : [],
         ...failed.length > 0 ? [`Failed ${failed.length}.`] : [],
         ...notRemoved.length === 1 ? [`${notRemoved[0].name}: ${notRemoved[0].why}`] : [],
     ].join(' ');
-    const stay = isList && notRemoved.length > 0
+    const stay = !stopped && isList && notRemoved.length > 0
         ? ['An item that was not removed stays in the list until the next scan.']
         : [];
     return {
         text: [result, ...stay, ...notes].join('\n'),
-        stays: notRemoved.length > 0 || notes.length > 0,
+        stays: stopped || notRemoved.length > 0 || notes.length > 0,
         button: notRemoved.length > 0 ? 'Show details' : 'History',
     };
 }
