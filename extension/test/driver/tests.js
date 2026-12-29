@@ -590,6 +590,22 @@ const TESTS = [
             await shot(driver, `menu-buttons-${name}`, ind().menu.actor);
         };
         await examine('no-list', ['Scan', 'Pause']);
+        {
+            const row = find(box, 'the button row', actor => actor.has_style_class_name?.('harava-actions'));
+            const scan = findButton(row, 'Scan');
+            const pause = findButton(row, 'Pause');
+            const [rowX] = row.get_transformed_position();
+            const [scanX] = scan.get_transformed_position();
+            const [pauseX] = pause.get_transformed_position();
+            const [, scanNatural] = scan.get_preferred_width(-1);
+            expectTrue(`no-list: Scan stays narrow (${Math.round(scan.width)} px, natural ${Math.round(scanNatural)} px)`,
+                scan.width <= scanNatural + 2 && scan.width < row.width / 2);
+            expectTrue('no-list: Scan is next to Pause at the right end of the row',
+                scanX > rowX + row.width / 2 && pauseX - (scanX + scan.width) >= 0 &&
+                pauseX - (scanX + scan.width) <= 10);
+            expect('no-list: Scan and Pause have the same height',
+                Math.round(scan.height), Math.round(pause.height));
+        }
         for (const [name, count, bytes, card] of [
             ['1', 1, 108000000000, 'Removal list: 1 item, 108 GB'],
             ['950', 950, 108000000000, 'Removal list: 950 items, 108 GB'],

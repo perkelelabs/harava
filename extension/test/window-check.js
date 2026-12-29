@@ -1256,10 +1256,49 @@ async function runChecks(app) {
         writeFake('config.json', JSON.stringify({...config, mode}));
         await current().reload();
         expect(`mode ${mode}: no list`, [shows(root, 'The removal list is empty'),
-            shows(root, /in the menu makes the list\. The scan removes nothing\.$/),
-            buttons(root).some(widget => /^Remove/.test(buttonText(widget)))], [true, true, false]);
+            shows(root, 'A scan makes the list. It removes nothing.'),
+            shows(root, 'Scan now'),
+            buttons(root).some(widget => /^Remove/.test(buttonText(widget)))], [true, true, true, false]);
     }
+    await dismissAll();
+    await sleep(300);
+    await shot('list-empty');
+    // "Scan now" on the empty list shows "Scanning…" while running, stays on
+    // the empty page when the scan finds nothing, and opens the list when a
+    // scan produces items.
+    writeFake('calls.log', '');
+    click(root, 'Scan now');
+    await waitFor('Scan now shows Scanning…', () => shows(root, 'Scanning…'));
+    const emptyScanBtn = button(root, 'Scanning…');
+    expect('during Scan now, the button is disabled with Scanning… tooltip', [
+        emptyScanBtn.is_sensitive(),
+        emptyScanBtn.get_parent().tooltip_text,
+        current()._spinner.spinning,
+        current()._spinner.tooltip_text,
+    ], [false, 'Scanning…', true, 'Scanning…']);
+    await waitForCall('clean --dry-run');
+    await waitFor('Scan now returns to idle on still-empty list', () => shows(root, 'Scan now'));
+    await quiet();
+    expect('after Scan now with no items, the empty page stays and Scan now re-enables', [
+        shows(root, 'The removal list is empty'),
+        button(root, 'Scan now').is_sensitive(),
+        actions(),
+        messages(),
+    ], [true, true, ['clean --dry-run'], ['The scan is done. Nothing was removed.']]);
+    await dismissAll();
+    writeFake('calls.log', '');
+    click(root, 'Scan now');
     GLib.unlink(`${FAKE}/plan_id`);
+    await waitFor('Scan now shows Scanning… before list appears', () => shows(root, 'Scanning…'));
+    await waitForCall('clean --dry-run');
+    await waitFor('the list appears after Scan now', () => shows(root, REMOVE));
+    await quiet();
+    expect('after Scan now finds items, the removal list shows', [
+        button(root, 'Scan').is_sensitive(),
+        button(root, REMOVE).is_sensitive(),
+        actions(),
+        messages(),
+    ], [true, true, ['clean --dry-run'], ['The scan is done. Nothing was removed.']]);
 
     // One row for many small items of one directory: 1100 small entries, two
     // large entries in the same directory and the two entries of the

@@ -349,16 +349,18 @@ export class HaravaWindow {
         };
         const syncControls = () => {
             const active = this._activeTask;
-            if (scanning > 0) {
-                scanStack.visible_child_name = 'busy';
-                scanSpinner.spinning = true;
-                scan.sensitive = false;
-                scanWrap.tooltip_text = 'Scanning…';
-            } else {
-                scanStack.visible_child_name = 'idle';
-                scanSpinner.spinning = false;
-                scan.sensitive = !bulkRemoving;
-                scanWrap.tooltip_text = bulkRemoving ? 'Wait for the removal to finish before scanning.' : null;
+            for (const control of [scanControl, emptyScanControl]) {
+                if (scanning > 0) {
+                    control.stack.visible_child_name = 'busy';
+                    control.spinner.spinning = true;
+                    control.button.sensitive = false;
+                    control.wrap.tooltip_text = 'Scanning…';
+                } else {
+                    control.stack.visible_child_name = 'idle';
+                    control.spinner.spinning = false;
+                    control.button.sensitive = !bulkRemoving;
+                    control.wrap.tooltip_text = bulkRemoving ? 'Wait for the removal to finish before scanning.' : null;
+                }
             }
             if (bulkRemoving) {
                 const task = active?.isBulkList ? active : {kind: 'remove', label: 'Removing…', total: 0, stopping: false};
@@ -377,7 +379,7 @@ export class HaravaWindow {
             removeStack.visible_child_name = 'idle';
             removeSpinner.spinning = false;
             removeWrap.tooltip_text = null;
-            if (shown === null)
+            if (shown === null || shown.plan_id === null || shown.count === 0)
                 return;
             const {canApprove, selection: chosen} = removalList(shown, unselected, new Date());
             removeWrap.visible = canApprove;
@@ -403,7 +405,8 @@ export class HaravaWindow {
             // plan_id is null when there is no plan.
             if (pending.plan_id === null || pending.count === 0) {
                 view.showText('object-select-symbolic', 'The removal list is empty',
-                    '"Scan" in the menu makes the list. The scan removes nothing.');
+                    'A scan makes the list. It removes nothing.', emptyScanControl.wrap);
+                syncControls();
                 return;
             }
             showAll.label = sectionKeys.every(key => openSections.has(key)) ? 'Collapse' : 'Show all';
@@ -413,14 +416,7 @@ export class HaravaWindow {
         };
         // A new list replaces the list that the page shows. The scan removes
         // nothing in any mode (ADR 0007).
-        const scanSpinner = new Gtk.Spinner();
-        const scanStack = new Gtk.Stack({hhomogeneous: false});
-        scanStack.add_named(new Gtk.Label({label: 'Scan'}), 'idle');
-        scanStack.add_named(hbox(6, [scanSpinner, new Gtk.Label({label: 'Scanning…'})],
-            {halign: Gtk.Align.CENTER}), 'busy');
-        const scan = new Gtk.Button({child: scanStack});
-        const scanWrap = hbox(0, [scan], {valign: Gtk.Align.CENTER});
-        scan.connect('clicked', async () => {
+        const runScan = async () => {
             if (scanning > 0 || bulkRemoving)
                 return;
             scanning++;
@@ -432,8 +428,21 @@ export class HaravaWindow {
                 scanning--;
                 syncControls();
             }
-        });
-        view.actions.append(scanWrap);
+        };
+        const makeScanButton = (text, buttonProps = {}, wrapProps = {}) => {
+            const spinner = new Gtk.Spinner();
+            const stack = new Gtk.Stack({hhomogeneous: false});
+            stack.add_named(new Gtk.Label({label: text}), 'idle');
+            stack.add_named(hbox(6, [spinner, new Gtk.Label({label: 'Scanning…'})],
+                {halign: Gtk.Align.CENTER}), 'busy');
+            const button = new Gtk.Button({child: stack, ...buttonProps});
+            button.connect('clicked', () => runScan());
+            const wrap = hbox(0, [button], wrapProps);
+            return {spinner, stack, button, wrap};
+        };
+        const scanControl = makeScanButton('Scan', {}, {valign: Gtk.Align.CENTER});
+        const emptyScanControl = makeScanButton('Scan now', {css_classes: ['pill']}, {halign: Gtk.Align.CENTER});
+        view.actions.append(scanControl.wrap);
         const showAll = new Gtk.Button({label: 'Show all'});
         showAll.connect('clicked', () => {
             if (sectionKeys.every(key => openSections.has(key)))

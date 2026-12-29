@@ -281,7 +281,8 @@ class HaravaIndicator extends PanelMenu.Button {
 
     // The card of the removal list, "Scan" and "Pause" on one row, with the
     // same height. The card opens the list in the window, which asks before
-    // a removal (ADR 0008). With no list, "Scan" takes the place of the card.
+    // a removal (ADR 0008). With no list, a spacer keeps "Scan" next to
+    // "Pause" at the end of the row.
     _buildActions(section) {
         this._listLabel = label('', 'harava-card-title', {x_expand: true});
         this._listCard = new St.Button({
@@ -296,11 +297,17 @@ class HaravaIndicator extends PanelMenu.Button {
         this._listCard.label_actor = this._listLabel;
         this._listCard.connect('clicked', () => this._openWindow('list'));
 
+        this._actionsSpacer = spacer();
+
         this._spinner = new Animation.Spinner(16, {hideOnStop: true});
+        const scanBox = new St.BoxLayout({style_class: 'harava-main-box'});
+        scanBox.add_child(this._spinner);
+        scanBox.add_child(label('Scan', 'harava-main-label'));
         this._scanButton = new St.Button({
             style_class: 'button harava-button harava-main-button',
             can_focus: true,
-            child: hbox('harava-main-box', [this._spinner, label('Scan', 'harava-main-label')]),
+            x_expand: false,
+            child: scanBox,
         });
         this._scanButton.connect('clicked', () => this._scan());
 
@@ -321,7 +328,9 @@ class HaravaIndicator extends PanelMenu.Button {
             style_class: 'harava-actions',
         });
         actions.track_hover = false;
-        actions.add_child(hbox('harava-actions-box', [this._listCard, this._scanButton, this._pauseButton]));
+        actions.add_child(hbox('harava-actions-box', [
+            this._listCard, this._actionsSpacer, this._scanButton, this._pauseButton,
+        ]));
         section.addMenuItem(actions);
 
         this._pauseChoices = staticItem('harava-choices');
@@ -640,10 +649,11 @@ class HaravaIndicator extends PanelMenu.Button {
         }
     }
 
-    // With no list, "Scan" fills the row.
+    // With no list, the spacer keeps "Scan" next to "Pause" at the end of the
+    // row.
     _showListCard(count) {
         this._listCard.visible = count > 0;
-        this._scanButton.x_expand = count === 0;
+        this._actionsSpacer.visible = count === 0;
     }
 
     // Makes a new list. The --dry-run is for the two modes: the scan removes
