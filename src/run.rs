@@ -628,7 +628,7 @@ mod tests {
     #[test]
     fn stop_flag_escalates_to_sigkill_when_child_ignores_sigterm() {
         let dir = exec_tempdir();
-        let pid_file = dir.path().join("stubborn");
+        let pid_file = dir.path().join("stubborn.pid");
         write_script(
             dir.path(),
             "stubborn",
